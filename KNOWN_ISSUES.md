@@ -1,54 +1,211 @@
-# Known issues
+# Nexia PC known issues
 
-## v0.1 qualification
-
-- The v0.1 Linux build and host checks passed in the implementation workspace. GitHub returned HTTP 403 when that workspace tried to publish the branch. Windows resource generation, packaging, and signing still need a successful Actions run.
-- The three initial user-reported hardware tests are complete. The exact signed v0.1 artifact still needs verification for install, signer trust, launcher activation, and representative x64 and x86 guest behavior. [Initial hardware results](COMPATIBILITY.md) · [v0.1 smoke test](COMPATIBILITY.md#series-x-smoke-test)
-- The package keeps the upstream identity and publisher. A pre-existing Greenhouse install makes test deployment an update of the same package family. An uninstall deletes app data, including local saves and sign-in state. Use a test installation and follow the upstream update guidance. [Deployment documentation](docs/deploying.md#update-do-not-uninstall)
-- The package relies on upstream's signed feed for separately delivered content and the Steam add-on. Feed availability, device-side fetching from Valve, and licensed game access are separate from the MSIX build.
-- The checked-in upstream launcher manifest reports `0.0.956.0`, while its compatibility dataset includes upstream observations through `0.0.1007.0`. The v0.1 staged build validates against its own manifest. The host-only checks validate the data independently of the version.
-- The v0.1 candidate uses the upstream release profile. Disk diagnostics and the command channel are disabled in that profile. Use the Device Portal registration result and observable behavior as initial smoke evidence.
+This document tracks Nexia PC issues and requirements discovered through tester
+reports. Unless explicitly marked verified, entries are not independently
+reproduced. The current build milestone remains **v0.1**.
 
 ## NXP-GMOD-001
 
-**P0 · Gameplay-blocking · Open.** On Xbox Series X in Developer Mode, the user reported unusable controller input at the Garry’s Mod title screen on original Greenhouse. The player could not enter gameplay. Independent reproduction is pending and the cause is unknown. [Hardware baseline test #002](COMPATIBILITY.md#hardware-baseline-test-002)
+**Priority:** P0 — gameplay blocking
+
+**Source:** Hardware baseline test #002
+
+**Platform:** Xbox Series X Developer Mode
+
+**Build:** Original Greenhouse
+
+**Status:** User-reported; not independently reproduced
+
+Garry's Mod launches, renders its title screen, plays audio, and loads subscribed
+Workshop addons, but controller input is unusable. The tester cannot progress
+beyond the title screen, so gameplay and frame rate remain untested.
 
 ### Investigation targets
 
-| Area | What to check |
-|---|---|
-| Source input | Trace how the title-screen menu receives navigation and select commands. Check whether it consumes controller events, window messages, or events from the active Greenhouse remap. The tracked Garry’s Mod title config defaults to `builtin-wasd`. [Title config](corpus/titles/garrysmod.ghtitle.json) · [Upstream Source input notes](docs/writeups/source-on-d3d9on12.md) |
-| SDL | Determine whether the reported game build uses SDL for controller input and, if so, which backend it selects and when it enumerates the pad. |
-| XInput | Check whether the guest calls for capabilities and state, whether a pad is visible at startup, and whether the active remap masks the buttons or axes needed by the menu. [Controller profiles](docs/launcher/input.md) |
-| Raw Input | Check for device registration and delivery of `WM_INPUT` and its payload when the guest uses Raw Input. [Window and input architecture](docs/architecture/window-input.md#raw-input) |
-| Window focus | Check that the synthetic guest window gets activation and focus and that the menu’s window receives events when it is visible. [Window and input architecture](docs/architecture/window-input.md) |
-| Virtual mouse | Trace **move**, **button down**, and **button up** from the pad remap through the guest message queue to the menu. Check the event target and coordinates. [Window and input architecture](docs/architecture/window-input.md) |
-| Half-Life 2 comparison | Use the working Half-Life 2 report as a comparison case. Verify the active profile, controller enumeration and polling, and menu event delivery on both builds. [Half-Life 2 input comparison](#input-comparison-and-steam-input) |
+The following are investigation targets, not confirmed causes:
 
-Prioritize integrated controller support and native-feeling menu navigation through the reusable **Nexia PC Universal Input Engine**. Verify that the player can move menu focus with the D-pad or stick, confirm and go back with controller buttons, and enter gameplay with the virtual mouse disabled. Keep the virtual mouse available as an optional fallback. The signed MSIX and artifact-specific Series X smoke test remain the v0.1 build milestone. [Shared roadmap](ROADMAP.md)
+- Source engine input handling.
+- SDL controller and event handling.
+- XInput discovery, polling, and player assignment.
+- Raw Input registration and delivery.
+- Guest window activation and focus.
+- Virtual mouse movement, button, and menu event delivery.
+
+### Required direction
+
+Prioritize a reusable Nexia PC Universal Input Engine instead of a one-off
+Garry's Mod mapping. It must provide integrated controller support and
+native-feeling menu navigation while allowing title-specific profiles where engine
+behavior differs.
+
+### Initial acceptance criteria
+
+- A controller can navigate and activate the Garry's Mod title-screen menus without
+  requiring a physical mouse or keyboard.
+- Focus remains on the correct guest window while navigating menus and entering
+  gameplay.
+- Gameplay receives expected movement, camera, action, and pause/menu input.
+- Virtual mouse behavior is available as an explicit fallback rather than the only
+  usable input path.
+- Input diagnostics identify the selected application profile, player assignment,
+  active delivery path, and focus target without logging personal data.
+- The same engine can be configured for Half-Life and Half-Life 2 without copying a
+  title-specific implementation.
+
+### Evidence needed
+
+- Loader version and active Garry's Mod title configuration.
+- Input-related diagnostic lines from launch through the blocked title screen.
+- Controller model and assigned player slot.
+- A re-test covering menu navigation, entering gameplay, and sustained input.
+
+## NXP-INPUT-001 — Steam Input compatibility and reusable mapping are incomplete
+
+**Source:** Hardware baseline tests #001–#003
+
+**Status:** Required capability; investigation pending
+
+Half-Life 2 reportedly has working controller input and rebinding, while Garry's
+Mod is blocked at its title screen by unusable input. Nexia PC does not yet have a
+documented, reusable input architecture that explains and supports both paths.
+
+### Investigation targets
+
+- Compare the input initialization, device discovery, focus, and event-delivery
+  paths used by Half-Life 2 and Garry's Mod.
+- Investigate official Steam Input integration and `ISteamInput` compatibility.
+- Determine whether Steam controller configurations and community layouts can be
+  imported through supported interfaces.
+- Define an independent Steam Input-style mapping path for applications that
+  cannot use the official path.
+- Provide an in-game controller configuration overlay.
+- Preserve independent application-specific and player-specific bindings.
+
+These are requirements and investigation targets, not claims that the current
+build supports the features or that any named subsystem causes the Garry's Mod
+failure.
+
+## NXP-PERF-001 — No reliable FPS or frame-time monitor
+
+**Source:** Hardware baseline test #003
+
+**Status:** Instrumentation required
+
+Half-Life 2 was estimated to run near 120 FPS, but no FPS counter or frame-time
+capture was available. The estimate is not verified and must not be recorded as a
+measured performance result.
+
+### Required behavior
+
+- Report current, average, low-percentile, and target FPS from measured presents.
+- Report frame-time data suitable for identifying uneven pacing and sustained
+  misses.
+- Separate guest rendering rate from host presentation rate when they differ.
+- Make monitoring available during single-player and split-screen testing.
+- Use measured data to select or fall back between adaptive 120 FPS and stable
+  60 FPS targets.
+
+## NXP-HL2-001 — Half-Life 2 campaign couch co-op is unavailable
+
+**Source:** Hardware baseline test #003
+
+**Status:** Required capability; implementation pending
+
+Single-player campaign gameplay reportedly works, but couch co-op is unavailable.
+Synergy is the first campaign co-op target to investigate; it is not yet confirmed
+compatible with Nexia PC or the Xbox app-container constraints.
+
+### Required behavior
+
+- Two independent player input profiles and controller assignments.
+- Vertical split-screen by default with selectable horizontal split-screen.
+- Equal, aspect-correct viewports without uneven stretching.
+- Stable 60 FPS fallback when 120 FPS is not sustainable.
+- Independent game state and camera control for both players through the selected
+  co-op implementation.
+- Clear evidence separating Synergy compatibility, split-screen composition, and
+  input routing results.
+
+## HL-001 — Virtual-mouse-first controller behavior
+
+**Source:** Hardware baseline test #001
+
+**Platform:** Xbox Series X Developer Mode
+
+**Title:** Half-Life
+
+**Status:** User-reported; investigation required
+
+Half-Life currently depends too heavily on a virtual mouse for gameplay and menu
+navigation. This does not provide a console-native control experience.
+
+### Required behavior
+
+- Direct right-stick camera movement.
+- Native analog movement where the game supports it.
+- Controller-based menu navigation.
+- Mouse cursor hidden during gameplay.
+- Virtual mouse retained only as an optional fallback.
+- Independent, customizable application and per-player input profiles.
+
+### Investigation notes
+
+- Determine which Half-Life input path is active on the reported build.
+- Separate gameplay camera input from menu pointer input.
+- Confirm that cursor visibility changes correctly between menus and gameplay.
+- Verify that two player profiles can use separate mappings without shared state.
+
+## HL-002 — Crash on opening keyboard settings
+
+**Source:** Hardware baseline test #001
+
+**Platform:** Xbox Series X Developer Mode
+
+**Title:** Half-Life
+
+**Status:** User-reported; reproduction details required
+
+Opening keyboard settings reportedly crashes Half-Life. Movement, aiming, and campaign save/load work in the reported setup. The loader version, active title configuration, and crash location are unknown.
+
+### Investigation requirements
+
+- Reproduce from a fresh launch and compare opening keyboard settings with opening another settings page.
+- Capture the loader version from the diagnostic header.
+- Capture the relevant diagnostic tail after reproducing the crash.
+- Re-test from a clean configuration to distinguish a persistent bad setting from
+  a settings-menu or renderer failure.
+- Verify that restarting after the crash restores a usable configuration.
+
+## HL-003 — Frame-rate validation
+
+**Source:** Hardware baseline test #001
+
+**Platform:** Xbox Series X Developer Mode
+
+**Title:** Half-Life
+
+**Status:** User-reported performance baseline
+
+The reported frame rate is 60 FPS with working audio. Stable 60 FPS is the current
+acceptance baseline. A 120 FPS mode should be investigated only after controller
+behavior and settings stability are reliable, and it must fall back cleanly to
+60 FPS when 120 FPS cannot be sustained.
+
+### Validation requirements
+
+- Measure sustained frame rate during gameplay, loading, and menu transitions.
+- Check frame pacing and audio stability, not only the displayed FPS counter.
+- Compare 60 FPS and 120 FPS configurations using the same scene and settings.
+- Confirm that the higher target does not introduce crashes, input instability, or
+  uneven pacing.
+
+## NXP-GD-001
+
+**Open · Launch blocker · Bulk compatibility investigation.** The user reported that Geometry Dash crashes immediately on launch in Series X Developer Mode. The exact loader and game versions, input path, and crash point are unknown. Capture the last successful launch phase and available categorized diagnostics on an identified artifact, then group the failure with other launch crashes if the evidence points to a shared cause. [Compatibility report](COMPATIBILITY.md#geometry-dash-launch-report)
 
 ## Hardware baseline test #001 follow-ups
 
-These items come from the user-reported Half-Life run and await independent reproduction. Track them under the [shared roadmap](ROADMAP.md). The signed baseline and console smoke test remain the v0.1 build milestone.
-
-### Console-style controls
-
-The reported controller setup relies heavily on virtual mouse navigation. Provide an integrated console-style controller experience with:
-
-- Direct right-stick camera movement.
-- Native analog movement when the game supports it.
-- Controller-based menu navigation.
-- A hidden mouse cursor during gameplay.
-- Independently customizable application and player input profiles.
-- Virtual mouse navigation available as an optional fallback.
-
-### Settings crash
-
-Investigate the reported crash while changing settings. Capture the exact setting, the values before and after the change, whether the crash occurs when applying or saving, and the package and game versions. The trigger and cause are open.
-
-### Frame rate
-
-Preserve stable 60 FPS with working audio when evaluating changes. Confirm the reported 60 FPS with frame-time measurements, then investigate whether Half-Life can sustain 120 FPS on Series X. Record game frame rate and display refresh separately.
+[Half-Life control issue](#hl-001--virtual-mouse-first-controller-behavior) · [Keyboard-settings crash](#hl-002--crash-on-opening-keyboard-settings) · [Frame-rate validation](#hl-003--frame-rate-validation)
 
 ## Hardware baseline test #003 follow-ups
 
@@ -64,6 +221,15 @@ The x64 shim stubs most `ISteamInput` operations. The x86 loader has a limited `
 
 - Establish reliable gameplay FPS and frame-time monitoring. Existing `FRAMEDT` diagnostics track present intervals. A user-facing measurement should distinguish game frame cadence, display refresh, and repeated frames. [Present timing code](src/loader/guest_loader.cpp)
 - Investigate Synergy as the first Half-Life 2 campaign couch co-op target. Check local player support and input and view separation. Preserve the vertical split default, selectable horizontal split, equal aspect-correct viewports, and adaptive 120/60 FPS targets as acceptance requirements. [Development backlog](ROADMAP.md#development-backlog)
+
+## v0.1 qualification
+
+- The v0.1 Linux build and host checks passed in the implementation workspace. GitHub returned HTTP 403 when that workspace tried to publish the branch. Windows resource generation, packaging, and signing still need a successful Actions run.
+- The three initial user-reported hardware tests are complete. The exact signed v0.1 artifact still needs verification for install, signer trust, launcher activation, and representative x64 and x86 guest behavior. [Initial hardware results](COMPATIBILITY.md) · [v0.1 smoke test](COMPATIBILITY.md#series-x-smoke-test)
+- The package keeps the upstream identity and publisher. A pre-existing Greenhouse install makes test deployment an update of the same package family. An uninstall deletes app data, including local saves and sign-in state. Use a test installation and follow the upstream update guidance. [Deployment documentation](docs/deploying.md#update-do-not-uninstall)
+- The package relies on upstream's signed feed for separately delivered content and the Steam add-on. Feed availability, device-side fetching from Valve, and licensed game access are separate from the MSIX build.
+- The checked-in upstream launcher manifest reports `0.0.956.0`, while its compatibility dataset includes upstream observations through `0.0.1007.0`. The v0.1 staged build validates against its own manifest. The host-only checks validate the data independently of the version.
+- The v0.1 candidate uses the upstream release profile. Disk diagnostics and the command channel are disabled in that profile. Use the Device Portal registration result and observable behavior as initial smoke evidence.
 
 ## Upstream dependency gaps
 

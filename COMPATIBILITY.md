@@ -1,49 +1,152 @@
-# Nexia PC compatibility
+# Nexia PC compatibility reports
 
-**Initial hardware baseline** · All three user-reported game tests are complete. **Nexia PC v0.1 Xbox Series X qualification** · Pending.
+This document records hardware results reported by Nexia PC testers. These reports
+are useful for planning and regression tracking, but they are not independently
+reproduced results and do not replace the verified Greenhouse dataset in
+`corpus/compat/compat.json`.
 
-The launcher bundles Greenhouse's [compatibility dataset](corpus/compat/compat.json) with its original per-console results, package versions, dates, and limits. Those results describe the upstream builds that were tested. A result on Xbox One or Series S does not establish the result on Series X. Protected titles stay out of the smoke test and retain their existing `WONT_RUN` entries. [Upstream status definitions](docs/compatibility.md) · [Platform and title limits](docs/reference/known-limits.md)
+## Build milestone
+
+The current build milestone remains **v0.1**. Reports in this document do not
+change milestone scope or completion status.
 
 ## Hardware baseline test #001
 
 | Field | Reported result |
 |---|---|
-| Title and hardware | Half-Life on Xbox Series X in Developer Mode |
-| Gameplay and audio | The game ran at a reported 60 FPS with working audio. |
-| Controller | Navigation relied heavily on the virtual mouse. |
-| Stability | The game crashed while changing settings. The setting and steps leading to the crash were unspecified. |
-| Evidence | User-reported. Independent reproduction, the FPS measurement method, and the signed MSIX version and hash are pending. |
+| Report date | 2026-11-28 |
+| Platform | Xbox Series X Developer Mode |
+| Title | Half-Life |
+| Launch status | Successfully launched; partially playable |
+| Frame rate | Reported 60 FPS |
+| Audio | Working |
+| Controller | Partial; relies heavily on virtual mouse navigation |
+| Campaign | Movement, aiming, and campaign save/load work. |
+| Stability | Opening keyboard settings crashes the game. |
+| Evidence classification | User-reported; not independently reproduced |
 
-The v0.1 build milestone still requires the smoke test below against an identified signed artifact. The report provides a starting point for the controller, crash, and performance follow-ups. [Known issues and requirements](KNOWN_ISSUES.md#hardware-baseline-test-001-follow-ups)
+### Follow-up targets
+
+- Preserve a stable 60 FPS baseline.
+- Investigate whether 120 FPS is sustainable without reducing stability.
+- Replace virtual-mouse-first input with integrated console-style controls.
+- Support direct right-stick camera movement and native analog movement where the
+  game supports it.
+- Support controller-based menu navigation and hide the mouse cursor during
+  gameplay.
+- Keep the virtual mouse available as an optional fallback.
+- Support independent, customizable application and per-player input profiles.
+- Reproduce the crash on opening keyboard settings and capture the loader version and crash location.
+
+The loader version, diagnostic log, and active configuration are unknown. The reported 60 FPS remains unmeasured.
 
 ## Hardware baseline test #002
 
 | Field | Reported result |
 |---|---|
-| Title and hardware | Garry’s Mod on Xbox Series X in Developer Mode |
-| Build | Original Greenhouse. Exact version unspecified. |
-| Launch and presentation | The executable launched successfully, the title screen rendered, and audio worked. |
-| Workshop | Workshop addons loaded. |
-| Controller and progression | Controller input was unusable. The player could not progress beyond the title screen. [NXP-GMOD-001](KNOWN_ISSUES.md#nxp-gmod-001) |
-| Gameplay and FPS | Untested. |
-| Evidence | User-reported. Independent reproduction is pending. |
+| Report date | 2026-11-28 |
+| Platform | Xbox Series X Developer Mode |
+| Build | Original Greenhouse |
+| Title | Garry's Mod |
+| Launch status | Executable launches and title screen renders |
+| Progression | Blocked at the title screen |
+| Frame rate | Untested |
+| Audio | Working |
+| Workshop | Subscribed addons load |
+| Controller | Unusable |
+| Gameplay | Untested |
+| Evidence classification | User-reported; not independently reproduced |
 
-Greenhouse’s bundled `PLAYABLE` entry comes from a separate Xbox One run on Greenhouse Launcher `0.0.901.0`. The Series X report is title-screen evidence for original Greenhouse. Qualification of the signed Nexia PC v0.1 artifact remains pending. [Greenhouse compatibility dataset](corpus/compat/compat.json)
+### Compatibility assessment
+
+This report demonstrates that the executable, title screen, audio path, and
+Workshop addon loading can reach observable working states on the reported setup.
+It does not establish playable status because unusable controller input prevents
+the tester from leaving the title screen. Gameplay behavior and performance remain
+unknown.
+
+### Follow-up targets
+
+- Resolve the P0 gameplay blocker tracked as `NXP-GMOD-001`.
+- Provide integrated controller input and native-feeling menu navigation through
+  the reusable Nexia PC Universal Input Engine.
+- Investigate Source engine input handling, SDL, XInput, Raw Input, window focus,
+  and virtual mouse event delivery without treating any of them as a confirmed
+  cause.
+- Re-test menu progression, gameplay, and frame rate after controller input becomes
+  usable.
+
+No loader version, diagnostic log, controller mapping, or input trace was supplied
+with this report. The existing **v0.1** milestone remains unchanged.
 
 ## Hardware baseline test #003
 
 | Field | Reported result |
 |---|---|
-| Title and hardware | Half-Life 2 on Xbox Series X in Developer Mode |
-| Build | Original Greenhouse. Exact version unspecified. |
-| Launch and gameplay | The game launched successfully and campaign gameplay worked. |
-| Graphics and audio | Graphics looked good, play felt smooth, and audio worked. |
-| Input and settings | Controller input and settings worked. Controller bindings could be changed. |
-| Performance | The player estimated 120 FPS by feel. An FPS counter was unavailable, so the frame rate remains unmeasured. |
-| Couch co-op | Unavailable during the test. |
+| Report date | 2026-11-28 |
+| Platform | Xbox Series X Developer Mode |
+| Build | Original Greenhouse |
+| Title | Half-Life 2 |
+| Launch status | Launches successfully |
+| Campaign | Gameplay works |
+| Graphics | Reported to look good |
+| Performance | Reported to feel smooth |
+| Frame rate | Estimated near 120 FPS; unverified because no FPS counter was available |
+| Audio | Working |
+| Controller | Working |
+| Settings | Working |
+| Controller rebinding | Working |
+| Couch co-op | Unavailable |
+| Evidence classification | User-reported; not independently reproduced |
+
+### Compatibility assessment
+
+The report supports a user-reported single-player playable result on the tested
+setup: campaign gameplay, audio, controller input, settings, and controller
+rebinding all worked. The reported visual quality and smoothness are subjective.
+The estimated 120 FPS is **not a verified measurement** and must not be promoted to
+the verified compatibility dataset.
+
+### Follow-up targets
+
+- Add reliable FPS and frame-time monitoring before making performance claims.
+- Compare Half-Life 2's working input path with the Garry's Mod path tracked by
+  `NXP-GMOD-001`.
+- Investigate official Steam Input integration, `ISteamInput` compatibility, and
+  importing controller configurations and community layouts where supported.
+- Provide an independent Steam Input-style mapping system for applications that
+  cannot use official Steam Input.
+- Support an in-game controller configuration overlay plus application-specific
+  and player-specific bindings.
+- Investigate Synergy as the first Half-Life 2 campaign couch co-op target.
+- Preserve vertical split-screen as the default, selectable horizontal
+  split-screen, equal aspect-correct viewports, and adaptive 120/60 FPS targets.
+
+No diagnostic log, loader version, frame-time capture, or independently observed
+FPS measurement was supplied. The existing **v0.1 reproducible build milestone**
+still requires a signed candidate and artifact-specific smoke test. Independent development proceeds in parallel.
+
+## Initial baseline phase
+
+The three initial user-reported game baselines are complete:
+
+1. Half-Life — test #001.
+2. Garry's Mod — test #002.
+3. Half-Life 2 — test #003.
+
+Their findings remain user-reported until reproduced with the required build and
+diagnostic evidence.
+
+## Geometry Dash launch report
+
+| Field | Reported result |
+|---|---|
+| Platform | Xbox Series X Developer Mode |
+| Launch | The game crashes immediately on launch. |
+| Build and logs | Unspecified. |
 | Evidence | User-reported. Independent reproduction is pending. |
 
-The input, performance, and couch co-op gaps are tracked in Known Issues. [Half-Life 2 follow-ups](KNOWN_ISSUES.md#hardware-baseline-test-003-follow-ups)
+[NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
 
 ## Series X smoke test
 
