@@ -1,8 +1,49 @@
 # Nexia PC compatibility
 
-**Nexia PC v0.1 Xbox Series X status** · Verification pending.
+**Initial hardware baseline** · All three user-reported game tests are complete. **Nexia PC v0.1 Xbox Series X qualification** · Pending.
 
 The launcher bundles Greenhouse's [compatibility dataset](corpus/compat/compat.json) with its original per-console results, package versions, dates, and limits. Those results describe the upstream builds that were tested. A result on Xbox One or Series S does not establish the result on Series X. Protected titles stay out of the smoke test and retain their existing `WONT_RUN` entries. [Upstream status definitions](docs/compatibility.md) · [Platform and title limits](docs/reference/known-limits.md)
+
+## Hardware baseline test #001
+
+| Field | Reported result |
+|---|---|
+| Title and hardware | Half-Life on Xbox Series X in Developer Mode |
+| Gameplay and audio | The game ran at a reported 60 FPS with working audio. |
+| Controller | Navigation relied heavily on the virtual mouse. |
+| Stability | The game crashed while changing settings. The setting and steps leading to the crash were unspecified. |
+| Evidence | User-reported. Independent reproduction, the FPS measurement method, and the signed MSIX version and hash are pending. |
+
+The v0.1 build milestone still requires the smoke test below against an identified signed artifact. The report provides a starting point for the controller, crash, and performance follow-ups. [Known issues and requirements](KNOWN_ISSUES.md#hardware-baseline-test-001-follow-ups)
+
+## Hardware baseline test #002
+
+| Field | Reported result |
+|---|---|
+| Title and hardware | Garry’s Mod on Xbox Series X in Developer Mode |
+| Build | Original Greenhouse. Exact version unspecified. |
+| Launch and presentation | The executable launched successfully, the title screen rendered, and audio worked. |
+| Workshop | Workshop addons loaded. |
+| Controller and progression | Controller input was unusable. The player could not progress beyond the title screen. [NXP-GMOD-001](KNOWN_ISSUES.md#nxp-gmod-001) |
+| Gameplay and FPS | Untested. |
+| Evidence | User-reported. Independent reproduction is pending. |
+
+Greenhouse’s bundled `PLAYABLE` entry comes from a separate Xbox One run on Greenhouse Launcher `0.0.901.0`. The Series X report is title-screen evidence for original Greenhouse. Qualification of the signed Nexia PC v0.1 artifact remains pending. [Greenhouse compatibility dataset](corpus/compat/compat.json)
+
+## Hardware baseline test #003
+
+| Field | Reported result |
+|---|---|
+| Title and hardware | Half-Life 2 on Xbox Series X in Developer Mode |
+| Build | Original Greenhouse. Exact version unspecified. |
+| Launch and gameplay | The game launched successfully and campaign gameplay worked. |
+| Graphics and audio | Graphics looked good, play felt smooth, and audio worked. |
+| Input and settings | Controller input and settings worked. Controller bindings could be changed. |
+| Performance | The player estimated 120 FPS by feel. An FPS counter was unavailable, so the frame rate remains unmeasured. |
+| Couch co-op | Unavailable during the test. |
+| Evidence | User-reported. Independent reproduction is pending. |
+
+The input, performance, and couch co-op gaps are tracked in Known Issues. [Half-Life 2 follow-ups](KNOWN_ISSUES.md#hardware-baseline-test-003-follow-ups)
 
 ## Series X smoke test
 

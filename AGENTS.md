@@ -2,20 +2,21 @@
 
 Orientation for AI coding agents. Humans: start at [docs/README.md](docs/README.md).
 
-## Nexia PC milestone
+## Nexia PC development
 
-[ROADMAP.md](ROADMAP.md) governs Nexia PC work. Only v0.1 is active. Keep changes
-to build, packaging, tests, and documentation for the inherited baseline until
-the [Series X smoke test](COMPATIBILITY.md#series-x-smoke-test) is recorded and
-passed. Follow [BUILD.md](BUILD.md) for the fork's CI and [KNOWN_ISSUES.md](KNOWN_ISSUES.md)
-for upstream dependencies. Use `toolchain/nexia/test-host.sh` for baseline checks.
-The Nexia staging mode writes a copied manifest and exits before pack, sign, or
-device operations. The legacy commands below cover the upstream scripts.
+[ROADMAP.md](ROADMAP.md) tracks the reproducible v0.1 build and concurrent v1.0
+workstreams. Preserve `nexia/stable-baseline` as the pinned source reference.
+Build and signing fixes belong on the v0.1 line. Develop independent features
+on the assigned branches and keep incomplete runtime features off by default.
+See [development coordination](docs/nexia-development.md) for ownership,
+interface contracts, diagnostic privacy, and integration gates. The signed
+artifact's [Series X smoke test](COMPATIBILITY.md#series-x-smoke-test) still
+qualifies v0.1.
 
 Keep upstream Git history, licensing, and attribution. Use
 `https://github.com/eanjohnson/greenhouse.git` as the `upstream` fetch remote.
-Record build and hardware verification separately and keep device data and
-signing credentials out of commits, logs, and artifacts.
+Record host tests, build validation and hardware evidence separately. Keep
+device data and signing credentials out of commits, logs, and artifacts.
 
 ## What this is
 

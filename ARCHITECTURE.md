@@ -16,3 +16,5 @@ v0.1 starts from Greenhouse commit [`ecc0acaf615bf69960cc2adf3fa815bd13f294e6`](
 The release-mode baseline retains the upstream package family `Greenhouse.Launcher_mgw46vk3ppz9w`, release repository trust key and default service URL. Package signing authenticates the MSIX independently of the key that authenticates repository updates. Games and add-ons share the app's process and its data access. The remote relay is compiled out by default.
 
 For the launch lifecycle and subsystem contracts, use the upstream documentation. [Architecture overview](docs/architecture/overview.md) · [Security model](docs/security.md) · [Packages](docs/packages.md) · [Add-on ABI](docs/addons.md)
+
+The concurrent workstreams use shared input, presentation, diagnostics, and pager contracts. [Development coordination](docs/nexia-development.md#shared-contracts)
