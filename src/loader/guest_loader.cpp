@@ -67,6 +67,7 @@
 #include <algorithm>
 #include "gh_json.h"     // greenhouse.title/1 configs (GhTitles)
 #include "gh_zip.h"      // §51: mod profile zips (ghdoorstop)
+#include "gh_diagnostics.h"
 #include "gh_ovl.h"      // §53: a profile's game\ folder shadows the game's files
 #include <cstdlib>
 #include <cmath>
@@ -192,6 +193,18 @@ static const ULONGLONG g_procT0 = GetTickCount64();
 static unsigned long long GhUpMs(){ return (unsigned long long)(GetTickCount64() - g_procT0); }
 static std::mutex g_diagRingMu;
 static std::deque<std::string> g_diagRing;   // last N Diag lines for the launcher crash screen
+static std::atomic<bool> g_nexiaDiagnosticsEnabled{false};
+static ghdiag::Counters g_nexiaDiagnostics;
+
+static bool GhDiagnosticsEnabled() noexcept
+{
+    return g_nexiaDiagnosticsEnabled.load(std::memory_order_relaxed);
+}
+
+static void GhRecordDiagnostic(ghdiag::Cause cause) noexcept
+{
+    if (GhDiagnosticsEnabled()) g_nexiaDiagnostics.Record(cause);
+}
 // #187. LocalState is a QUOTA, not a disk, and it is about 35 MB. The loader's log
 // and the GAME's own log live in it together, so every megabyte this file takes is
 // a megabyte the game cannot write -- and the game's log is where the death record
@@ -5074,6 +5087,7 @@ static void BuildBridgeOnUi()
 
     auto fail = [](const char* where, HRESULT hr){
         g_gfx.failed = true;
+        GhRecordDiagnostic(ghdiag::Cause::GraphicsInitFailed);
         Diag(std::string("GFX FAIL ") + where + " hr=" + Hex((uint32_t)hr));
     };
 
@@ -33799,6 +33813,7 @@ static void GhCheckDeviceRemoved(const char* where, ID3D12Device* dev)
     HRESULT r = d->GetDeviceRemovedReason();
     if (r == S_OK) return;
     if (InterlockedCompareExchange(&g_devRemovedSeen, 1, 0) != 0) return;
+    GhRecordDiagnostic(ghdiag::Cause::DeviceRemoved);
     Diag(std::string("DEVICEREMOVED first seen at ") + where +
          " reason=" + Hex((uint32_t)r) + GhGpuProgress());
     GhDbgStrFlush(where);          // #192: what the driver said on the way down
@@ -40048,13 +40063,17 @@ static void GhTitlesLoadDir(const std::wstring& dir, const char* where, std::vec
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         const std::wstring path = dir + fd.cFileName;
         const std::string pn = std::string(where) + ":" + RegNarrow(fd.cFileName);
+        const auto reject = [&](const std::string& why) {
+            GhRecordDiagnostic(ghdiag::Cause::TitleConfigRejected);
+            Diag("TITLE file " + pn + " REJECTED " + why);
+        };
         std::vector<uint8_t> b;
-        if (!ReadWholeFile(path, b, true) || b.empty()){ Diag("TITLE file " + pn + " REJECTED unreadable or empty"); continue; }
-        if (b.size() > (1u << 20)){ Diag("TITLE file " + pn + " REJECTED larger than 1 MiB"); continue; }
+        if (!ReadWholeFile(path, b, true) || b.empty()){ reject("unreadable or empty"); continue; }
+        if (b.size() > (1u << 20)){ reject("larger than 1 MiB"); continue; }
         ghjson::Value j; std::string err;
-        if (!ghjson::Parse((const char*)b.data(), b.size(), j, err)){ Diag("TITLE file " + pn + " REJECTED " + err); continue; }
+        if (!ghjson::Parse((const char*)b.data(), b.size(), j, err)){ reject(err); continue; }
         GhTitle t; std::string why, notes;
-        if (!GhTitleFromJson(j, t, why, notes)){ Diag("TITLE file " + pn + " REJECTED " + why); continue; }
+        if (!GhTitleFromJson(j, t, why, notes)){ reject(why); continue; }
         t.from = pn;
         size_t nEarly = 0; for (const GhTitleKnob& k : t.knobs) if (k.early) ++nEarly;
         GhTitle* same = nullptr;
@@ -40068,7 +40087,7 @@ static void GhTitlesLoadDir(const std::wstring& dir, const char* where, std::vec
                     (!t.steamAppId || !e.steamAppId || t.steamAppId == e.steamAppId)){
                     why = "exe already claimed by id=" + e.id; break;
                 }
-            if (!why.empty()){ Diag("TITLE file " + pn + " REJECTED " + why); continue; }
+            if (!why.empty()){ reject(why); continue; }
         }
         Diag("TITLE file " + pn + " id=" + t.id + " exe=" + RegNarrow(t.exe) +
              " app=" + std::to_string(t.steamAppId) + " knobs=" +
@@ -40265,6 +40284,8 @@ static void GhCfgTrace(const wchar_t* file, const char* src, unsigned val,
     if (first) seen->push_back(w);
     ReleaseSRWLockExclusive(&lk);
     if (!first) return;
+    if (strcmp(src, "default/NODIGITS") == 0)
+        GhRecordDiagnostic(ghdiag::Cause::InvalidNumericSetting);
     std::string nm; for (const wchar_t* c = file; *c; ++c) nm += (char)*c;
     std::string m = "CFG " + nm + " = " + std::to_string(val) + " (" + src + ")";
     if (err)  m += " err=" + Hex(err);
@@ -43524,6 +43545,7 @@ static bool GhLazyOn()
                                           (noTemp ? FILE_ATTRIBUTE_NORMAL : FILE_ATTRIBUTE_TEMPORARY) | FILE_FLAG_DELETE_ON_CLOSE |
                                           (g_spillNoBuf ? FILE_FLAG_NO_BUFFERING : 0), nullptr);
                 if (g_spillFile == INVALID_HANDLE_VALUE){
+                    GhRecordDiagnostic(ghdiag::Cause::SpillOpenFailed);
                     Diag("LAZYSPILL OFF: spill file refused err=" + std::to_string((unsigned long)GetLastError()));
                     g_lazySpill = 0;
                 } else {
@@ -48525,7 +48547,10 @@ static uint8_t* g_tramPage = nullptr; static size_t g_tramOff = 0, g_tramCap = 0
 static uint64_t MissingStubLog(const char* name)
 {
     static std::unordered_map<std::string,int> seen;
-    if (seen[name]++ == 0) Diag(std::string("STUB-CALLED ") + name);
+    if (seen[name]++ == 0) {
+        GhRecordDiagnostic(ghdiag::Cause::StubCalled);
+        Diag(std::string("STUB-CALLED ") + name);
+    }
     return 0;
 }
 // FinalizeStubs makes the page executable, and a DLL mapped later (GhSelfMapDll
@@ -48542,7 +48567,11 @@ static void* MakeStub(const char* dll, const char* fn)
         g_tramPage = (uint8_t*)VirtualAlloc(nullptr, g_tramCap, MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE);
         g_tramOff = 0;
         g_tramFinal = false;
-        if (!g_tramPage){ ReleaseSRWLockExclusive(&g_tramLock); return nullptr; }
+        if (!g_tramPage){
+            ReleaseSRWLockExclusive(&g_tramLock);
+            GhRecordDiagnostic(ghdiag::Cause::StubAllocationFailed);
+            return nullptr;
+        }
     }
     g_stubNames.push_back(std::string(dll) + "!" + fn);
     uint64_t np = (uint64_t)g_stubNames.back().c_str();
@@ -55215,6 +55244,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
     {
         Diag("STAGE=app_activated");
 #ifdef GH_LAUNCHER
+        g_nexiaDiagnosticsEnabled.store(LuiDiagnosticsOptIn(), std::memory_order_relaxed);
         g_uiThreadId = GetCurrentThreadId();
 #endif
         CoreWindow window = CoreWindow::GetForCurrentThread();
@@ -55274,7 +55304,10 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
         // no PointerMoved/Pressed events reach the app (keyboard is not gated this
         // way). Giving it an arrow cursor switches the mouse into pointer mode.
         try { window.PointerCursor(CoreCursor(CoreCursorType::Arrow, 0)); Diag("INPUT km: pointer cursor enabled (mouse mode)"); }
-        catch (...) { Diag("INPUT km: PointerCursor set failed"); }
+        catch (...) {
+            GhRecordDiagnostic(ghdiag::Cause::PointerSetupFailed);
+            Diag("INPUT km: PointerCursor set failed");
+        }
         try {
             window.KeyDown([](CoreWindow const&, KeyEventArgs const& e){ KM_OnKey(e, true);  });
             window.KeyUp  ([](CoreWindow const&, KeyEventArgs const& e){ KM_OnKey(e, false); });
@@ -55304,7 +55337,10 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             window.PointerReleased    ([](CoreWindow const&, PointerEventArgs const& e){ KM_OnPointer(e); });
             window.PointerWheelChanged([](CoreWindow const&, PointerEventArgs const& e){ KM_OnPointer(e); });
             Diag("INPUT km: CoreWindow keyboard/mouse handlers registered");
-        } catch (...) { Diag("INPUT km: CoreWindow handler registration failed"); }
+        } catch (...) {
+            GhRecordDiagnostic(ghdiag::Cause::InputHandlersFailed);
+            Diag("INPUT km: CoreWindow handler registration failed");
+        }
         try {
             auto md = winrt::Windows::Devices::Input::MouseDevice::GetForCurrentView();
             md.MouseMoved([](winrt::Windows::Devices::Input::MouseDevice const&,
@@ -55561,6 +55597,11 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             for (const auto& l : lines)
                 if (l.find("STUB-CALLED") != std::string::npos) { stubbed = true; break; }
             bool bad = g_guestCrashed || g_guestExitCode == -999 || !g_guestFailWhy.empty() || stubbed;
+            // Record on the UI thread after the guest has returned. Exception
+            // handlers never allocate or write an export during fault handling.
+            if (g_guestCrashed) GhRecordDiagnostic(ghdiag::Cause::GuestCrash);
+            else if (g_guestExitCode == -999 || !g_guestFailWhy.empty())
+                GhRecordDiagnostic(ghdiag::Cause::LaunchFailed);
             // A guest that faulted ran its own code, so it crashed; "launch failed" is
             // for a load that never got going (a refused import, a stub, no entry).
             std::wstring title = !bad ? L"SESSION ENDED" : g_guestCrashed ? L"GAME CRASHED" : L"LAUNCH FAILED";

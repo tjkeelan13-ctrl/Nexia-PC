@@ -13,6 +13,7 @@
 // on Linux against Python's zipfile.
 
 #pragma once
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -36,16 +37,15 @@ inline uint32_t Rd32(const uint8_t* p){ return (uint32_t)p[0] | ((uint32_t)p[1] 
 
 inline uint32_t Crc32(const uint8_t* p, size_t n)
 {
-    static uint32_t t[256];
-    static bool init = false;
-    if (!init){
-        for (uint32_t i = 0; i < 256; i++){
+    static constexpr auto t = [] {
+        std::array<uint32_t, 256> table{};
+        for (uint32_t i = 0; i < table.size(); ++i){
             uint32_t c = i;
             for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            t[i] = c;
+            table[i] = c;
         }
-        init = true;
-    }
+        return table;
+    }();
     uint32_t c = 0xFFFFFFFFu;
     for (size_t i = 0; i < n; i++) c = t[(c ^ p[i]) & 0xFF] ^ (c >> 8);
     return c ^ 0xFFFFFFFFu;

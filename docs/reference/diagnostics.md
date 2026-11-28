@@ -11,6 +11,42 @@ There is no debugger attached to a sideloaded app on a retail console in Dev Mod
 disappear without an exception. Almost everything known about a failure comes from one text log, so the
 loader is built to write that log well. Treat the log as the primary interface.
 
+## Nexia diagnostics export
+
+The experimental export is off by default. Set the ASCII file `gh_nexia_diagnostics.txt` to `1`
+in the launcher's LocalState before startup. The startup knob also accepts
+`GH_NEXIA_DIAGNOSTICS`. Open **Diagnostics** with View from the library wall
+or from a handled crash screen. Choose **A Export ZIP** to write
+`LocalState/NexiaDiagnostics.zip`, then use Device Portal to retrieve it.
+Each export replaces the previous ZIP after the write completes. B returns
+without creating an export.
+
+The ZIP contains one `diagnostics.json` entry with the package version and
+counts by category and cause in schema `nexia.diagnostics/1`. The archive
+accepts only fixed cause codes, so raw logs, file paths, game or account names,
+device IDs, credentials and tokens are excluded. The export stays on the
+console. Greenhouse's existing, separately confirmed crash report still uses
+its own scrubbed log preview and upload flow.
+
+The current producers are:
+
+| Category | Counted events |
+|---|---|
+| Crash | Guest faults classified as crashes after the guest returns |
+| Missing API | First invocation of each unresolved x64 import stub |
+| Input | Pointer setup or CoreWindow handler registration failures and saved profile fallback |
+| Memory | Failure to open the paging spill file or allocate a missing import trampoline |
+| GPU | Graphics bridge initialization failures and first observed device removal |
+| Configuration | Numeric knob files with no digits and rejected title configurations |
+| Compatibility | Unavailable compatibility data, launcher-refused sessions and explicit launch failures |
+
+Counters start at launcher activation and cover that process. Export needs a
+working launcher UI. A hard termination or restart before export loses those
+counters. Input event delivery failures in games still need producer hooks.
+Zero means the wired producer reported no event in this process.
+`toolchain/test_gh_diagnostics.sh` verifies the archive and counter schema on the
+host. Controller access and writes on Xbox still need hardware verification.
+
 ## 1. The diag log
 
 ### Where it is
@@ -51,8 +87,8 @@ The log has a hard size cap so that a long run cannot fill the disk.
 - **A missing line is not proof that something did not happen.** If the file cannot be opened after
   retries the line is dropped and counted (`DIAG DROPPED`).
 - **It keeps the last 80 lines in memory** for the launcher's crash screen.
-- **Release builds (`GH_RELEASE`) write nothing to disk.** Only the in-memory ring exists. Use a
-  development build to investigate.
+- **Release builds (`GH_RELEASE`) keep the text log in memory.** The separate, opt-in Nexia export
+  writes an archive when the user confirms it. Use a development build for the full text log.
 - **Do not call it from a fault path that may hold a lock the log needs.** Several instruments (the
   pager's fault handler, the flight recorder's exception stamp) are written to never call `Diag` for this
   reason. Diagnostics that take locks or allocate inside a handler have deadlocked the guest before.
