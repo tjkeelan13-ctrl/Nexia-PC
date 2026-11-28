@@ -310,6 +310,8 @@ carry about 250 MB of noise from this alone. Compare like with like (section 12)
 
 ## 6. The spill pager
 
+See [Nexia PC spill compression](nexia-spill.md) for the experimental LZ4 codec and integration contract.
+
 Enabled by `gh_lazy_spill_mb = N` on top of demand-commit. N is the commit reserve in MB the pager
 tries to keep free. This is a real user-mode pagefile for promised ranges.
 

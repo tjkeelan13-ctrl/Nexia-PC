@@ -1,0 +1,26 @@
+# Nexia PC spill compression
+
+The experimental LZ4 codec is available to host tests. The Xbox pager still uses the upstream raw and XPRESS paths. A pager integration will need its own default-off flag and console measurements.
+
+## Existing pager
+
+Greenhouse can move cold read-write CPU granules to a spill file on the DevelopmentFiles volume. The default granule is 64 KiB. Eviction freezes page writes while taking a copy, writes the granule or keeps it in the victim ring, then decommits it. Restore runs synchronously on the faulting thread. Placeholder mode permits staging a restored page before making it visible to the guest. DevelopmentFiles has its own free-space constraints and contends with game streaming. LocalState is reserved for app data and has a smaller budget. The user's console storage latency and throughput still need measurement against the existing pager. [Upstream pager](memory.md#6-the-spill-pager) · [Storage](memory.md#13-where-the-backing-files-live)
+
+The opt-in upstream `gh_spill_lz` uses XPRESS through `ntdll`. Its compression disables read-ahead and slot reuse. Upstream experiments found sequential allocation and a file-backed victim ring helped one workload. Compression was among the options without a demonstrated win there. The results do not establish the trade-off for LZ4 on Series X. [Upstream hitch-tuning results](../writeups/the-pagers.md)
+
+## Codec contract
+
+- `ghlz4::EncodeBlock` emits one standard LZ4 block for up to 64 KiB of input. The caller owns an 8 KiB workspace and the output buffer. The function returns zero if encoding fails or exceeds the caller's output budget.
+- `ghspill::PrepareBlock` returns a transfer view, an encoding, and the exact payload length. The transfer is a view of the original bytes in raw mode. The LZ4 transfer is zero-padded in caller-owned scratch to the configured I/O alignment. The default policy requires at least 8 KiB of actual transfer savings after rounding to 4 KiB. A missing workspace allocation should route around the codec and use the existing raw path. An insufficient output buffer, unsuitable granule size, or insufficient savings selects raw.
+- `ghspill::RestoreBlock` checks the encoding, transfer size, expected decoded size, and LZ4 block structure. It writes to staging owned by the caller. A failed block may leave scratch partially filled. The caller must verify the page checksum and publish only after all checks pass. A compressed record with bad metadata cannot safely be retried as raw.
+- The pager must keep format, payload length and original checksum in a slot's process-local metadata. It must pin the source, scratch, and slot during I/O and maintain exclusive ownership through publication and slot release. No heap allocations or diagnostic logging belong inside the codec. The fixed-size workspace must be allocated ahead of the pager fault path and borrowed for each encode.
+- The shared LZ4 decoder serves the existing shader-bake format. No external codec package is needed. The spill format stays process-local and has no persistence compatibility requirement.
+
+Run `toolchain/test_gh_spill_codec.sh` to check bounded encoding and restore, literal and match boundaries, malformed input, raw fallback, partial blocks and zeroed transfer padding with ASan and UBSan.
+
+## Pager integration and storage measurements
+
+1. Address two existing source paths before enabling compressed restores. Spill file helpers derive the offset from the current transfer granule size (`s * g`). They need a fixed slot stride when a range ends with a partial granule. Placeholder restore currently logs a CRC mismatch and can still publish the staged bytes. Report a restore failure from an invalid record and preserve the slot until normal failure handling completes. [Pager source](../../src/loader/guest_loader.cpp)
+2. Query quota and I/O alignment on the actual DevelopmentFiles volume. Put a cap on backing-store growth and account for that volume's existing game data and spill files. Keep slot stride fixed independently of compressed transfer size, and return an explicit error on insufficient backing space or short writes. Retain the resident page until its replacement is committed.
+3. A/B test adjacent runs for raw, XPRESS, and the new default-off LZ4 path. Measure I/O bytes after alignment, compressed and raw pages, workspace commit, free-space headroom, write and restore latency, cache hit rate, and stalls over 50, 100 and 200 ms. Compare frame-time distributions during the same scene and report workloads with frequent restores separately from cold pools.
+4. Prefer nearby slot writes and cache hot restores. Use the measured bytes saved and decode cost to decide whether to compress each workload. A smaller encoded size alone does not justify longer frame stalls. Keep pager diagnostics to counters and reasons, with no spill contents in exported diagnostics.
