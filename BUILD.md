@@ -5,7 +5,7 @@ The baseline uses the upstream x64 UWP launcher package, with both guest archite
 ## Download a GitHub Actions build
 
 1. Open **Actions → Nexia PC v0.1**. Pushes run host tests, launcher staging, and signed packaging. Pull requests run host tests. Once the workflow is on the default branch, **Run workflow** also accepts a four-part version, defaulting to `0.1.0.0`.
-2. Open a successful run and download `Nexia-PC-<version>-x64-signed-test` under **Artifacts**. It contains the MSIX, its public `.cer`, `SHA256SUMS.txt`, the full corresponding source archive, and the source commit. GitHub keeps the final artifact for 14 days.
+2. Open a successful run and download `Nexia-PC-<version>-x64-signed-test` under **Artifacts**. It contains the MSIX, its public `.cer`, `SHA256SUMS.txt`, the full corresponding source archive, and the source commit. It also includes the Linux tool versions and a SHA-256 inventory of the staged payload. GitHub keeps the final artifact for 14 days.
 3. Check the downloaded MSIX against `SHA256SUMS.txt`. Keep the matching certificate from that same run. Follow [Series X verification](COMPATIBILITY.md#series-x-smoke-test).
 
 Each run signs with a fresh 90-day certificate whose subject matches the inherited manifest publisher, `CN=Greenhouse`. The private key stays in the runner's current-user certificate store until cleanup. The certificate is for local Developer Mode testing. The inherited package identity means the test package can target an existing Greenhouse installation. Use a test console or back up its app data and confirm your deployment plan before updating. The build version must be higher than the installed version for an in-place update. Certificate trust and update behavior on Xbox still need verification.
@@ -14,7 +14,7 @@ To configure the upstream fetch remote in a new clone, run `git remote add upstr
 
 ## Reproduce the build from a checkout
 
-Use a fresh x86-64 Linux checkout with Bash, Python 3, curl, tar, GCC/G++, and LLVM 19 (`clang-cl`, `lld-link`, `llvm-dlltool` on `PATH`). The runner installs LLVM 19 from Ubuntu 24.04 and records the compiler version.
+Use a fresh x86-64 Linux checkout with Bash, Python 3.11+, curl, tar, GCC/G++, and LLVM 19 (`clang-cl`, `lld-link`, `llvm-dlltool` on `PATH`). The runner installs LLVM 19 from Ubuntu 24.04 and records the compiler version.
 
 ```sh
 toolchain/nexia/test-host.sh
@@ -27,7 +27,9 @@ python3 toolchain/nexia/check-payload.py artifacts/nexia-0.1.0.0/stage 0.1.0.0
 
 The staging command takes a new output directory and writes the manifest version inside it. It produces the unsigned payload and a separate linker map. It uses the tracked `steam_api64.def` to build the inherited offline shim, includes the title and theme data and package notices, and uses Greenhouse release settings. The inherited development deployment commands are documented upstream. [Upstream build guide](docs/building.md)
 
-On Windows with PowerShell 7.4+ and Python 3, use a checkout of the same source revision with `core.autocrlf=false`, and transfer the `stage` directory byte for byte. Run:
+The baseline linker uses `/Brepro` for both the x64 and x86 stage binaries. To compare two clean stages built from the same source, tools and inputs, add `--write-sha256 PATH` to the first inventory check and `--verify-sha256 PATH` to the second. Choose an inventory path outside the stage. The hosted Windows job repeats this check after the transfer and verifies the signed package separately.
+
+On Windows with PowerShell 7.4+ and Python 3.11+, use a checkout of the same source revision with `core.autocrlf=false`, and transfer the `stage` directory byte for byte. Run:
 
 ```powershell
 ./toolchain/nexia/pack-test-msix.ps1 -Stage C:/build/stage -Output C:/build/artifact -Version 0.1.0.0

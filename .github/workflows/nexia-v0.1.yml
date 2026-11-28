@@ -49,14 +49,19 @@ jobs:
         run: toolchain/nexia/fetch-inputs.sh --accept-microsoft-license
       - name: Build the Xbox launcher payload
         run: |
-          clang-cl --version
+          clang-cl --version | tee "$RUNNER_TEMP/BUILD-TOOLS.txt"
+          lld-link --version | tee -a "$RUNNER_TEMP/BUILD-TOOLS.txt"
           GH_STAGE_ONLY="$RUNNER_TEMP/nexia-build" toolchain/iterate-launcher.sh "$MSIX_VERSION" 0.0.0.0
-          python3 toolchain/nexia/check-payload.py "$RUNNER_TEMP/nexia-build/stage" "$MSIX_VERSION"
+          python3 toolchain/nexia/check-payload.py "$RUNNER_TEMP/nexia-build/stage" "$MSIX_VERSION" \
+            --write-sha256 "$RUNNER_TEMP/PAYLOAD-SHA256SUMS.txt"
           tar -C "$RUNNER_TEMP/nexia-build" -czf "$RUNNER_TEMP/launcher-stage.tar.gz" stage
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: launcher-stage
-          path: ${{ runner.temp }}/launcher-stage.tar.gz
+          path: |
+            ${{ runner.temp }}/launcher-stage.tar.gz
+            ${{ runner.temp }}/PAYLOAD-SHA256SUMS.txt
+            ${{ runner.temp }}/BUILD-TOOLS.txt
           retention-days: 1
           if-no-files-found: error
 
@@ -81,7 +86,9 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           tar -xf "$env:RUNNER_TEMP/launcher-stage.tar.gz" -C $env:RUNNER_TEMP
+          python toolchain/nexia/check-payload.py "$env:RUNNER_TEMP/stage" $env:MSIX_VERSION --verify-sha256 "$env:RUNNER_TEMP/PAYLOAD-SHA256SUMS.txt"
           ./toolchain/nexia/pack-test-msix.ps1 -Stage "$env:RUNNER_TEMP/stage" -Output artifact -Version $env:MSIX_VERSION
+          Copy-Item "$env:RUNNER_TEMP/PAYLOAD-SHA256SUMS.txt","$env:RUNNER_TEMP/BUILD-TOOLS.txt" -Destination artifact
           git archive --format=zip --output=artifact/Nexia-PC-source.zip HEAD
           "Source commit: $env:GITHUB_SHA" | Set-Content artifact/BUILD-SOURCE.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

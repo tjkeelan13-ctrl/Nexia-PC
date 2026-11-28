@@ -3,6 +3,8 @@
 # declares what it imports, and kernel32.def is its whole import surface.
 # Usage: build.sh [OUT_DIR]   -> OUT_DIR/msvcrt.dll
 set -euo pipefail
+LINK_REPRO=()
+[ "${GH_REPRO_PE:-0}" != 1 ] || LINK_REPRO=(/Brepro)
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$HERE/out}"
 mkdir -p "$OUT"
@@ -12,7 +14,7 @@ llvm-dlltool -m i386 -k -d "$HERE/kernel32.def" -l "$OUT/kernel32_crt.lib"
 clang-cl --target=i386-pc-windows-msvc /c /O2 /GS- /Zl /arch:SSE2 /Gs1000000 -fno-builtin \
          -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header \
          "/Tc$HERE/msvcrt.c" "/Fo:$OUT/msvcrt.obj"
-lld-link /dll /entry:DllMainCRTStartup /nodefaultlib /dynamicbase /safeseh:no \
+lld-link "${LINK_REPRO[@]}" /dll /entry:DllMainCRTStartup /nodefaultlib /dynamicbase /safeseh:no \
          "/def:$HERE/msvcrt.def" "/out:$OUT/msvcrt.dll" "$OUT/msvcrt.obj" "$OUT/kernel32_crt.lib"
 rm -f "$OUT/msvcrt.lib" "$OUT/msvcrt.exp" "$OUT/kernel32_crt.lib" "$OUT/msvcrt.obj"
 echo "msvcrt -> $OUT/msvcrt.dll ($(stat -c%s "$OUT/msvcrt.dll") B)"
