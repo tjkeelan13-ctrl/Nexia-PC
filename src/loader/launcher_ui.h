@@ -79,6 +79,7 @@
 #include "gh_nexia_config.h"
 #include "gh_ui_layout.h"
 #include "gh_ui_layouts.h"
+#include "gh_ui_page_dashboard.h" // shared with the native UI preview harness
 #include "gh_ui_page_themes.h"  // the Themes page, shared with the preview harness
 #include "gh_ui_themegrid.h"   // the Themes page's wall of live previews
 #include "gh_ui_page_onboard.h" // the first-run sequence, likewise
@@ -1087,10 +1088,15 @@ static bool LuiFeatureOptIn(const wchar_t* setting, const char* envName)
     return enabled;
 }
 
+static bool LuiDashboardEnabled()
+{
+    static const bool enabled = LuiFeatureOptIn(L"gh_nexia_dashboard.txt", "GH_NEXIA_DASHBOARD");
+    return enabled;
+}
+
 static GhDashboardLabels LuiDashboardLabels(int drawer = 0)
 {
-    static const bool variant = LuiFeatureOptIn(L"gh_nexia_dashboard.txt", "GH_NEXIA_DASHBOARD");
-    return GhDashboardLabelsFor(variant, drawer);
+    return GhDashboardLabelsFor(LuiDashboardEnabled(), drawer);
 }
 
 // The picker, the first page on the theming layer (U1). Nothing here places a
@@ -1173,7 +1179,7 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
         ch.counter.set(pos);
     }
 
-    // FOUR controls, and that is the whole footer. Uninstall, Verify, Mods and
+    // The stock footer is four controls. Uninstall, Verify, Mods and
     // Workshop moved to the title screen, where the user has already said which
     // game they mean and where there is room to say what each one does. A
     // footer of eight controls under a library was half of the overload this
@@ -1189,6 +1195,8 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     }
     if (GhDiagnosticsEnabled() && !g_pickOskOpen)
         ch.addHint(GH_GLYPH_VIEW, L"Diagnostics");
+    if (LuiDashboardEnabled() && !g_pickOskOpen && !ws.inDrawers && query.empty() && !promptKind)
+        ch.addHint(GH_GLYPH_B, L"Dashboard");
 
     // The picker is the one page that asks for TILES when the theme's layout
     // has them: a library is the natural grid. GhUiPageGrid falls back to the
@@ -7834,6 +7842,9 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     int sel = 0;
     WORD prev = 0xFFFF;                 // ignore buttons already held on entry
     DWORD lastNav = 0;
+    bool showDashboard = LuiDashboardEnabled();
+    GhDashboardMenu dashboard(GhDiagnosticsEnabled());
+    ghinput::MenuController dashboardInput;
     g_pickQuery.clear();
     g_pickQueryChanged = false;
     g_pickSelStart = g_pickSelEnd = 0;
@@ -7893,6 +7904,14 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         sel = 0; prev = 0xFFFF;
         applyFilter();
         LuiRemoteMirror(all);           // §66: what a phone sees
+    };
+    auto openPackages = [&]() {
+        Diag("LAUNCHER packages");
+        const uint32_t gen0 = g_packGen.load();
+        LauncherPackages();
+        if (g_packGen.load() != gen0) LuiShaderBakeRestart();
+        // Changed title configs wait for restart, but library rows use live state.
+        rebuild();
     };
     // A short full-screen message, then back to the picker (about 2 s).
     auto notice = [&](const std::wstring& msg) {
@@ -8106,6 +8125,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 job->done = true;       // only after the pointer is clear: the poll
                                         // thread may hand over the next batch at once
                 prev = 0xFFFF;          // drop anything held down while the batch ran
+                dashboardInput.Reset();
                 lastNav = GetTickCount();
                 continue;
             }
@@ -8114,10 +8134,18 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         // §65: the browser page's three asks of the TV, all answered here, on
         // the thread that owns `all`.
         g_webPickerBeat = GetTickCount64();
-        if (LuiWebPairModal()) { prev = 0xFFFF; continue; }
-        if (LuiRemotePairModal()) { prev = 0xFFFF; continue; }          // §66
+        if (LuiWebPairModal() || LuiRemotePairModal()) {
+            prev = 0xFFFF;
+            dashboardInput.Reset();
+            continue;
+        }
 #ifdef GH_REMOTE_RELAY
-        if (runRemote()) { prev = 0xFFFF; lastNav = GetTickCount(); continue; }
+        if (runRemote()) {
+            prev = 0xFFFF;
+            lastNav = GetTickCount();
+            dashboardInput.Reset();
+            continue;
+        }
 #endif
         if (!titleOpen && !uninstallAsk && !verifyAsk && g_webLibDirty.exchange(false)) {
             const std::wstring keep = (sel >= 0 && sel < (int)items.size()) ? items[sel].guest : std::wstring();
@@ -8135,7 +8163,11 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 const std::wstring tag = L"\\" + GhUtf8ToW(rid) + L"\\";
                 for (const LauncherItem& it : cs) {
                     if (it.guest.find(tag) == std::wstring::npos) continue;
-                    if (!it.blocked.empty()) { notice(it.display + L" " + it.blocked + L"."); break; }
+                    if (!it.blocked.empty()) {
+                        notice(it.display + L" " + it.blocked + L".");
+                        dashboardInput.Reset();
+                        break;
+                    }
                     Diag("LAUNCHER play from the browser id=" + rid);
                     g_launcherSelectedApp = 0;
                     g_launcherSelectedName = it.display;
@@ -8143,6 +8175,45 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                     return it.guest;
                 }
             }
+        }
+
+        if (showDashboard) {
+            ghinput::PadSample pad;
+            {
+                std::lock_guard<std::mutex> lk(g_padMutex);
+                pad = {g_padState.wButtons, g_padState.sThumbLX, g_padState.sThumbLY,
+                       g_padConnected || g_synSticky};
+            }
+            const GhDashboardAction action = dashboard.Apply(
+                dashboardInput.Poll(pad, ghinput::MenuBindings{}, GetTickCount()));
+            if (action != GhDashboardAction::None) {
+                if (action == GhDashboardAction::Library) {
+                    // The dashboard has no search field. Drop physical keys
+                    // typed here so they cannot land in Library search.
+                    {
+                        std::lock_guard<std::mutex> lk(g_pickKbMu);
+                        g_pickKbClear = false;
+                        g_pickKbBack = 0;
+                        g_pickKbChars.clear();
+                    }
+                    showDashboard = false;
+                    prev = 0xFFFF;
+                    lastNav = GetTickCount();
+                } else if (action == GhDashboardAction::Packages) {
+                    openPackages();
+                } else {
+                    LauncherDiagnostics();
+                }
+                dashboardInput.Reset();
+                continue;
+            }
+            GhDashboardPageContext data{dashboard, ws.count[1], g_repoUpdates.load()};
+            g_lui.dc->BeginDraw();
+            GhUiPageList(GhDashboardPageVM(data));
+            g_lui.dc->EndDraw();
+            LuiPresent();
+            Sleep(16);
+            continue;
         }
 
         bool qdirty = g_pickQueryChanged;
@@ -8274,6 +8345,10 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 g_pickQuery.clear();
                 g_pickSelStart = g_pickSelEnd = 0;
                 sel = 0; applyFilter();
+            } else if (LuiDashboardEnabled()) {
+                showDashboard = true;
+                dashboardInput.Reset();
+                continue;
             }
         }
         // Uninstall and Verify belong to ONE title, so they are offered on that
@@ -8328,12 +8403,8 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             continue;
         }
         if ((pressed & XINPUT_GAMEPAD_START) && !titleOpen && !g_pickOskOpen) {
-            Diag("LAUNCHER packages");
-            const uint32_t gen0 = g_packGen.load();
-            LauncherPackages();
-            if (g_packGen.load() != gen0) LuiShaderBakeRestart();
-            rebuild();                  // a removed/installed title config changes nothing until restart,
-            continue;                   // but rows are rebuilt so the picker state is fresh
+            openPackages();
+            continue;
         }
         if ((pressed & XINPUT_GAMEPAD_A) && ws.inDrawers) {
             ws.inDrawers = false;       // this drawer it is; back to the wall

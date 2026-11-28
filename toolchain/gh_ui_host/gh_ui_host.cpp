@@ -40,6 +40,7 @@
 #include "gh_ui_dashboard.h"
 #include "gh_ui.h"
 #include "gh_ui_layouts.h"
+#include "gh_ui_page_dashboard.h"
 #include "gh_ui_page_themes.h"
 #include "gh_ui_themegrid.h"   // the Themes page's wall of live previews
 #include "gh_ui_page_onboard.h"
@@ -1113,7 +1114,8 @@ static void PaintTokenSheet(const GhTheme& t)
 // review before a deploy: every page the launcher draws, in one theme, in one
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
-    "tokens", "picker", "dashboard", "title", "title-owned", "title-wall", "empty", "packages", "mods", "workshop",
+    "tokens", "picker", "dashboard", "dashboard-library", "title", "title-owned", "title-wall",
+    "empty", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "entry", "crash", "report", "report-fail", "themes", "themes-big",
     "onboard1", "onboard4",
@@ -1128,7 +1130,13 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     // list shows ten. GhUiPageGrid falls back to the list renderer for `list`
     // and `blades`, which have no tile view, so one call covers all three.
     if (page == "picker" || page == "wall") { GhUiPageGrid(MakePickerFixture()); return true; }
-    if (page == "dashboard") { GhUiPageGrid(MakePickerFixture(1)); return true; }
+    if (page == "dashboard-library") { GhUiPageGrid(MakePickerFixture(1)); return true; }
+    if (page == "dashboard") {
+        GhDashboardMenu menu(true);
+        GhDashboardPageContext data{menu, 12, 2};
+        GhUiPageList(GhDashboardPageVM(data));
+        return true;
+    }
     // The title screen, which is a MODAL with `titlePage` -- see MakeTitleFixture.
     if (page == "title")       { GhUiPageModal(MakeTitleFixture()); return true; }
     if (page == "title-owned") { GhUiPageModal(MakeTitleOwnedFixture()); return true; }
