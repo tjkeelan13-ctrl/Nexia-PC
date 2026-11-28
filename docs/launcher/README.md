@@ -62,6 +62,12 @@ Wall controls: d-pad or left stick moves, A opens, Y searches, B backs out (sear
 
 The wall also runs maintenance jobs dropped as a text file, `LocalState\gh_cmd.txt` (ops: `list`, `install <appid>`, `resume`, `verify`, `uninstall <appid> --confirm <appid>`, `theme [id]`, `help`). The result is written to `gh_cmd_out.txt`. This is how the launcher is scripted without a controller; see [../deploying.md](../deploying.md).
 
+## Nexia PC dashboard preview
+
+Set `LocalState\gh_nexia_dashboard.txt` to `1` and relaunch to enable the Nexia PC wordmark and dashboard breadcrumbs in the existing library picker. Blocking status screens share the wordmark. The preview uses the current theme, game library, and controller controls. The installed Xbox app retains its Greenhouse package identity and artwork. Delete the knob file and relaunch to return to the Greenhouse labels. [Knob reference](../reference/knobs.md#launcher-dashboard)
+
+The off-console harness can render the dashboard with `GH_UI_PAGE=dashboard toolchain/gh_ui_host/build.sh`. Run `toolchain/test_gh_ui_dashboard.sh` for the host label regression test.
+
 ## Files in this directory
 
 | File | Topic |

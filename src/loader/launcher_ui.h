@@ -75,6 +75,7 @@
 // own synthetic provider instead, so the layouts below stay buildable there.
 #include "gh_art.h"
 #include "gh_ui_vm.h"
+#include "gh_ui_dashboard.h"
 #include "gh_ui_layout.h"
 #include "gh_ui_layouts.h"
 #include "gh_ui_page_themes.h"  // the Themes page, shared with the preview harness
@@ -1062,6 +1063,12 @@ static void LuiDrawTitlePage(const LauncherItem& it, int promptKind, const wchar
     dc->EndDraw();
 }
 
+static GhDashboardLabels LuiDashboardLabels(int drawer = 0)
+{
+    static const unsigned variant = GhCfgNum(L"gh_nexia_dashboard.txt", "GH_NEXIA_DASHBOARD", 0);
+    return GhDashboardLabelsFor(variant, drawer);
+}
+
 // The picker, the first page on the theming layer (U1). Nothing here places a
 // pixel: it fills a GhUiListVM and hands it to the active layout, which is why
 // the same code renders under `list` on the console and in the preview harness
@@ -1095,7 +1102,8 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     vm.emptySub.set(L"Sign in to see the games on your Steam account.");
 
     GhUiChrome& ch = vm.chrome;
-    ch.title.set(L"GREENHOUSE");
+    const GhDashboardLabels labels = LuiDashboardLabels(ws.drawer);
+    ch.title.set(labels.title);
     ch.statusDot  = true;
     ch.statusRole = GH_ROLE_ACCENT;
     ch.status.setElided(status.c_str());
@@ -1118,9 +1126,7 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     ch.addTab(L"Installed",     std::to_wstring(ws.count[1]).c_str());
     ch.addTab(L"Not installed", std::to_wstring(ws.count[2]).c_str());
     ch.tab = ws.drawer;
-    ch.subline.set(ws.drawer == 1 ? L"Library  ›  Installed"
-                 : ws.drawer == 2 ? L"Library  ›  Not installed"
-                                  : L"Library  ›  All titles");
+    ch.subline.set(labels.breadcrumb);
     if (g_bake.phase == 1 && g_bake.pending.load()) {   // §47: the shader bake, while it has work
         const uint64_t tot = g_bake.scanTotal.load(), got = g_bake.scanBytes.load();
         const int pct = tot ? (int)(got * 100 / tot) : 0;
@@ -1213,7 +1219,7 @@ static void LuiDrawLogin(const wchar_t* title, const uint8_t* m, int n,
 static void LuiDrawStatus(const std::wstring& msg)
 {
     GhUiMessageVM vm;
-    vm.chrome.title.set(L"GREENHOUSE");
+    vm.chrome.title.set(LuiDashboardLabels().title);
     vm.centered = true;                  // a blocking line belongs in the middle
     vm.body.setElided(msg.c_str());
     vm.bodyRole = GH_ROLE_TEXT_ON_BG;
@@ -5045,7 +5051,11 @@ static void OverlayPollShim()
 static void OverlayTick()
 {
     static bool wasOpen = false;
-    if (!g_guestRunning) { wasOpen = false; return; }
+    static bool inputHubActive = false;
+    static bool inputHubUniversal = false;
+    static ghinput::MenuController inputHubController;
+    static ghinput::MenuBindings inputHubBindings;
+    if (!g_guestRunning) { wasOpen = false; inputHubActive = false; return; }
     if (g_ovlChordClosed) {
         g_ovlChordClosed = false;
         if (g_ovlPage == kOvlIncoming && g_ghDeclineInvite) g_ghDeclineInvite();
@@ -5057,10 +5067,14 @@ static void OverlayTick()
         g_ovlDelAsk = false;
     }
     OverlayPollShim();
-    if (!g_overlayOpen) { wasOpen = false; return; }
+    if (!g_overlayOpen) { wasOpen = false; inputHubActive = false; return; }
+    if (g_ovlPage != kOvlInputHub || g_ovlConfirm || g_ovlRename)
+        inputHubActive = false;
     WORD b, ly_hi = 0, ly_lo = 0;
+    ghinput::PadSample pad{};
     { std::lock_guard<std::mutex> lk(g_padMutex);
       b = g_padState.wButtons;
+      pad = {b, g_padState.sThumbLX, g_padState.sThumbLY, g_padConnected || g_synSticky};
       if (g_padState.sThumbLY >  16000) ly_hi = 1;
       if (g_padState.sThumbLY < -16000) ly_lo = 1; }
     if (!wasOpen) {
@@ -5379,15 +5393,37 @@ static void OverlayTick()
     }
 
     if (g_ovlPage == kOvlInputHub) {
-        if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) {
+        bool up = (pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate);
+        bool down = (pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate);
+        bool open = (pressed & XINPUT_GAMEPAD_A) != 0;
+        bool back = (pressed & XINPUT_GAMEPAD_B) != 0;
+        if (!inputHubActive) {
+            inputHubActive = true;
+            inputHubUniversal = GhCfgNum(L"gh_universal_input.txt", "GH_UNIVERSAL_INPUT", 0) == 1;
+            if (inputHubUniversal) {
+                const auto app = g_launcherSelectedApp;
+                inputHubBindings = GhUniversalLoadMenuBindings({
+                    app ? ghinput::AppSource::Steam : ghinput::AppSource::Local,
+                    app ? app : g_ghGameKey.load(), 1});
+                inputHubController.Reset();
+            }
+        }
+        if (inputHubUniversal) {
+            const auto actions = inputHubController.Poll(pad, inputHubBindings, now);
+            up = (actions & ghinput::Up) != 0;
+            down = (actions & ghinput::Down) != 0;
+            back = (actions & ghinput::Back) != 0;
+            open = !back && (actions & ghinput::Open) != 0;
+        }
+        if (up) {
             if (g_ovlHubSel > 0) g_ovlHubSel--;
             g_ovlLastNav = now; g_ovlDirty = true;
         }
-        if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate)) {
+        if (down) {
             if (g_ovlHubSel < 2) g_ovlHubSel++;
             g_ovlLastNav = now; g_ovlDirty = true;
         }
-        if (pressed & XINPUT_GAMEPAD_A) {
+        if (open) {
             if (g_ovlHubSel == 0) {
                 g_ovlPage = kOvlProfiles;
                 OverlayRefreshProfRows();
@@ -5400,7 +5436,7 @@ static void OverlayTick()
             }
             g_ovlDirty = true;
         }
-        if (pressed & XINPUT_GAMEPAD_B) {
+        if (back) {
             g_ovlPage = kOvlMenu;
             g_ovlDirty = true;
         }

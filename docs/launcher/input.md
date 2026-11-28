@@ -95,3 +95,33 @@ Which profile a game uses is stored per game in `LocalState\gh_input\active.txt`
 At run time `GhInputApply` (called from the UI pump) turns the pad state into synthetic key and mouse events. Controls a profile binds are hidden from the game on both pad surfaces (`GhInputMaskXInput`, `GhInputMaskWgi`), so a bound button does not act twice. Menu + View held together is never forwarded, because that chord belongs to the overlay. All synthetic keys are released when the overlay opens or the profile is switched off (`GhInputReleaseAll`).
 
 Developer knobs touching input (`gh_pad_poll_ms.txt`, `gh_pad_ui_poll.txt`) are listed in [../reference/knobs.md](../reference/knobs.md).
+
+## Experimental Universal Input Engine
+
+Set `LocalState\gh_universal_input.txt` to `1` and restart the app to try semantic
+controller navigation on the in-game overlay’s **Input settings** hub. The D-pad
+and left stick move focus without a virtual mouse. A opens the selected item
+and B goes back. The hub ignores input held on entry or reconnection until it
+is released, and repeats directions after a short hold.
+
+The hub reads an optional, bounded JSON profile on entry. Files go under
+`LocalState\gh_universal_input\` with names such as `steam-220-p1.json` for a
+Steam application. Local games use `local-<input-game-key>-p1.json`, with the
+same decimal game key reported by the existing input-profile loader. The file
+name also separates player slots with `-p1` and `-p2`. Only player one drives
+the hub in this pilot.
+
+```json
+{
+  "schema": "nexia.menu-input/1",
+  "openAlternate": "X",
+  "backAlternate": "Y",
+  "stickNavigation": true
+}
+```
+
+All three settings are optional. The alternate buttons can be X or Y and must
+be distinct. A and B remain available. An absent or invalid profile uses
+stock bindings. Other menu pages and guest input continue to use the existing
+Greenhouse paths. Host coverage is available via
+`toolchain/test_gh_universal_input.sh`. Xbox validation is pending.

@@ -41,31 +41,9 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include "gh_lz4.h"
 
 namespace ghbake {
-
-// ---------------------------------------------------------------- LZ4 block
-inline bool Lz4Block(const uint8_t* src, size_t sn, uint8_t* dst, size_t dn)
-{
-    size_t ip = 0, op = 0;
-    while (ip < sn) {
-        const uint8_t tok = src[ip++];
-        size_t lit = tok >> 4;
-        if (lit == 15) { uint8_t b; do { if (ip >= sn) return false; b = src[ip++]; lit += b; } while (b == 255); }
-        if (lit > sn - ip || lit > dn - op) return false;
-        memcpy(dst + op, src + ip, lit); ip += lit; op += lit;
-        if (ip >= sn) break;                          // the last sequence has no match
-        if (sn - ip < 2) return false;
-        const size_t off = src[ip] | (size_t(src[ip + 1]) << 8); ip += 2;
-        if (!off || off > op) return false;
-        size_t ml = tok & 15;
-        if (ml == 15) { uint8_t b; do { if (ip >= sn) return false; b = src[ip++]; ml += b; } while (b == 255); }
-        ml += 4;
-        if (ml > dn - op) return false;
-        for (size_t k = 0; k < ml; ++k, ++op) dst[op] = dst[op - off];
-    }
-    return op == dn;
-}
 
 // ------------------------------------------- DXIL container digest (DxilHash)
 // MD5 with DXC's modified finalisation (lib/DxilHash/DxilHash.cpp); the same
@@ -256,7 +234,7 @@ inline bool ScanDsar(const std::wstring& path, const WantFn& want, const OnFn& o
             const uint8_t* s = comp(c);
             if (!s) { why = "read chunk " + std::to_string(i); return false; }
             if (c.type == 3) {
-                if (!Lz4Block(s, c.csz, buf.data() + at, c.dsz)) { why = "lz4 chunk " + std::to_string(i); return false; }
+                if (!ghlz4::DecodeBlock(s, c.csz, buf.data() + at, c.dsz)) { why = "lz4 chunk " + std::to_string(i); return false; }
             } else if (c.csz == c.dsz) {
                 memcpy(buf.data() + at, s, c.dsz);
             } else {
@@ -600,7 +578,7 @@ inline bool UnpackShard(const std::vector<uint8_t>& in, std::string& out, std::s
     memcpy(&n, in.data() + 4, 4);
     if (n > (256u << 20)) { why = "shard too large"; return false; }
     out.resize(n);
-    if (!Lz4Block(in.data() + 8, in.size() - 8, (uint8_t*)out.data(), n)) { why = "shard LZ4"; out.clear(); return false; }
+    if (!ghlz4::DecodeBlock(in.data() + 8, in.size() - 8, (uint8_t*)out.data(), n)) { why = "shard LZ4"; out.clear(); return false; }
     return true;
 }
 
