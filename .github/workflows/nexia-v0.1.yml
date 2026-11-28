@@ -14,7 +14,8 @@ permissions:
   contents: read
 
 env:
-  MSIX_VERSION: ${{ inputs.version || '0.1.0.0' }}
+  MSIX_VERSION: ${{ inputs.version || (github.ref_name == 'nexia/v1-integration' && '0.1.1.0') || '0.1.0.0' }}
+  BUILD_TRACK: ${{ github.ref_name == 'nexia/v1-integration' && 'experimental' || 'baseline' }}
   PYTHONUTF8: '1'
 
 jobs:
@@ -25,11 +26,18 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - run: toolchain/nexia/test-host.sh
+      - name: Run host regressions
+        shell: bash
+        run: |
+          if [[ -x toolchain/nexia/test-integration.sh ]]; then
+            toolchain/nexia/test-integration.sh
+          else
+            toolchain/nexia/test-host.sh
+          fi
 
   stage-launcher:
     needs: host-tests
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && contains(fromJSON('["main","nexia/v0.1","nexia/v01-build","nexia/stable-baseline","nexia/v1-integration"]'), github.ref_name)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -90,10 +98,14 @@ jobs:
           ./toolchain/nexia/pack-test-msix.ps1 -Stage "$env:RUNNER_TEMP/stage" -Output artifact -Version $env:MSIX_VERSION
           Copy-Item "$env:RUNNER_TEMP/PAYLOAD-SHA256SUMS.txt","$env:RUNNER_TEMP/BUILD-TOOLS.txt" -Destination artifact
           git archive --format=zip --output=artifact/Nexia-PC-source.zip HEAD
-          "Source commit: $env:GITHUB_SHA" | Set-Content artifact/BUILD-SOURCE.txt
+          @(
+            "Source commit: $env:GITHUB_SHA"
+            "Build track: $env:BUILD_TRACK"
+            "Package version: $env:MSIX_VERSION"
+          ) | Set-Content artifact/BUILD-SOURCE.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: Nexia-PC-${{ env.MSIX_VERSION }}-x64-signed-test
+          name: Nexia-PC-${{ env.MSIX_VERSION }}-x64-${{ env.BUILD_TRACK }}-test
           path: artifact/
           retention-days: 14
           if-no-files-found: error
