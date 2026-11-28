@@ -55244,7 +55244,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
     {
         Diag("STAGE=app_activated");
 #ifdef GH_LAUNCHER
-        g_nexiaDiagnosticsEnabled.store(LuiDiagnosticsOptIn(), std::memory_order_relaxed);
+        g_nexiaDiagnosticsEnabled.store(LuiFeatureOptIn(L"gh_nexia_diagnostics.txt", "GH_NEXIA_DIAGNOSTICS"), std::memory_order_relaxed);
         g_uiThreadId = GetCurrentThreadId();
 #endif
         CoreWindow window = CoreWindow::GetForCurrentThread();

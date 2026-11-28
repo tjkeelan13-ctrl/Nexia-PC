@@ -76,6 +76,7 @@
 #include "gh_art.h"
 #include "gh_ui_vm.h"
 #include "gh_ui_dashboard.h"
+#include "gh_nexia_config.h"
 #include "gh_ui_layout.h"
 #include "gh_ui_layouts.h"
 #include "gh_ui_page_themes.h"  // the Themes page, shared with the preview harness
@@ -1066,9 +1067,29 @@ static void LuiDrawTitlePage(const LauncherItem& it, int promptKind, const wchar
     dc->EndDraw();
 }
 
+static bool LuiFeatureOptIn(const wchar_t* setting, const char* envName)
+{
+    // Only launcher-local settings or an explicit environment value may
+    // enable experiments. Title configs have no say in these switches.
+    char env[16]{};
+    const DWORD n = GetEnvironmentVariableA(envName, env, sizeof env);
+    if (n) {
+        const bool enabled = n < sizeof env && ghnexia::OptedIn(std::string_view(env, n));
+        GhCfgTrace(setting, "env", enabled, 0, nullptr);
+        return enabled;
+    }
+
+    std::vector<uint8_t> bytes;
+    const bool read = ghrepo::ReadFileAll(std::wstring(kLocalState) + setting, bytes, 32);
+    const bool enabled = read && !bytes.empty() &&
+        ghnexia::OptedIn(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    GhCfgTrace(setting, read ? "file" : "default", enabled, 0, nullptr);
+    return enabled;
+}
+
 static GhDashboardLabels LuiDashboardLabels(int drawer = 0)
 {
-    static const unsigned variant = GhCfgNum(L"gh_nexia_dashboard.txt", "GH_NEXIA_DASHBOARD", 0);
+    static const bool variant = LuiFeatureOptIn(L"gh_nexia_dashboard.txt", "GH_NEXIA_DASHBOARD");
     return GhDashboardLabelsFor(variant, drawer);
 }
 
@@ -4169,27 +4190,6 @@ static WORD LuiPadPressed(WORD& prev)
     return p;
 }
 
-static bool LuiDiagnosticsOptIn()
-{
-    // This is a launcher preference. A title's config must never turn on
-    // collection or cause the launcher to resolve title defaults at startup.
-    constexpr auto setting = L"gh_nexia_diagnostics.txt";
-    char env[16]{};
-    const DWORD n = GetEnvironmentVariableA("GH_NEXIA_DIAGNOSTICS", env, sizeof env);
-    if (n) {
-        const bool enabled = n < sizeof env && ghdiag::OptedIn(std::string_view(env, n));
-        GhCfgTrace(setting, "env", enabled, 0, nullptr);
-        return enabled;
-    }
-
-    std::vector<uint8_t> bytes;
-    const bool read = ghrepo::ReadFileAll(std::wstring(kLocalState) + setting, bytes, 32);
-    const bool enabled = read && !bytes.empty() &&
-        ghdiag::OptedIn(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
-    GhCfgTrace(setting, read ? "file" : "default", enabled, 0, nullptr);
-    return enabled;
-}
-
 // A positive confirmation is the only action that creates a file. The count
 // archive is independent of the legacy crash-report upload and debug log.
 static void LauncherDiagnostics(std::atomic<ULONGLONG>* crashHeartbeat = nullptr)
@@ -5466,7 +5466,7 @@ static void OverlayTick()
         bool back = (pressed & XINPUT_GAMEPAD_B) != 0;
         if (!inputHubActive) {
             inputHubActive = true;
-            inputHubUniversal = GhCfgNum(L"gh_universal_input.txt", "GH_UNIVERSAL_INPUT", 0) == 1;
+            inputHubUniversal = LuiFeatureOptIn(L"gh_universal_input.txt", "GH_UNIVERSAL_INPUT");
             if (inputHubUniversal) {
                 const auto app = g_launcherSelectedApp;
                 inputHubBindings = GhUniversalLoadMenuBindings({

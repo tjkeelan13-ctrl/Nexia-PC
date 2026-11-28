@@ -1,4 +1,5 @@
 #include "gh_diagnostics.h"
+#include "gh_nexia_config.h"
 
 #include <fstream>
 #include <thread>
@@ -6,10 +7,10 @@
 int main(int argc, char** argv)
 {
     if (argc != 3) return 1;
-    if (!ghdiag::OptedIn("1") || !ghdiag::OptedIn(" 1\r\n") ||
-        ghdiag::OptedIn("") || ghdiag::OptedIn("0") || ghdiag::OptedIn("true") ||
-        ghdiag::OptedIn("bad 1") || ghdiag::OptedIn("01") ||
-        ghdiag::OptedIn(std::string_view("1\0", 2))) return 1;
+    if (!ghnexia::OptedIn("1") || !ghnexia::OptedIn(" 1\r\n") ||
+        ghnexia::OptedIn("") || ghnexia::OptedIn("0") || ghnexia::OptedIn("true") ||
+        ghnexia::OptedIn("bad 1") || ghnexia::OptedIn("01") ||
+        ghnexia::OptedIn(std::string_view("1\0", 2))) return 1;
     ghdiag::Counters counters;
     const auto write = [&](const char* path, uint64_t version) {
         const std::string zip = counters.ExportZip(version);
