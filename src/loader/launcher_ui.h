@@ -75,6 +75,7 @@
 // own synthetic provider instead, so the layouts below stay buildable there.
 #include "gh_art.h"
 #include "gh_ui_vm.h"
+#include "gh_ui_dashboard.h"
 #include "gh_ui_layout.h"
 #include "gh_ui_layouts.h"
 #include "gh_ui_page_themes.h"  // the Themes page, shared with the preview harness
@@ -1062,6 +1063,12 @@ static void LuiDrawTitlePage(const LauncherItem& it, int promptKind, const wchar
     dc->EndDraw();
 }
 
+static GhDashboardLabels LuiDashboardLabels(int drawer = 0)
+{
+    static const unsigned variant = GhCfgNum(L"gh_nexia_dashboard.txt", "GH_NEXIA_DASHBOARD", 0);
+    return GhDashboardLabelsFor(variant, drawer);
+}
+
 // The picker, the first page on the theming layer (U1). Nothing here places a
 // pixel: it fills a GhUiListVM and hands it to the active layout, which is why
 // the same code renders under `list` on the console and in the preview harness
@@ -1095,7 +1102,8 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     vm.emptySub.set(L"Sign in to see the games on your Steam account.");
 
     GhUiChrome& ch = vm.chrome;
-    ch.title.set(L"GREENHOUSE");
+    const GhDashboardLabels labels = LuiDashboardLabels(ws.drawer);
+    ch.title.set(labels.title);
     ch.statusDot  = true;
     ch.statusRole = GH_ROLE_ACCENT;
     ch.status.setElided(status.c_str());
@@ -1118,9 +1126,7 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     ch.addTab(L"Installed",     std::to_wstring(ws.count[1]).c_str());
     ch.addTab(L"Not installed", std::to_wstring(ws.count[2]).c_str());
     ch.tab = ws.drawer;
-    ch.subline.set(ws.drawer == 1 ? L"Library  ›  Installed"
-                 : ws.drawer == 2 ? L"Library  ›  Not installed"
-                                  : L"Library  ›  All titles");
+    ch.subline.set(labels.breadcrumb);
     if (g_bake.phase == 1 && g_bake.pending.load()) {   // §47: the shader bake, while it has work
         const uint64_t tot = g_bake.scanTotal.load(), got = g_bake.scanBytes.load();
         const int pct = tot ? (int)(got * 100 / tot) : 0;
@@ -1213,7 +1219,7 @@ static void LuiDrawLogin(const wchar_t* title, const uint8_t* m, int n,
 static void LuiDrawStatus(const std::wstring& msg)
 {
     GhUiMessageVM vm;
-    vm.chrome.title.set(L"GREENHOUSE");
+    vm.chrome.title.set(LuiDashboardLabels().title);
     vm.centered = true;                  // a blocking line belongs in the middle
     vm.body.setElided(msg.c_str());
     vm.bodyRole = GH_ROLE_TEXT_ON_BG;

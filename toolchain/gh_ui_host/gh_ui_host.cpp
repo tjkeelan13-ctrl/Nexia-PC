@@ -37,6 +37,7 @@
 #include "gh_theme.h"
 #include "gh_compat.h"   // the real compatibility dataset, through the real parser
 #include "gh_ui_vm.h"
+#include "gh_ui_dashboard.h"
 #include "gh_ui.h"
 #include "gh_ui_layouts.h"
 #include "gh_ui_page_themes.h"
@@ -380,10 +381,11 @@ static void PickFillRow(void*, int i, GhUiRow& out)
     // and does not draw a bar it would have to invent.
 }
 
-static GhUiListVM MakePickerFixture()
+static GhUiListVM MakePickerFixture(unsigned dashboardVariant = 0)
 {
     GhUiListVM vm;
-    vm.chrome.title.set(L"GREENHOUSE");
+    const GhDashboardLabels labels = GhDashboardLabelsFor(dashboardVariant, 0);
+    vm.chrome.title.set(labels.title);
     // The account name is deliberately NOT in the fixture: a harness render is
     // a file that gets looked at and passed around, and the device screenshot it
     // is compared with is the one that carries the real one.
@@ -399,7 +401,7 @@ static GhUiListVM MakePickerFixture()
     vm.chrome.addTab(L"Installed",     L"12");
     vm.chrome.addTab(L"Not installed", L"159");
     vm.chrome.tab = 0;
-    vm.chrome.subline.set(L"Library  ›  All titles");
+    vm.chrome.subline.set(labels.breadcrumb);
 
     vm.chrome.search = true;                 // this page CAN search, so the band exists
     vm.chrome.counter.set(L"3 / 171");
@@ -1111,7 +1113,7 @@ static void PaintTokenSheet(const GhTheme& t)
 // review before a deploy: every page the launcher draws, in one theme, in one
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
-    "tokens", "picker", "title", "title-owned", "title-wall", "empty", "packages", "mods", "workshop",
+    "tokens", "picker", "dashboard", "title", "title-owned", "title-wall", "empty", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "entry", "crash", "report", "report-fail", "themes", "themes-big",
     "onboard1", "onboard4",
@@ -1126,6 +1128,7 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     // list shows ten. GhUiPageGrid falls back to the list renderer for `list`
     // and `blades`, which have no tile view, so one call covers all three.
     if (page == "picker" || page == "wall") { GhUiPageGrid(MakePickerFixture()); return true; }
+    if (page == "dashboard") { GhUiPageGrid(MakePickerFixture(1)); return true; }
     // The title screen, which is a MODAL with `titlePage` -- see MakeTitleFixture.
     if (page == "title")       { GhUiPageModal(MakeTitleFixture()); return true; }
     if (page == "title-owned") { GhUiPageModal(MakeTitleOwnedFixture()); return true; }

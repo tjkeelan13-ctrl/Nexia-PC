@@ -8,6 +8,7 @@
 #   toolchain/gh_ui_host/build.sh            build and render every theme
 #   toolchain/gh_ui_host/build.sh dark       just one theme
 #   GH_UI_PAGE=picker ...                    one page (default: the token sheet)
+#   GH_UI_PAGE=dashboard ...                preview the Nexia PC dashboard
 #   GH_UI_PAGE=all ...                       every page -- the sheet to review
 #                                            before a console deploy
 #   GH_UI_OUT=/some/dir  ...                 where the PNGs go
@@ -56,7 +57,7 @@ clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link \
   /imsvc "$SDK/sdk/include/$SDKVER/um" \
   /imsvc "$SDK/sdk/include/$SDKVER/shared" \
   /I "$GH/src/loader" \
-  "$SRC" -o "$EXE" \
+  "/Tp$SRC" -o "$EXE" \
   /link /subsystem:console \
         /libpath:"$SDK/crt/lib/x86_64" \
         /libpath:"$SDK/sdk/lib/um/x86_64" \

@@ -227,6 +227,12 @@ What the guest is told about the machine, and how frames reach the screen.
 | `gh_cef_render` | 1 | no | Embedded-Chromium (CEF) titles: lend a render handler so the browser view draws off-screen. |
 | `gh_cef_calllog` | 1 | no | Embedded-Chromium titles: log calls into the CEF C API. |
 
+### Launcher dashboard
+
+| Knob | Default | 0 ok | What it does |
+|---|---|---|---|
+| `gh_nexia_dashboard` | 0 | no | 1 enables the Nexia PC dashboard labels in the library picker and blocking status screen. Relaunch the app after editing the knob. |
+
 ### Graphics device, driver workarounds and pipeline creation
 
 See `docs/architecture/graphics.md` for the reasons behind these.
@@ -635,6 +641,7 @@ knobs; the comment block at the call site is the documentation.
 | `gh_minmax_samp` | `GH_MINMAX_SAMP` | 1 | yes | `src/loader/guest_loader.cpp` | `GhMinMaxSampMode` |
 | `gh_mouse_pointer` | `GH_MOUSE_POINTER` | 1 | no | `src/loader/guest_loader.cpp` | `Bed_EnableMouseInPointer` |
 | `gh_newbe_scan` | `GH_NEWBE_SCAN` | 0 | no | `src/loader/guest_loader.cpp` | `GhNewbeScanFault` |
+| `gh_nexia_dashboard` | `GH_NEXIA_DASHBOARD` | 0 | no | `src/loader/launcher_ui.h` | `LuiDashboardLabels` |
 | `gh_no_evict` | `GH_NO_EVICT` | 0 | no | `src/loader/guest_loader.cpp` | `Hook_D12Evict` |
 | `gh_no_gpu_timeout` | `GH_NO_GPU_TIMEOUT` | 0 | no | `src/loader/guest_loader.cpp` | `GhNoGpuTimeout` |
 | `gh_no_real_tls` | `GH_NO_REAL_TLS` | 0 | no | `src/loader/guest_loader.cpp` | `TryRealGuestTls` |
