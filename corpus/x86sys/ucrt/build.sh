@@ -18,13 +18,13 @@ python3 "$HERE/gen_defs.py" "$TMP"
 # Same flags as the msvcrt build: no CRT, no SDK, no __chkstk probes.
 clang-cl --target=i386-pc-windows-msvc /c /O2 /GS- /Zl /arch:SSE2 /Gs1000000 -fno-builtin \
          -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header \
-         "$HERE/ucrt.c" "/Fo:$TMP/ucrt.obj"
+         "/Tc$HERE/ucrt.c" "/Fo:$TMP/ucrt.obj"
 lld-link /dll /entry:DllMainCRTStartup /nodefaultlib /dynamicbase /safeseh:no \
          "/def:$TMP/ucrtbase.def" "/out:$OUT/ucrtbase.dll" "/implib:$TMP/ucrtbase.lib" \
          "$TMP/ucrt.obj" "$TMP/kernel32_ucrt.lib"
 
 clang-cl --target=i386-pc-windows-msvc /c /O2 /GS- /Zl -fno-builtin \
-         "$HERE/fwd.c" "/Fo:$TMP/fwd.obj"
+         "/Tc$HERE/fwd.c" "/Fo:$TMP/fwd.obj"
 n=0
 for def in "$TMP"/*.def; do
     base="$(basename "$def" .def)"

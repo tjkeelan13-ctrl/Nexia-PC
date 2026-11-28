@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Check the v0.1 payload before packing and after unpacking the signed MSIX."""
+
+import argparse
+import filecmp
+from pathlib import Path
+import re
+import struct
+import xml.etree.ElementTree as ET
+
+
+ROOT = Path(__file__).resolve().parents[2]
+NS = "{http://schemas.microsoft.com/appx/manifest/foundation/windows10}"
+GENERATED = {"AppxBlockMap.xml", "AppxSignature.p7x", "[Content_Types].xml",
+             "AppxMetadata/CodeIntegrity.cat"}
+
+
+def files(directory):
+    entries = {}
+    for path in directory.rglob("*"):
+        if path.is_symlink():
+            raise ValueError(f"symbolic link in payload: {path}")
+        if path.is_file():
+            relative = path.relative_to(directory).as_posix()
+            entries[relative] = path
+    if len(entries) != len({relative.casefold() for relative in entries}):
+        raise ValueError("case-insensitive duplicate paths in payload")
+    return entries
+
+
+def check_inventory(actual, expected, optional=frozenset()):
+    missing = expected - actual.keys()
+    unexpected = actual.keys() - expected - optional
+    if missing or unexpected:
+        raise ValueError(f"missing files: {sorted(missing)}; unexpected files: {sorted(unexpected)}")
+    for name, path in actual.items():
+        if not path.stat().st_size:
+            raise ValueError(f"empty package file: {name}")
+
+
+def check_machine(path, machine):
+    with path.open("rb") as binary:
+        if binary.read(2) != b"MZ":
+            raise ValueError(f"missing DOS header in {path}")
+        binary.seek(0x3C)
+        offset, = struct.unpack("<I", binary.read(4))
+        binary.seek(offset)
+        if binary.read(6) != b"PE\0\0" + struct.pack("<H", machine):
+            raise ValueError(f"wrong PE architecture in {path}")
+
+
+def verify(stage, version, unpacked):
+    source_files = {
+        "LICENSE": ROOT / "LICENSE",
+        "THIRD-PARTY-NOTICES.md": ROOT / "THIRD-PARTY-NOTICES.md",
+        "guest/compat.json": ROOT / "corpus/compat/compat.json",
+        "guest/web/console.html": ROOT / "corpus/web/console.html",
+        "guest/seed/GhostOfTsushima/hive.txt": ROOT / "corpus/seed/GhostOfTsushima/hive.txt",
+    }
+    for destination, directory, pattern in (
+        ("Assets", ROOT / "src/host/Assets", "*.png"),
+        ("themes", ROOT / "corpus/themes", "*/theme.json"),
+        ("guest/titles", ROOT / "corpus/titles", "*.ghtitle.json"),
+    ):
+        for path in directory.glob(pattern):
+            source_files[f"{destination}/{path.relative_to(directory).as_posix()}"] = path
+
+    vc = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
+          "msvcp140_codecvt_ids.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
+    dxc = {"dxcompiler.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+           "LICENSE-LLVM.txt", "LICENCE-MIT.txt", "LICENSE-MS.txt"}
+    apisets = (ROOT / "corpus/x86sys/ucrt/apisets.txt").read_text(encoding="utf-8")
+    x86 = {"msvcrt.dll", "ucrtbase.dll", *re.findall(r"^\[([^\]]+)\]", apisets, re.M)}
+    expected = {
+        "AppxManifest.xml", "p0_spike_host.exe", *source_files,
+        "guest/steam_api64.dll", "guest/opengl32.dll", "guest/ghwmm.dll",
+        "guest/seed/GhostOfTsushima/localstate/ghprogramdata/Sony Interactive Entertainment Inc/"
+        "PSPC_SDK/S22/2.50.00.10/tbs.dll",
+        *(f"guest/ghtls{n}.dll" for n in range(16)),
+        *(f"guest/{directory}/{dll}" for directory in ("vcrt", "vcrt14") for dll in vc),
+        *(f"guest/dxc/{name}" for name in dxc),
+        *(f"guest/x86/{name}" for name in x86),
+    }
+    if unpacked:
+        expected.add("resources.pri")
+    staged = files(stage)
+    check_inventory(staged, expected)
+    manifest = ET.parse(staged["AppxManifest.xml"])
+    identity = manifest.find(f"{NS}Identity")
+    family = manifest.find(f"{NS}Dependencies/{NS}TargetDeviceFamily")
+    app = manifest.find(f"{NS}Applications/{NS}Application")
+    if identity is None or identity.attrib != {
+        "Name": "Greenhouse.Launcher", "Publisher": "CN=Greenhouse",
+        "ProcessorArchitecture": "x64", "Version": version,
+    } or family is None or family.get("Name") != "Windows.Xbox" or app is None or app.attrib != {
+        "Id": "App", "Executable": "p0_spike_host.exe", "EntryPoint": "Greenhouse.Launcher.App",
+    }:
+        raise ValueError("unexpected launcher identity, Xbox target, or entry point")
+    for relative, original in source_files.items():
+        if not filecmp.cmp(staged[relative], original, shallow=False):
+            raise ValueError(f"staged file differs from source: {relative}")
+    for relative, path in staged.items():
+        if relative.endswith((".exe", ".dll")):
+            check_machine(path, 0x014C if relative.startswith("guest/x86/") else 0x8664)
+    if unpacked:
+        extracted = files(unpacked)
+        check_inventory(extracted, expected, GENERATED)
+        for relative in expected:
+            if not filecmp.cmp(staged[relative], extracted[relative], shallow=False):
+                raise ValueError(f"packed bytes differ from staged payload: {relative}")
+    print(f"Verified {len(expected)} launcher payload files for {version}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stage", type=Path)
+    parser.add_argument("version")
+    parser.add_argument("--compare", type=Path, metavar="UNPACKED_MSIX")
+    args = parser.parse_args()
+    try:
+        verify(args.stage, args.version, args.compare)
+    except (OSError, ValueError, struct.error, ET.ParseError) as error:
+        parser.exit(1, f"{error}\n")

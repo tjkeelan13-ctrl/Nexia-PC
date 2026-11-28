@@ -1,0 +1,46 @@
+# Build Nexia PC v0.1
+
+The baseline uses the upstream x64 UWP launcher package, with both guest architectures enabled. Linux compiles and stages it. Windows generates the PRI, packs the MSIX and signs it. This is a repeatable build from a named source revision and pinned vendor inputs. Hosted runner updates and fresh signing certificates can change the resulting bytes between runs.
+
+## Download a GitHub Actions build
+
+1. Open **Actions → Nexia PC v0.1**. Pushes run host tests, launcher staging, and signed packaging. Pull requests run host tests. Once the workflow is on the default branch, **Run workflow** also accepts a four-part version, defaulting to `0.1.0.0`.
+2. Open a successful run and download `Nexia-PC-<version>-x64-signed-test` under **Artifacts**. It contains the MSIX, its public `.cer`, `SHA256SUMS.txt`, the full corresponding source archive, and the source commit. GitHub keeps the final artifact for 14 days.
+3. Check the downloaded MSIX against `SHA256SUMS.txt`. Keep the matching certificate from that same run. Follow [Series X verification](COMPATIBILITY.md#series-x-smoke-test).
+
+Each run signs with a fresh 90-day certificate whose subject matches the inherited manifest publisher, `CN=Greenhouse`. The private key stays in the runner's current-user certificate store until cleanup. The certificate is for local Developer Mode testing. The inherited package identity means the test package can target an existing Greenhouse installation. Use a test console or back up its app data and confirm your deployment plan before updating. The build version must be higher than the installed version for an in-place update. Certificate trust and update behavior on Xbox still need verification.
+
+## Reproduce the build from a checkout
+
+Use a fresh x86-64 Linux checkout with Bash, Python 3, curl, tar, GCC/G++, and LLVM 19 (`clang-cl`, `lld-link`, `llvm-dlltool` on `PATH`). The runner installs LLVM 19 from Ubuntu 24.04 and records the compiler version.
+
+```sh
+toolchain/nexia/test-host.sh
+toolchain/nexia/fetch-inputs.sh --accept-microsoft-license
+mkdir -p artifacts
+GH_STAGE_ONLY="$PWD/artifacts/nexia-0.1.0.0" \
+  toolchain/iterate-launcher.sh 0.1.0.0 0.0.0.0
+python3 toolchain/nexia/check-payload.py artifacts/nexia-0.1.0.0/stage 0.1.0.0
+```
+
+The staging command takes a new output directory and writes the manifest version inside it. It produces the unsigned payload and a separate linker map. It uses the tracked `steam_api64.def` to build the inherited offline shim, includes the title and theme data and package notices, and uses Greenhouse release settings. The inherited development deployment commands are documented upstream. [Upstream build guide](docs/building.md)
+
+On Windows with PowerShell 7.4+ and Python 3, use a checkout of the same source revision with `core.autocrlf=false`, and transfer the `stage` directory byte for byte. Run:
+
+```powershell
+./toolchain/nexia/pack-test-msix.ps1 -Stage C:/build/stage -Output C:/build/artifact -Version 0.1.0.0
+```
+
+The script fetches Microsoft BuildTools, creates `resources.pri` from the staged files and manifest, runs MakeAppx and SignTool, verifies the signature, then unpacks the package and compares its content to the validated stage. It trusts the test certificate temporarily in the current user's certificate store for the verification step and removes it afterward.
+
+## Dependency provenance
+
+| Input | Version and source |
+|---|---|
+| xwin and Visual Studio package manifest | xwin 0.10.0 with the pinned [Microsoft channel entry](toolchain/nexia/vs-channel.json) for VS 17.14.37906.3. xwin fetches Windows SDK 10.0.26100 and matching VC143 compile-time headers and libraries, including C++/WinRT. |
+| WDK headers | Microsoft.Windows.WDK.x64 10.0.26100.6584. Only `d3d10umddi.h` and `d3dumddi.h` are extracted. |
+| Guest VC++ redistributable | Microsoft VC143 x64 redist VSIX 14.44.35211, with the 14.44.35112 archive directory. The package uses the same set for normal guests, UE4SS runtime fallback, and DXC's runtime imports. |
+| DirectX Shader Compiler | Microsoft DXC v1.9.2607 x64. Stages `dxcompiler.dll` and the supplied distribution notices. |
+| PRI, pack and signing tools | Microsoft.Windows.SDK.BuildTools 10.0.26100.6584 x64 tools from NuGet. |
+
+The documented fetch flag accepts the Microsoft SDK terms used by xwin. The fetch scripts check vendor archive SHA-256 values and put licensed build inputs and generated binaries in ignored paths. Use the official Microsoft packages under their terms. See [third-party notices](THIRD-PARTY-NOTICES.md) for redistribution and [known issues](KNOWN_ISSUES.md) for the legacy build gaps.

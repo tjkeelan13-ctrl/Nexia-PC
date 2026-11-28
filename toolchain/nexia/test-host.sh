@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+python3 toolchain/ghcompat.py check --manifest /dev/null
+for test in mods zip inflate web; do
+  "toolchain/test_gh_$test.sh"
+done
+
+g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -I src/loader toolchain/test_gh_json.cpp -o "$work/test_json"
+"$work/test_json" corpus/titles/*.ghtitle.json corpus/themes/*/theme.json
+
+g++ -std=c++20 -O1 -DGH_CRASH_SCRUB_ONLY -I src/loader \
+  toolchain/test_gh_crash.cpp -o "$work/test_crash"
+"$work/test_crash"
+
+gcc -O2 -c tests/x86/cases.c -o "$work/cases.o"
+g++ -std=c++20 -O2 -I src/loader/x86 tests/x86/test_cpu.cpp "$work/cases.o" -o "$work/test_cpu"
+"$work/test_cpu"

@@ -9,6 +9,12 @@ Greenhouse runs unmodified Windows PC games on an Xbox console in Dev Mode.
 
 **Website:** [playgreenhouse.app](https://playgreenhouse.app)
 
+
+**Nexia PC fork** · Start with the [v0.1 roadmap](ROADMAP.md),
+[MSIX build and download instructions](BUILD.md), and
+[Xbox Series X qualification status](COMPATIBILITY.md).
+The upstream Greenhouse overview and developer references follow.
+
 It is an ordinary UWP app. It does not modify the console, does not need an exploit
 and does not leave retail mode's protections disabled: Dev Mode is Microsoft's own
 supported way to run your own apps. Inside its app container, Greenhouse maps a

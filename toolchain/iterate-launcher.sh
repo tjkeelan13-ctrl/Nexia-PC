@@ -23,6 +23,8 @@
 #                (default 1: none are packaged; the console fetches them, §38).
 # GH_PACK_ONLY=1 stop after pack + sign: nothing is installed or launched (GH_XBOX
 #                is then not needed).
+# GH_STAGE_ONLY=<absolute new output directory> stages the Nexia v0.1 release
+#                payload for Windows SDK packaging. See BUILD.md.
 # GH_REPO_DEV_KEY=0  leave the dev repository key (src/loader/gh_repo_devkey.inc) out,
 #                so only the release key in src/loader/gh_repo_keys.inc verifies a package
 #                index (default 1 = also trust indexes signed with the dev key). Both
@@ -44,7 +46,33 @@
 set -euo pipefail
 NEW="$1"; OLD="$2"
 GH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP="${GH_TOOLS:?set GH_TOOLS to a working directory holding wdp.py (the Device Portal client)}"
+OUT="$GH/artifacts"
+STAGE="$OUT/msix_stage_launcher"
+STAGE_ONLY="${GH_STAGE_ONLY:-}"
+TMP="${GH_TOOLS:-}"
+if [ -n "$STAGE_ONLY" ]; then
+  [[ "$STAGE_ONLY" = /* ]] || { echo "FATAL: GH_STAGE_ONLY must be an absolute path"; exit 1; }
+  [ "$#" = 2 ] || { echo "FATAL: Nexia staging uses the tracked launcher source"; exit 1; }
+  python3 - "$NEW" <<'PYEOF'
+import re, sys
+version = sys.argv[1]
+if (not re.fullmatch(r"(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){3}", version)
+        or version == "0.0.0.0"
+        or any(int(part) > 65535 for part in version.split("."))):
+    sys.exit("FATAL: expected a four-part MSIX version (for example 0.1.0.0)")
+PYEOF
+  OUT="$STAGE_ONLY"
+  STAGE="$OUT/stage"
+  GH_PACK_ONLY=1 GH_RELEASE=1 GH_REPO_DEV_KEY=0 GH_STEAM_RUNTIME_FETCH=1
+  GH_BUNDLE_FIRSTPARTY=0 GH_X86_GUEST=1
+  unset EXTRACL EXTRALIBS GH_CRASH_TOKEN
+  mkdir "$OUT"
+  mkdir "$STAGE"
+  cp -r "$GH/src/host/Assets" "$STAGE/"
+  cp "$GH/LICENSE" "$GH/THIRD-PARTY-NOTICES.md" "$STAGE/"
+else
+  : "${TMP:?set GH_TOOLS to a working directory holding wdp.py (the Device Portal client)}"
+fi
 SDK="$GH/toolchain/xwin-sdk"; SDKVER=10.0.26100
 # Every compile maps the checkout's own path to "." -- header paths reach the binary
 # through __FILE__ and std::source_location (cppwinrt's error checks carry them), and
@@ -52,7 +80,6 @@ SDK="$GH/toolchain/xwin-sdk"; SDKVER=10.0.26100
 # p0_spike_host.exe. A release must not say where or by whom it was built.
 PATHMAP=("/clang:-ffile-prefix-map=$GH/=./")
 FAM="Greenhouse.Launcher_mgw46vk3ppz9w"
-STAGE="$GH/artifacts/msix_stage_launcher"
 [ -z "${GH_NO_STEAM:-}" ] || { echo "GH_NO_STEAM is retired (#261): every build is the no-Steam package; Steam is the add-on"; exit 1; }
 MSIX="GreenhouseLauncher"
 SRC="${3:-$GH/src/loader/guest_loader.cpp}"
@@ -102,17 +129,17 @@ clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link "${PATHMAP[@]}" \
   /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
   /imsvc "$SDK/sdk/include/cppwinrt" /I "$GH/corpus/vendor/qrcodegen" \
   /imsvc "$GH/toolchain/wdk-inc" \
-  "$SRC" "$GH/corpus/vendor/qrcodegen/qrcodegen.c" \
+  "/Tp$SRC" "/Tc$GH/corpus/vendor/qrcodegen/qrcodegen.c" \
   -o "$STAGE/p0_spike_host.exe" \
   /link /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
         WindowsApp.lib $EXTRALIBS /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /APPCONTAINER \
-        /MAP:"$GH/artifacts/p0_spike_host.$NEW.map"
+        /MAP:"$OUT/p0_spike_host.$NEW.map"
 # The map goes to artifacts/, NOT the stage: anything in $STAGE is packed into the
 # MSIX. It is the only way to read the RVAs the diag prints. Every VEH line says
 # "p0_spike_host.exe+0xRVA" and nothing else -- no PDB is produced (/O2, no /DEBUG),
 # so without this an "exec 0x0 site=...+0x509561" costs a guessing session. Resolve
 # one with: toolchain/ghsym.py <ver> 0x509561   (several RVAs per call is fine).
-ls -l "$GH/artifacts/p0_spike_host.$NEW.map" 2>/dev/null || echo "WARN: no link map emitted"
+ls -l "$OUT/p0_spike_host.$NEW.map" 2>/dev/null || echo "WARN: no link map emitted"
 
 # Bump from what the manifest ACTUALLY says, not from $OLD. $OLD is the version
 # on the CONSOLE (used for the GH_CLEAN uninstall); the manifest can be on a
@@ -122,9 +149,13 @@ ls -l "$GH/artifacts/p0_spike_host.$NEW.map" 2>/dev/null || echo "WARN: no link 
 MANL="$GH/src/host/AppxManifest.launcher.xml"
 MANOLD=$(grep -oP 'Version="\K[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "$MANL" | head -1)
 echo "== manifest $MANOLD -> $NEW (console has $OLD) =="
-sed -i "s/Version=\"$MANOLD\"/Version=\"$NEW\"/" "$MANL"
-grep -q "Version=\"$NEW\"" "$MANL" || { echo "FATAL: manifest bump to $NEW did not take"; exit 1; }
-cp "$GH/src/host/AppxManifest.launcher.xml" "$STAGE/AppxManifest.xml"
+if [ -n "$STAGE_ONLY" ]; then
+  sed "s/Version=\"$MANOLD\"/Version=\"$NEW\"/" "$MANL" > "$STAGE/AppxManifest.xml"
+else
+  sed -i "s/Version=\"$MANOLD\"/Version=\"$NEW\"/" "$MANL"
+  cp "$MANL" "$STAGE/AppxManifest.xml"
+fi
+grep -q "Version=\"$NEW\"" "$STAGE/AppxManifest.xml" || { echo "FATAL: manifest bump to $NEW did not take"; exit 1; }
 
 # The downloader decodes in-process inside the Steam add-on; no zstd/7za are staged.
 mkdir -p "$STAGE/guest"
@@ -135,14 +166,16 @@ rm -f "$STAGE/guest/zstd.exe" "$STAGE/guest/7za.exe"
 # copy is INERT (GH_SHIM_INERT): it is what a Steam-bought game's import resolves
 # to when the Steam add-on is not installed. The engine-enabled copy goes to
 # artifacts/addon_steam/ for the Steam add-on package (#261).
-python3 "$TMP/gen_steamdef.py"
-mkdir -p "$GH/artifacts/addon_steam"
+if [ -z "$STAGE_ONLY" ]; then
+  python3 "$TMP/gen_steamdef.py"
+  mkdir -p "$GH/artifacts/addon_steam"
+fi
 build_shim() {   # $1 = output dll, $2 = extra define (or empty)
   clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link "${PATHMAP[@]}" \
     /std:c++20 /EHsc /MT /O2 /LD "/DGH_PKG_FAMILY=\"$FAM\"" $2 \
     /imsvc "$SDK/crt/include" /imsvc "$SDK/sdk/include/$SDKVER/ucrt" \
     /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
-    "$GH/corpus/shims/steam_api64.cpp" \
+    "/Tp$GH/corpus/shims/steam_api64.cpp" \
     -o "$1" \
     /link /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
           "/DEF:$GH/corpus/shims/steam_api64.def" \
@@ -152,9 +185,11 @@ build_shim() {   # $1 = output dll, $2 = extra define (or empty)
 }
 echo "== build launcher steam shim, inert ($FAM) =="
 build_shim "$STAGE/guest/steam_api64.dll" /DGH_SHIM_INERT
-echo "== build Steam add-on steam shim, engine ($FAM) =="
-build_shim "$GH/artifacts/addon_steam/steam_api64.dll" ""
-sha256sum "$GH/artifacts/addon_steam/steam_api64.dll"
+if [ -z "$STAGE_ONLY" ]; then
+  echo "== build Steam add-on steam shim, engine ($FAM) =="
+  build_shim "$GH/artifacts/addon_steam/steam_api64.dll" ""
+  sha256sum "$GH/artifacts/addon_steam/steam_api64.dll"
+fi
 # The engine steamclient64.dll imports tier0_s64.dll + vstdlib_s64.dll — stage all three,
 # else LoadLibrary(steamclient64) fails ERROR_MOD_NOT_FOUND (0x7E) on the missing deps.
 ESRC="$GH/artifacts/msix_stage_cheesemp/guest"
@@ -180,7 +215,7 @@ for stub in opengl32_stub:opengl32 ghwmm:ghwmm; do
     /std:c++20 /EHsc /MT /O2 /LD \
     /imsvc "$SDK/crt/include" /imsvc "$SDK/sdk/include/$SDKVER/ucrt" \
     /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
-    "$GH/corpus/shims/${src}.cpp" \
+    "/Tp$GH/corpus/shims/${src}.cpp" \
     -o "$STAGE/guest/${dst}.dll" \
     /link /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
           kernel32.lib libcmt.lib libvcruntime.lib libucrt.lib \
@@ -246,6 +281,9 @@ cp "$RED/dxc/dxcompiler.dll" "$STAGE/guest/dxc/" \
   || { echo "FATAL: missing $RED/dxc/dxcompiler.dll (DXC v1.9.2607 x64)"; exit 1; }
 cp "$RED/dxc/LICENSE-LLVM.txt" "$RED/dxc/LICENCE-MIT.txt" "$STAGE/guest/dxc/" \
   || { echo "FATAL: missing DXC's licence texts (LICENSE-LLVM.txt, LICENCE-MIT.txt) in $RED/dxc/"; exit 1; }
+if [ -n "$STAGE_ONLY" ]; then
+  cp "$RED/dxc/LICENSE-MS.txt" "$STAGE/guest/dxc/"
+fi
 cp "$RED/dxc/msvcp140.dll" "$RED/dxc/vcruntime140.dll" "$RED/dxc/vcruntime140_1.dll" "$STAGE/guest/dxc/" \
   || { echo "FATAL: missing the 14.40+ C++ runtime in $RED/dxc/"; exit 1; }
 # M4.4: the same 14.51.36247 runtime for UE4SS (§55), which imports msvcp140 14.4x
@@ -263,7 +301,9 @@ mkdir -p "$PSPC"
 # stage); the loader then takes PsPcSdk.dll + libScePad.dll from the user's own
 # game install (GhPspcEnsure). The folder itself still ships, with the VC++ runtime
 # and our tbs.dll, because the folder is how the loader knows the title needs it.
-if [ "$RELEASE" = "1" ]; then
+if [ -n "$STAGE_ONLY" ]; then
+  echo "  Nexia baseline uses the pinned guest VC++ runtime for the PSPC seed"
+elif [ "$RELEASE" = "1" ]; then
   rm -f "$PSPC/PsPcSdk.dll" "$PSPC/libScePad.dll"
   echo "  GH_RELEASE=1: skipped corpus/redist/pspc (PsPcSdk.dll, libScePad.dll) -- taken from the user's game install"
 else
@@ -283,7 +323,7 @@ fi
 clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link "${PATHMAP[@]}" /MT /O2 /LD \
   /imsvc "$SDK/crt/include" /imsvc "$SDK/sdk/include/$SDKVER/ucrt" \
   /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
-  "$GH/corpus/shims/tbs_stub.c" \
+  "/Tc$GH/corpus/shims/tbs_stub.c" \
   -o "$PSPC/tbs.dll" \
   /link /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
         kernel32.lib libcmt.lib libvcruntime.lib libucrt.lib /DLL \
@@ -318,7 +358,9 @@ cp -r "$GH"/corpus/themes/. "$STAGE/themes/"
 # no third-party content in it, and a build without it shows no marks at all. A signed
 # `compat` package (ghpkg.py compat) replaces it on a console with a higher serial.
 mkdir -p "$STAGE/guest"
-python3 "$GH/toolchain/ghcompat.py" check || { echo "FATAL: corpus/compat/compat.json is wrong"; exit 1; }
+COMPAT_ARGS=()
+[ -z "$STAGE_ONLY" ] || COMPAT_ARGS=(--manifest "$STAGE/AppxManifest.xml")
+python3 "$GH/toolchain/ghcompat.py" check "${COMPAT_ARGS[@]}" || { echo "FATAL: corpus/compat/compat.json is wrong"; exit 1; }
 cp "$GH/corpus/compat/compat.json" "$STAGE/guest/compat.json" || { echo "FATAL: missing corpus/compat/compat.json"; exit 1; }
 
 rm -rf "$STAGE/guest/ghlo"
@@ -381,7 +423,7 @@ for n in $(seq 0 15); do
     /std:c++20 /EHsc /MT /O2 /LD \
     /imsvc "$SDK/crt/include" /imsvc "$SDK/sdk/include/$SDKVER/ucrt" \
     /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
-    "$GH/corpus/shims/ghtls.cpp" \
+    "/Tp$GH/corpus/shims/ghtls.cpp" \
     -o "$STAGE/guest/ghtls${n}.dll" \
     /link /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
           kernel32.lib libcmt.lib libvcruntime.lib libucrt.lib \
@@ -392,7 +434,6 @@ ls -la "$STAGE/guest/ghtls0.dll"
 ls -la "$STAGE/guest/steam_api64.dll" "$STAGE/guest/steamclient64.dll" "$STAGE/guest/tier0_s64.dll" "$STAGE/guest/vstdlib_s64.dll" \
        "$STAGE/guest/opengl32.dll" "$STAGE/guest/ghwmm.dll" 2>/dev/null || true
 
-echo "== pack + sign =="
 LIBDIR="$GH/toolchain/msix-packaging-src/.vs/lib"
 if [ "$RTFETCH" = "1" ]; then   # the stage is reused between builds: a leftover copy would mask the test
   LEAK=$(find "$STAGE" -type f \( -iname 'steamclient64.dll' -o -iname 'tier0_s64.dll' -o -iname 'vstdlib_s64.dll' \))
@@ -406,6 +447,11 @@ if [ "$RELEASE" = "1" ]; then   # same reason: nothing non-redistributable may s
     [ -s "$STAGE/guest/dxc/$f" ] || { echo "FATAL: GH_RELEASE stage lacks guest/dxc/$f"; exit 1; }
   done
 fi
+if [ -n "$STAGE_ONLY" ]; then
+  echo "Nexia launcher payload staged at $STAGE"
+  exit 0
+fi
+echo "== pack + sign =="
 rm -f "$GH/artifacts/$MSIX.msix" "$GH/artifacts/$MSIX.signed.msix"
 LD_LIBRARY_PATH="$LIBDIR" "$GH/toolchain/bin/makemsix" pack -d "$STAGE" -p "$GH/artifacts/$MSIX.msix" >/dev/null
 # The signing key: GH_PFX (default toolchain/signing/greenhouse.pfx). Its passphrase

@@ -1,0 +1,92 @@
+name: Nexia PC v0.1
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Four-part Xbox package version
+        default: '0.1.0.0'
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  MSIX_VERSION: ${{ inputs.version || '0.1.0.0' }}
+  PYTHONUTF8: '1'
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: toolchain/nexia/test-host.sh
+
+  stage-launcher:
+    needs: host-tests
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up LLVM
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y clang-19 lld-19 llvm-19
+          mkdir "$RUNNER_TEMP/llvm-bin"
+          ln -s "$(command -v clang-19)" "$RUNNER_TEMP/llvm-bin/clang-cl"
+          ln -s "$(command -v lld-link-19)" "$RUNNER_TEMP/llvm-bin/lld-link"
+          ln -s "$(command -v llvm-dlltool-19)" "$RUNNER_TEMP/llvm-bin/llvm-dlltool"
+          echo "$RUNNER_TEMP/llvm-bin" >> "$GITHUB_PATH"
+      - name: Fetch Microsoft SDK and runtime inputs
+        run: toolchain/nexia/fetch-inputs.sh --accept-microsoft-license
+      - name: Build the Xbox launcher payload
+        run: |
+          clang-cl --version
+          GH_STAGE_ONLY="$RUNNER_TEMP/nexia-build" toolchain/iterate-launcher.sh "$MSIX_VERSION" 0.0.0.0
+          python3 toolchain/nexia/check-payload.py "$RUNNER_TEMP/nexia-build/stage" "$MSIX_VERSION"
+          tar -C "$RUNNER_TEMP/nexia-build" -czf "$RUNNER_TEMP/launcher-stage.tar.gz" stage
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: launcher-stage
+          path: ${{ runner.temp }}/launcher-stage.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  sign-msix:
+    needs: stage-launcher
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: launcher-stage
+          path: ${{ runner.temp }}
+      - name: Generate resources, pack and verify signature
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          tar -xf "$env:RUNNER_TEMP/launcher-stage.tar.gz" -C $env:RUNNER_TEMP
+          ./toolchain/nexia/pack-test-msix.ps1 -Stage "$env:RUNNER_TEMP/stage" -Output artifact -Version $env:MSIX_VERSION
+          git archive --format=zip --output=artifact/Nexia-PC-source.zip HEAD
+          "Source commit: $env:GITHUB_SHA" | Set-Content artifact/BUILD-SOURCE.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Nexia-PC-${{ env.MSIX_VERSION }}-x64-signed-test
+          path: artifact/
+          retention-days: 14
+          if-no-files-found: error
