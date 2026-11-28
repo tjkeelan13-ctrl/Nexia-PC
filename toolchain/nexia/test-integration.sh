@@ -7,6 +7,7 @@ suites=(
   toolchain/nexia/test-host.sh
   toolchain/test_gh_diagnostics.sh
   toolchain/test_gh_universal_input.sh
+  toolchain/test_gh_injected_messages.sh
   toolchain/test_gh_ui_dashboard.sh
   toolchain/test_gh_presentation.sh
   toolchain/test_gh_spill_codec.sh

@@ -87,7 +87,7 @@ The guest's queue is filled by the loader, not by Windows.
 
 | Bed | Behaviour |
 |---|---|
-| `Bed_PeekMessageW/A` | Calls `FillInjectedMsg`. Returns a message only to the thread that owns the window (`g_guestWndTid`), and honours the hwnd filter, the message range and `PM_NOREMOVE` (`InjectAdmits`). |
+| `Bed_PeekMessageW/A` | Calls `FillInjectedMsg`. Returns a message only to the thread that owns the window (`g_guestWndTid`) and applies the HWND and message range filters. `PM_NOREMOVE` leaves the selected message pending. |
 | `Bed_GetMessageW` | Default: returns 0 once (a `WM_QUIT`-style stub). With `gh_rawinput` bit 1: waits up to about 100 ms and returns a queued message or `WM_NULL`. |
 | `Bed_TranslateMessage` | FALSE. Text arrives as ready-made `WM_CHAR` (see keyboard). |
 | `Bed_DispatchMessageW/A` | Calls the captured procedure. |
@@ -111,8 +111,25 @@ one large title ignores raw input until it has seen these messages.
 - `gh_rawinput` bit 16 holds the burst until a pulse file `gh_activate.txt` appears in
   LocalState. Telling an engine it is foreground can also start heavy streaming, which
   is a memory problem for the largest titles; see [memory](memory.md).
-- Log lines: `BED inject activation ... tid=`, `BED activation burst RELEASED`,
+- Log lines include `BED inject activation`, `BED activation burst RELEASED`, and
   `RECON guest drained injected msg=`.
+
+### Experimental range filtering
+
+A range-filtered read on the stock synthetic main-window path can keep returning
+empty when a pending activation or first queued message is outside the range.
+The Launcher experiment `GH_NEXIA_FILTERED_PUMP=1` (or a LocalState file
+`gh_nexia_filtered_pump.txt` containing `1`) selects the first matching event.
+Unmatched activation, key and mouse messages remain available for later reads.
+Target-window and owner-thread checks still apply. The CEF message-only queue
+already searches by range. The native x86 controller path used in upstream
+Half-Life 2 tests has its own queue and SDL2/XInput controller checks.
+
+The host fixture demonstrates that a mouse move ahead of a key or click cannot
+starve its matching range read in the experiment. Use an artifact-specific
+Series X A/B run to see whether this behavior contributes to the Garry’s Mod
+title-screen blocker. [Host fixture](../../toolchain/test_gh_injected_messages.sh) ·
+[Garry’s Mod input issue](../../KNOWN_ISSUES.md#nxp-gmod-001)
 
 ## The `gh_rawinput` bitmask
 
