@@ -10,18 +10,26 @@ suites=(
   toolchain/test_gh_injected_messages.sh
   toolchain/test_gh_ui_dashboard.sh
   toolchain/test_gh_presentation.sh
+  toolchain/test_gh_split_compositor.sh
+  toolchain/test_gh_pad_roster.sh
   toolchain/test_gh_spill_codec.sh
 )
 passed=()
 failed=()
-for suite in "${suites[@]}"; do
+run_suite() {
+  local suite=$1
+  shift
   printf '\n=== %s ===\n' "$suite"
-  if bash "$suite"; then
+  if bash "$suite" "$@"; then
     passed+=("$suite")
   else
     failed+=("$suite")
   fi
+}
+for suite in "${suites[@]}"; do
+  run_suite "$suite"
 done
+run_suite toolchain/nexia/bench-spill.sh --self-check
 
 printf '\nCombined regression results\n'
 for suite in "${passed[@]}"; do printf 'PASS %s\n' "$suite"; done

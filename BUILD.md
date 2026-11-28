@@ -4,7 +4,7 @@ The baseline uses the upstream x64 UWP launcher package, with both guest archite
 
 ## Download a GitHub Actions build
 
-1. Open **Actions → Nexia PC v0.1**. Pushes and pull requests run host tests. Baseline and integration branch pushes also stage and sign after their tests pass. Once the workflow is on the default branch, **Run workflow** accepts a four-part version. The baseline default is `0.1.0.0` and the integration default is `0.1.1.0`.
+1. Open **Actions → Nexia PC v0.1**. Pushes and pull requests run host tests. Baseline and integration branch pushes also stage and sign after their tests pass. Once the workflow is on the default branch, **Run workflow** accepts a four-part version. The baseline default is `0.1.0.0` and the integration default is `0.1.2.0`.
 2. Open a successful run and download `Nexia-PC-<version>-x64-baseline-test` or `Nexia-PC-<version>-x64-experimental-test` under **Artifacts**. It contains the MSIX, its public `.cer`, `SHA256SUMS.txt`, the full corresponding source archive, and the source commit. It also includes the Linux tool versions and a SHA-256 inventory of the staged payload. GitHub keeps the final artifact for 14 days.
 3. Check the downloaded MSIX against `SHA256SUMS.txt`. Keep the matching certificate from that same run. Follow [Series X verification](COMPATIBILITY.md#series-x-smoke-test).
 

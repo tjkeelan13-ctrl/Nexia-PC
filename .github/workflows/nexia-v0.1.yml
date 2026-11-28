@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  MSIX_VERSION: ${{ inputs.version || (github.ref_name == 'nexia/v1-integration' && '0.1.1.0') || '0.1.0.0' }}
+  MSIX_VERSION: ${{ inputs.version || (github.ref_name == 'nexia/v1-integration' && '0.1.2.0') || '0.1.0.0' }}
   BUILD_TRACK: ${{ github.ref_name == 'nexia/v1-integration' && 'experimental' || 'baseline' }}
   PYTHONUTF8: '1'
 
