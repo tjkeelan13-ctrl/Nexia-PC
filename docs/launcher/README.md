@@ -64,9 +64,11 @@ The wall also runs maintenance jobs dropped as a text file, `LocalState\gh_cmd.t
 
 ## Nexia PC dashboard preview
 
-Set `LocalState\gh_nexia_dashboard.txt` to `1` and relaunch to enable the Nexia PC wordmark and dashboard breadcrumbs in the existing library picker. Blocking status screens share the wordmark. The preview uses the current theme, game library, and controller controls. The installed Xbox app retains its Greenhouse package identity and artwork. Delete the knob file and relaunch to return to the Greenhouse labels. [Knob reference](../reference/knobs.md#launcher-dashboard)
+Set `LocalState/gh_nexia_dashboard.txt` to `1` and relaunch. The dashboard shows the number of installed games and package update status. Move with the D-pad or left stick, open the selected row with A, or press B to open Library directly. Press B at the Library root to return to the dashboard. The Packages page returns to the dashboard when opened from there.
 
-The off-console harness can render the dashboard with `GH_UI_PAGE=dashboard toolchain/gh_ui_host/build.sh`. Run `toolchain/test_gh_ui_dashboard.sh` for the host label regression test.
+Export All Diagnostics appears when the separate diagnostics opt-in is enabled. Opening the row shows the export screen, where A saves the ZIP. The installed Xbox app retains its Greenhouse package identity and artwork. Delete the dashboard knob file and relaunch to open the Greenhouse library directly. [Knob reference](../reference/knobs.md#launcher-dashboard)
+
+Render the landing view off-console with `GH_UI_PAGE=dashboard toolchain/gh_ui_host/build.sh`, or use `GH_UI_PAGE=dashboard-library` to preview the branded library. Run `toolchain/test_gh_ui_dashboard.sh` for the host navigation and status tests.
 
 ## Files in this directory
 

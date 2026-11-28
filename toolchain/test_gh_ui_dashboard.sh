@@ -8,4 +8,4 @@ trap 'rm -rf "$out"' EXIT
 "${CXX:-g++}" -std=c++20 -Wall -Wextra -Werror -pedantic \
   "$here/test_gh_ui_dashboard.cpp" -o "$out/test"
 "$out/test"
-echo "Dashboard labels: passed"
+echo "Dashboard navigation, status and labels: passed"
