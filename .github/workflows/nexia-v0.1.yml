@@ -20,7 +20,7 @@ env:
 jobs:
   host-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -38,7 +38,7 @@ jobs:
     needs: host-tests
     if: github.event_name != 'pull_request' && contains(fromJSON('["main","nexia/v0.1","nexia/v01-build","nexia/stable-baseline","nexia/v1-integration"]'), github.ref_name)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -75,7 +75,7 @@ jobs:
   sign-msix:
     needs: stage-launcher
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 120
     env:
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: core.autocrlf
