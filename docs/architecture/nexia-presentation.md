@@ -1,6 +1,6 @@
 # Nexia PC presentation workstream
 
-The portable [presentation primitives](../../src/loader/gh_presentation.h) are available for host testing. The Xbox compositor, display mode adapter, two-player session, and timing overlay still need integration.
+The portable [presentation primitives](../../src/loader/gh_presentation.h) and [software split-screen compositor](../../src/loader/gh_split_compositor.h) are available for host testing. The Xbox compositor, display mode adapter, two-player session, and timing overlay still need integration.
 
 ## Split-screen contract
 
@@ -8,7 +8,23 @@ The portable [presentation primitives](../../src/loader/gh_presentation.h) are a
 
 The compositor clears the output, clips each draw to its own tile, and samples the corresponding player's completed view into that tile's content rectangle. Both player sources need to use the same projection aspect for equal visible viewport dimensions. The title configuration adapter will own the per-game split preference and translate it into the typed layout setting.
 
-The existing single-guest swap-chain bridge owns the device and fence pair. Work on the new compositor needs explicit sources for both view surfaces and a contract for their GPU lifetime. Rendering two views does not establish two controller routes, separate saves, or isolated guest process state. Those guarantees belong to the local multiplayer workstream. [Existing graphics path](graphics.md)
+### Host rendering
+
+`ComposeSplitRgb` accepts two completed, tightly packed RGB pixel spans and a separate caller-owned output. Both source surfaces must use the same aspect ratio. Their dimensions may differ. The software reference clears black, then samples pixel centers within each player's content via nearest-neighbor filtering. It rejects invalid surface sizes, mismatched source aspects, and output aliasing before writing the destination.
+
+```sh
+toolchain/test_gh_split_compositor.sh
+toolchain/test_gh_split_compositor.sh --render /tmp/nexia-vertical.ppm
+toolchain/test_gh_split_compositor.sh --render /tmp/nexia-horizontal.ppm horizontal
+```
+
+The first command checks exact pixels in both layouts, odd dimensions, clear bars, and invalid inputs. The preview commands use independently generated grids and circular markers to make view placement and aspect fit visible. The PPM outputs use fixture surfaces and require a C++20 compiler. No game binaries or third-party images are used.
+
+### CoreWindow integration boundary
+
+The current graphics bridge creates one physical swapchain on its CoreWindow thread in `BuildBridgeOnUi`. A guest sees a proxy swapchain, and the bridge copies from its render target into the acquired physical back buffer in `GfxPresent`. A future gated compositor can replace the single-source copy step in the normal D3D11On12 path with two texture draws using the calculated viewports and tile scissors. Draw the launcher overlay after composition, then retain the existing wrapped-resource release, flush, and physical Present sequence. The plain D3D12 copy probe and the default single-view path keep their existing behavior. [Existing graphics path](graphics.md#5-the-present-path)
+
+Start the console probe with two independently rendered fixture textures on the existing device. Before accepting guest surfaces, the producer must supply each texture's dimensions, format, fresh frame ID, and the queue fence value that makes it readable. Hold the texture until the compositor finishes sampling it, then signal when it can be reused. Preserve the bridge's `g_swapDance` then `g_d11Mutex` lock order and validate fence ordering, overlay rendering, and swapchain recovery on the console. The fixture proves composition geometry only. Controller routes, saves, and guest process state belong to the local multiplayer workstream. This host prototype uses no Xbox-specific swap API.
 
 ## Frame timing contract
 
