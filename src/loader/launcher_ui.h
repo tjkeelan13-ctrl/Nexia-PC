@@ -109,6 +109,7 @@ struct LauncherGfx {
     com_ptr<ID3D11Texture2D>      ovlFriendsEmpty;
     com_ptr<ID3D11Texture2D>      ovlStHost, ovlStSent, ovlStFail;
     com_ptr<ID3D11Texture2D>      ovlInputHub[3];
+    com_ptr<ID3D11Texture2D>      ovlPadRoster[6];   // connection masks 0..3, claim confirmations 4..5
     com_ptr<ID3D11Texture2D>      ovlProfilesChrome, ovlLayoutChrome, ovlOptionsChrome;
     com_ptr<ID3D11Texture2D>      ovlBindChrome, ovlDelAsk;
     com_ptr<ID2D1Bitmap1>         uiTarget;   // D2D target wrapping uiTex
@@ -5179,7 +5180,12 @@ static void OverlayTick()
     static bool inputHubUniversal = false;
     static ghinput::MenuController inputHubController;
     static ghinput::MenuBindings inputHubBindings;
-    if (!g_guestRunning) { wasOpen = false; inputHubActive = false; return; }
+    const bool showRoster = g_nexiaPadRosterEnabled.load(std::memory_order_relaxed);
+    if (!g_guestRunning) {
+        if (showRoster) g_nexiaPadAssignmentOpen.store(false, std::memory_order_relaxed);
+        wasOpen = false; inputHubActive = false;
+        return;
+    }
     if (g_ovlChordClosed) {
         g_ovlChordClosed = false;
         if (g_ovlPage == kOvlIncoming && g_ghDeclineInvite) g_ghDeclineInvite();
@@ -5191,6 +5197,9 @@ static void OverlayTick()
         g_ovlDelAsk = false;
     }
     OverlayPollShim();
+    if (showRoster)
+        g_nexiaPadAssignmentOpen.store(g_overlayOpen && g_ovlPage == kOvlInputHub &&
+            !g_ovlConfirm && !g_ovlRename, std::memory_order_relaxed);
     if (!g_overlayOpen) { wasOpen = false; inputHubActive = false; return; }
     if (g_ovlPage != kOvlInputHub || g_ovlConfirm || g_ovlRename)
         inputHubActive = false;
@@ -5539,6 +5548,8 @@ static void OverlayTick()
             back = (actions & ghinput::Back) != 0;
             open = !back && (actions & ghinput::Open) != 0;
         }
+        if (showRoster && (open || back))
+            g_nexiaPadAssignmentOpen.store(false, std::memory_order_relaxed);
         if (up) {
             if (g_ovlHubSel > 0) g_ovlHubSel--;
             g_ovlLastNav = now; g_ovlDirty = true;
@@ -5766,6 +5777,10 @@ static void OverlayPaintInputHub(int sel)
     OverlayPaintRow(148.f, rowH, sel == 0, L"Profiles", nullptr, false);
     OverlayPaintRow(228.f, rowH, sel == 1, L"Layout",   nullptr, false);
     OverlayPaintRow(308.f, rowH, sel == 2, L"Options",  nullptr, false);
+    if (g_nexiaPadRosterEnabled.load(std::memory_order_relaxed)) {
+        GhUiTextDraw(L"Hold Menu and press D-pad left for Player 1 or right for Player 2.",
+                    GH_TYPE_SMALL, D2D1::RectF(40.f, 386.f, kOvlW - 40.f, 426.f), GH_ROLE_TEXT);
+    }
     const GhUiHint h[] = { { GH_GLYPH_A, L"Open" }, { GH_GLYPH_B, L"Back" } };
     OverlayPaintHints(h, 2);
 }
@@ -6419,6 +6434,19 @@ static void OverlayBakePanels()
             ++ok;
         }
     }
+    if (g_nexiaPadRosterEnabled.load(std::memory_order_relaxed)) {
+        static const wchar_t* const labels[] = {
+            L"Waiting for controllers", L"Player 1 connected", L"Player 2 connected",
+            L"Players 1 and 2 connected", L"Controller assigned to Player 1",
+            L"Controller assigned to Player 2"
+        };
+        for (size_t i = 0; i < std::size(labels); ++i) {
+            if (OverlayBakeTo(kOvlRowW, 40, g_lui.ovlPadRoster[i])) {
+                OverlayPaintStatus(labels[i], i >= 4);
+                ++ok;
+            }
+        }
+    }
     if (OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlProfilesChrome)) {
         // The View button used to be spelled out as the word "View" because the
         // footer was one hand-written string. As a hint it is the two-square
@@ -6779,6 +6807,18 @@ static void OverlayBlit(ID3D11Resource* dst)
     }
     if (!src) return;
     g_gfx.d11ctx->CopySubresourceRegion(dst, 0, (UINT)px, (UINT)py, 0, src, 0, nullptr);
+
+    if (!g_ovlConfirm && g_ovlPage == kOvlInputHub &&
+        g_nexiaPadRosterEnabled.load(std::memory_order_relaxed)) {
+        const auto roster = GhReadPadRoster();
+        unsigned label = (roster.players[0].connected ? 1 : 0) |
+                         (roster.players[1].connected ? 2 : 0);
+        if (roster.assignment.revision && GetTickCount64() - roster.assignment.sampleTimeMs < 2000)
+            label = 4 + static_cast<unsigned>(roster.assignment.player);
+        if (auto* status = g_lui.ovlPadRoster[label].get())
+            g_gfx.d11ctx->CopySubresourceRegion(dst, 0,
+                (UINT)(px + 28), (UINT)(py + 424), 0, status, 0, nullptr);
+    }
 
     if (!g_ovlConfirm && g_ovlPage == kOvlFriends && !g_ovlFriends.empty()) {
         int n = (int)g_ovlFriends.size();

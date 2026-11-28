@@ -222,6 +222,7 @@ What the guest is told about the machine, and how frames reach the screen.
 | `gh_pad_poll_ms` | 16 | no | Gamepad poll interval of the dedicated pad thread. |
 | `gh_pad_ui_poll` | 0 | no | Rollback: poll the gamepad on the UI thread instead of the pad thread. |
 | `gh_universal_input` | 0 | yes | Experimental value `1` enables semantic navigation and scoped menu profiles on the overlay’s Input settings hub. [Input documentation](../launcher/input.md#experimental-universal-input-engine) |
+| `gh_nexia_pad_roster` | 0 | no | Local opt-in. Value `1` enables two-player controller assignment in the Input settings hub and keeps WGI discovery on the existing background poller. Environment override `GH_NEXIA_PAD_ROSTER`. [Controller assignment](../launcher/input.md#experimental-controller-assignment) |
 | `gh_dsound` | 0 | yes | 1 = `dsound.dll` output devices are real, implemented over XAudio2 (`src/loader/gh_dsound.h`). 0 = "no device". |
 | `gh_mf_skip` | 1 | yes | Media Foundation source reader: skip streams the console cannot decode instead of failing the open. |
 | `gh_mf_probe` | 0 | yes | Diagnostic: log which output media types the source reader accepts. |

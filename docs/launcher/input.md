@@ -125,3 +125,27 @@ be distinct. A and B remain available. An absent or invalid profile uses
 stock bindings. Other menu pages and guest input continue to use the existing
 Greenhouse paths. Host coverage is available via
 `toolchain/test_gh_universal_input.sh`. Xbox validation is pending.
+
+## Experimental controller assignment
+
+Set `LocalState\gh_nexia_pad_roster.txt` to `1` and relaunch to opt into the
+controller roster. Open the in-game overlay’s **Input settings** hub. On the
+physical controller you want to assign, hold Menu and press D-pad left for
+Player 1 or D-pad right for Player 2. The hub shows connection status and
+confirms a claim. Claiming an occupied slot from the other assigned controller
+swaps the assignments.
+
+The background WGI poller discovers up to four candidates and reserves two
+player slots for the current process. Enumeration order changes preserve
+assignments. Disconnect publishes neutral state and keeps the slot reserved.
+Reconnection restores the assignment when WGI identifies the same controller.
+The identity used to recognize a reconnect stays in the poller and never enters
+the profile, ZIP, or diagnostic log.
+
+The roster is a platform assignment experiment. Legacy guest input continues
+through its existing single-seat route. No roster snapshots are delivered to a
+guest, and two-player gameplay and guest-instance routing remain pending.
+The experiment keeps WGI on the background thread even when the legacy
+`gh_pad_ui_poll` override is enabled. Run
+`toolchain/test_gh_pad_roster.sh` for host coverage. WGI discovery, gestures,
+and reconnect behavior still need a Series X smoke test.
