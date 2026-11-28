@@ -22,9 +22,12 @@ Each export replaces the previous ZIP after the write completes. B returns
 without creating an export.
 
 The ZIP contains one `diagnostics.json` entry with the package version and
-counts by category and cause in schema `nexia.diagnostics/1`. The archive
+current-process counts by category and cause in schema `nexia.diagnostics/1`.
+With retained history enabled, `previous_processes` adds the earlier summaries
+in oldest-to-newest order. Each summary has the same `counts` list. Existing
+readers can still use the top-level current-process `counts`. The archive
 accepts only fixed cause codes, so raw logs, file paths, game or account names,
-device IDs, credentials and tokens are excluded. The export stays on the
+device IDs, timestamps, credentials and tokens are excluded. The export stays on the
 console. Greenhouse's existing, separately confirmed crash report still uses
 its own scrubbed log preview and upload flow.
 
@@ -40,12 +43,28 @@ The current producers are:
 | Configuration | Numeric knob files with no digits and rejected title configurations |
 | Compatibility | Unavailable compatibility data, launcher-refused sessions and explicit launch failures |
 
-Counters start at launcher activation and cover that process. Export needs a
-working launcher UI. A hard termination or restart before export loses those
-counters. Input event delivery failures in games still need producer hooks.
-Zero means the wired producer reported no event in this process.
-`toolchain/test_gh_diagnostics.sh` verifies the archive and counter schema on the
-host. Controller access and writes on Xbox still need hardware verification.
+### Optional retention across restarts
+
+With diagnostics enabled, set the ASCII file `gh_nexia_diag_history.txt` to
+`1` before startup to retain checkpoints. The environment switch is
+`GH_NEXIA_DIAG_HISTORY`. Both switches default to off. The launcher writes
+`LocalState/NexiaDiagnosticHistory.bin` after a guest returns, before an
+early-title restart or after confirming an export. A later checkpoint in the
+same process replaces its earlier snapshot. The file holds at most eight
+non-empty process snapshots, with retained counts capped at 1,000,000 per cause.
+
+The launcher loads history for its own package version only. Invalid or
+corrupt checkpoints are ignored. To remove retention data, turn off the
+history switch, restart the launcher, and remove the checkpoint file. The
+explicitly exported ZIP is a separate file.
+
+Counters start at launcher activation. Export needs a working launcher UI.
+A hard termination can lose changes since the most recent checkpoint. Input
+event delivery failures in games still need producer hooks. A zero count
+means the wired producer reported no event in that process.
+`toolchain/test_gh_diagnostics.sh` verifies the archives, retention cap, and
+checkpoint validation on the host. Controller access and writes on Xbox
+still need hardware verification.
 
 ## 1. The diag log
 
