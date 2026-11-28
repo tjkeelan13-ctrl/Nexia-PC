@@ -789,7 +789,10 @@ static void GhInputOnGuestStart(uint32_t app, const wchar_t* guestDir)
     char id[32] = {};
     int on = 0;
     if (GhInputReadActive(g_ghGameKey, id, 32, &on) && id[0]) {
-        if (!GhInputSelectId(id, false)) GhInputSelectId("builtin-mouse", false);
+        if (!GhInputSelectId(id, false)) {
+            GhRecordDiagnostic(ghdiag::Cause::SavedProfileUnavailable);
+            GhInputSelectId("builtin-mouse", false);
+        }
         GhInputApplyEnabled(on != 0);
         if (!on) { GhInputReleaseAll(); GhInputSyncCursor(false); }
         Diag(std::string("INPUT load game=") + std::to_string(g_ghGameKey) +

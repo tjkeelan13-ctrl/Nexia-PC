@@ -845,3 +845,4 @@ These live in LocalState too, but carry text. "Consumed" means the loader delete
 | `gh_rt_keep.txt`, `gh_vs_skip_list.txt`, `gh_xfw_keys.txt`, `gh_var_sel.txt` | no | Lists of resource or shader keys for the investigation knobs of the same family. |
 | `gh_diag_local.txt` | no | Presence forces the diagnostic log into LocalState. |
 | `gh_diag_cap_mb.txt` | no | Diagnostic log size cap in MB (1..512). |
+| `gh_nexia_diagnostics.txt` | yes | Set to `1` before starting the launcher to collect typed diagnostic counts and enable local ZIP export. Default `0`. Environment override `GH_NEXIA_DIAGNOSTICS`. [Diagnostics export](diagnostics.md#nexia-diagnostics-export) |

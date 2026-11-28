@@ -289,7 +289,10 @@ static void LuiLoadCompat()
         if (d.back() != L'\\') d += L'\\';
         offer(d + L"compat.json", "pkg:" + p.id + "@" + p.version, true);
     }
-    if (!ghcompat::Have()) Diag("COMPAT no dataset: the library shows no playability marks");
+    if (!ghcompat::Have()) {
+        GhRecordDiagnostic(ghdiag::Cause::DatasetUnavailable);
+        Diag("COMPAT no dataset: the library shows no playability marks");
+    }
     else Diag("COMPAT using " + ghcompat::From() + ", " +
               std::to_string(ghcompat::Get().titles.size()) + " title(s) with a result");
 }
@@ -1157,6 +1160,8 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
         if (up > 0) pk += L" · " + std::to_wstring(up) + (up == 1 ? L" update" : L" updates");
         ch.addHint(GH_GLYPH_START, pk.c_str());
     }
+    if (GhDiagnosticsEnabled() && !g_pickOskOpen)
+        ch.addHint(GH_GLYPH_VIEW, L"Diagnostics");
 
     // The picker is the one page that asks for TILES when the theme's layout
     // has them: a library is the natural grid. GhUiPageGrid falls back to the
@@ -4158,6 +4163,62 @@ static WORD LuiPadPressed(WORD& prev)
     return p;
 }
 
+static bool LuiDiagnosticsOptIn()
+{
+    // This is a launcher preference. A title's config must never turn on
+    // collection or cause the launcher to resolve title defaults at startup.
+    constexpr auto setting = L"gh_nexia_diagnostics.txt";
+    char env[16]{};
+    const DWORD n = GetEnvironmentVariableA("GH_NEXIA_DIAGNOSTICS", env, sizeof env);
+    if (n) {
+        const bool enabled = n < sizeof env && ghdiag::OptedIn(std::string_view(env, n));
+        GhCfgTrace(setting, "env", enabled, 0, nullptr);
+        return enabled;
+    }
+
+    std::vector<uint8_t> bytes;
+    const bool read = ghrepo::ReadFileAll(std::wstring(kLocalState) + setting, bytes, 32);
+    const bool enabled = read && !bytes.empty() &&
+        ghdiag::OptedIn(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    GhCfgTrace(setting, read ? "file" : "default", enabled, 0, nullptr);
+    return enabled;
+}
+
+// A positive confirmation is the only action that creates a file. The count
+// archive is independent of the legacy crash-report upload and debug log.
+static void LauncherDiagnostics(std::atomic<ULONGLONG>* crashHeartbeat = nullptr)
+{
+    if (!GhDiagnosticsEnabled() || !LuiInit()) return;
+    constexpr auto file = L"NexiaDiagnostics.zip";
+    const std::wstring path = std::wstring(kLocalState) + file;
+    bool saved = false, attempted = false;
+    WORD prev = 0xFFFF;
+    for (;;) {
+        if (crashHeartbeat) crashHeartbeat->store(GetTickCount64(), std::memory_order_relaxed);
+        const WORD pressed = LuiPadPressed(prev);
+        if (pressed & XINPUT_GAMEPAD_B) return;
+        if (pressed & XINPUT_GAMEPAD_A) {
+            attempted = true;
+            saved = ghrepo::WriteFileAtomic(path, g_nexiaDiagnostics.ExportZip(GhOwnPackageVersion()));
+        }
+        GhUiModalVM vm;
+        vm.overPage = false;
+        vm.danger = attempted && !saved;
+        vm.heading.set(L"Export All Diagnostics");
+        vm.body.set(!attempted ? L"Save counts by cause for this launcher session."
+                    : saved ? L"NexiaDiagnostics.zip saved in LocalState."
+                            : L"Could not save the ZIP in LocalState.");
+        vm.note.set(L"The ZIP contains the package version and categorized counts. It is saved on this console.");
+        vm.addChoice(saved ? L"A  Replace ZIP" : L"A  Export ZIP");
+        vm.addChoice(L"B  Back");
+        g_lui.dc->BeginDraw();
+        GhUiPageModal(vm);
+        g_lui.dc->EndDraw();
+        LuiPresent();
+        Sleep(16);
+    }
+}
+
 // §47: the title the bake serves waits for it instead of stopping it -- the
 // game runs on what the bake writes. A progress screen until it finishes; B goes
 // back to the picker with the bake still running. True = launch.
@@ -4558,6 +4619,11 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
                 if (pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B)) rep = kOff;
             }
         } else {
+            if ((pressed & XINPUT_GAMEPAD_BACK) && GhDiagnosticsEnabled()) {
+                LauncherDiagnostics(&beat->t);
+                prev = 0xFFFF;
+                continue;
+            }
             if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) {
                 if (scroll > 0) { scroll--; lastNav = now; }
             }
@@ -4659,7 +4725,8 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
         // Four hints is the cap, and with `alt` this is the fourth. Scroll is
         // the one that goes if a fifth ever turns up: the D-pad is discoverable.
         if (canReport && *repState != 1) ch.addHint(GH_GLYPH_Y, L"Send a report");
-        ch.addHint(GH_GLYPH_UPDOWN, L"Scroll");
+        if (GhDiagnosticsEnabled()) ch.addHint(GH_GLYPH_VIEW, L"Diagnostics");
+        else ch.addHint(GH_GLYPH_UPDOWN, L"Scroll");
 
         // The chrome runs before the line count is known, so the viewport's
         // geometry decides the counter -- which means the counter is drawn
@@ -8185,6 +8252,11 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             }
         }
         if (pressed & XINPUT_GAMEPAD_BACK) {
+            if (!titleOpen && !g_pickOskOpen && GhDiagnosticsEnabled()) {
+                LauncherDiagnostics();
+                prev = 0xFFFF;
+                continue;
+            }
             if (titleOpen && !g_pickOskOpen && LuiCanVerify(items[sel])) {
                 verifyAsk = true;
                 verifyIt = items[sel];
@@ -8252,6 +8324,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 continue;
             }
             if (!it.blocked.empty()) {
+                GhRecordDiagnostic(ghdiag::Cause::LaunchRefused);
                 Diag("LAUNCHER refused '" + LuiNarrow(it.display) + "': " + LuiNarrow(it.blocked));
                 // "which this build does not have" is a sentence about our
                 // build. The user's question is what to do, and the answer is
