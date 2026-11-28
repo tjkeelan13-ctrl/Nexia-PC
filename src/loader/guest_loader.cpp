@@ -38435,9 +38435,39 @@ static void GhInstallWgiSwallow()
     } catch (...) {}
 }
 
-static void GhPadPollWgi()
+static WORD GhWgiButtonsToXi(uint32_t bb)
+{
+    auto has = [&](uint32_t f){ return (bb & f) != 0; };
+    WORD w = 0;
+    if (has(0x1))    w |= XINPUT_GAMEPAD_START;
+    if (has(0x2))    w |= XINPUT_GAMEPAD_BACK;
+    if (has(0x4))    w |= XINPUT_GAMEPAD_A;
+    if (has(0x8))    w |= XINPUT_GAMEPAD_B;
+    if (has(0x10))   w |= XINPUT_GAMEPAD_X;
+    if (has(0x20))   w |= XINPUT_GAMEPAD_Y;
+    if (has(0x40))   w |= XINPUT_GAMEPAD_DPAD_UP;
+    if (has(0x80))   w |= XINPUT_GAMEPAD_DPAD_DOWN;
+    if (has(0x100))  w |= XINPUT_GAMEPAD_DPAD_LEFT;
+    if (has(0x200))  w |= XINPUT_GAMEPAD_DPAD_RIGHT;
+    if (has(0x400))  w |= XINPUT_GAMEPAD_LEFT_SHOULDER;
+    if (has(0x800))  w |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
+    if (has(0x1000)) w |= XINPUT_GAMEPAD_LEFT_THUMB;
+    if (has(0x2000)) w |= XINPUT_GAMEPAD_RIGHT_THUMB;
+    return w;
+}
+
+#ifdef GH_LAUNCHER
+#include "gh_pad_roster_wgi.h"
+#endif
+
+static void GhPadPollWgi([[maybe_unused]] bool background = false)
 {
     if (g_wgiDead) return;
+#ifdef GH_LAUNCHER
+    const bool publishRoster = background && g_nexiaPadRosterEnabled.load(std::memory_order_relaxed);
+#else
+    constexpr bool publishRoster = false;
+#endif
     try {
         auto pads = WGI::Gamepad::Gamepads();
         bool connected = pads.Size() > 0;
@@ -38447,7 +38477,7 @@ static void GhPadPollWgi()
             uint32_t bb = 0;
             double lt = 0, rt = 0, lx = 0, ly = 0, rx = 0, ry = 0;
             auto pad = pads.GetAt(0);
-            void* abi = g_wgiPadAbi ? g_wgiPadAbi : winrt::get_abi(pad);
+            void* abi = g_wgiPadAbi && !publishRoster ? g_wgiPadAbi : winrt::get_abi(pad);
             GhWgiPadReading raw{};
             {
                 GhWgiHostPollGuard _hostPoll;                              // #214
@@ -38463,23 +38493,7 @@ static void GhPadPollWgi()
                     rx = r.RightThumbstickX; ry = r.RightThumbstickY;
                 }
             }
-            auto has = [&](uint32_t f){ return (bb & f) != 0; };
-            WORD w = 0;
-            if (has(0x1))    w |= XINPUT_GAMEPAD_START;
-            if (has(0x2))    w |= XINPUT_GAMEPAD_BACK;
-            if (has(0x4))    w |= XINPUT_GAMEPAD_A;
-            if (has(0x8))    w |= XINPUT_GAMEPAD_B;
-            if (has(0x10))   w |= XINPUT_GAMEPAD_X;
-            if (has(0x20))   w |= XINPUT_GAMEPAD_Y;
-            if (has(0x40))   w |= XINPUT_GAMEPAD_DPAD_UP;
-            if (has(0x80))   w |= XINPUT_GAMEPAD_DPAD_DOWN;
-            if (has(0x100))  w |= XINPUT_GAMEPAD_DPAD_LEFT;
-            if (has(0x200))  w |= XINPUT_GAMEPAD_DPAD_RIGHT;
-            if (has(0x400))  w |= XINPUT_GAMEPAD_LEFT_SHOULDER;
-            if (has(0x800))  w |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
-            if (has(0x1000)) w |= XINPUT_GAMEPAD_LEFT_THUMB;
-            if (has(0x2000)) w |= XINPUT_GAMEPAD_RIGHT_THUMB;
-            g.wButtons      = w;
+            g.wButtons = GhWgiButtonsToXi(bb);
             g.bLeftTrigger  = (BYTE)std::lround(lt * 255.0);
             g.bRightTrigger = (BYTE)std::lround(rt * 255.0);
             g.sThumbLX = StickToShort(lx);
@@ -38492,7 +38506,15 @@ static void GhPadPollWgi()
             g_padState = g; g_padConnected = connected; ++g_padPacket;
         }
         if (connected && !g_padLogged){ g_padLogged = true; Diag("INPUT gamepad connected"); }
+#ifdef GH_LAUNCHER
+        if (publishRoster) {
+            try { GhUpdatePadRoster(pads); } catch (...) { GhNeutralPadRoster(); }
+        }
+#endif
     } catch (...) {
+#ifdef GH_LAUNCHER
+        if (publishRoster) GhNeutralPadRoster();
+#endif
         g_wgiDead = true;
         Diag("INPUT WGI unavailable (exception) -- gamepad disabled");
     }
@@ -38554,7 +38576,7 @@ static DWORD WINAPI GhPadPollProc(LPVOID)
         const ULONGLONG t0 = GetTickCount64();
         g_padPollEnterMs = t0;
         InterlockedExchange(&g_padPollInWgi, 1);
-        GhPadPollWgi();
+        GhPadPollWgi(true);
         InterlockedExchange(&g_padPollInWgi, 0);
         const ULONGLONG dt = GetTickCount64() - t0;
         g_padPollIters.fetch_add(1, std::memory_order_relaxed);
@@ -38593,10 +38615,19 @@ static DWORD WINAPI GhPadPollProc(LPVOID)
 static void PollGamepadOnUi()
 {
     static const unsigned onUi = GhCfgNum(L"gh_pad_ui_poll.txt", "GH_PAD_UI_POLL", 0);
-    if (onUi){ GhPadPollWgi(); return; }    // rollback only
+#ifdef GH_LAUNCHER
+    const bool roster = g_nexiaPadRosterEnabled.load(std::memory_order_relaxed);
+#else
+    constexpr bool roster = false;
+#endif
+    if (onUi && !roster){ GhPadPollWgi(); return; }    // legacy rollback only
     if (g_padPollStarted.exchange(true)) return;
     if (HANDLE h = CreateThread(nullptr, 0, &GhPadPollProc, nullptr, 0, nullptr)){
         CloseHandle(h);
+        return;
+    }
+    if (roster) {
+        Diag("INPUT roster poll thread unavailable; WGI remains off the UI thread");
         return;
     }
     // No thread: a pad that cannot be polled at all is worse than a pad polled
@@ -54948,6 +54979,7 @@ static void ResetGuestForRelaunch()
     g_guestUserQuit = false;
     g_ovlConfirm = false;
     g_guestRunning = false;
+    g_nexiaPadAssignmentOpen.store(false, std::memory_order_relaxed);
     g_launcherSelectedApp = 0;
     InterlockedExchange(&g_vehLogged, 0);
 #ifdef GH_LAUNCHER
@@ -55245,6 +55277,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
         Diag("STAGE=app_activated");
 #ifdef GH_LAUNCHER
         g_nexiaDiagnosticsEnabled.store(LuiFeatureOptIn(L"gh_nexia_diagnostics.txt", "GH_NEXIA_DIAGNOSTICS"), std::memory_order_relaxed);
+        g_nexiaPadRosterEnabled.store(LuiFeatureOptIn(L"gh_nexia_pad_roster.txt", "GH_NEXIA_PAD_ROSTER"), std::memory_order_relaxed);
         g_uiThreadId = GetCurrentThreadId();
 #endif
         CoreWindow window = CoreWindow::GetForCurrentThread();
@@ -55544,6 +55577,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 Sleep(20);
             }
             g_guestRunning = false;
+            g_nexiaPadAssignmentOpen.store(false, std::memory_order_relaxed);
             LuiRemoteSetPlaying(L"");
             g_overlayOpen = false;
 #ifdef GH_LAUNCHER
