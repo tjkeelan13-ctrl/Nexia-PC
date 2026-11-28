@@ -50,6 +50,8 @@ OUT="$GH/artifacts"
 STAGE="$OUT/msix_stage_launcher"
 STAGE_ONLY="${GH_STAGE_ONLY:-}"
 TMP="${GH_TOOLS:-}"
+LINK_REPRO=()
+REPRO_PE=0
 if [ -n "$STAGE_ONLY" ]; then
   [[ "$STAGE_ONLY" = /* ]] || { echo "FATAL: GH_STAGE_ONLY must be an absolute path"; exit 1; }
   [ "$#" = 2 ] || { echo "FATAL: Nexia staging uses the tracked launcher source"; exit 1; }
@@ -66,6 +68,8 @@ PYEOF
   GH_PACK_ONLY=1 GH_RELEASE=1 GH_REPO_DEV_KEY=0 GH_STEAM_RUNTIME_FETCH=1
   GH_BUNDLE_FIRSTPARTY=0 GH_X86_GUEST=1
   unset EXTRACL EXTRALIBS GH_CRASH_TOKEN
+  LINK_REPRO=(/Brepro)
+  REPRO_PE=1
   mkdir "$OUT"
   mkdir "$STAGE"
   cp -r "$GH/src/host/Assets" "$STAGE/"
@@ -131,7 +135,7 @@ clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link "${PATHMAP[@]}" \
   /imsvc "$GH/toolchain/wdk-inc" \
   "/Tp$SRC" "/Tc$GH/corpus/vendor/qrcodegen/qrcodegen.c" \
   -o "$STAGE/p0_spike_host.exe" \
-  /link /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
+  /link "${LINK_REPRO[@]}" /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
         WindowsApp.lib $EXTRALIBS /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /APPCONTAINER \
         /MAP:"$OUT/p0_spike_host.$NEW.map"
 # The map goes to artifacts/, NOT the stage: anything in $STAGE is packed into the
@@ -177,7 +181,7 @@ build_shim() {   # $1 = output dll, $2 = extra define (or empty)
     /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
     "/Tp$GH/corpus/shims/steam_api64.cpp" \
     -o "$1" \
-    /link /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
+    /link "${LINK_REPRO[@]}" /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
           "/DEF:$GH/corpus/shims/steam_api64.def" \
           kernel32.lib libcmt.lib libvcruntime.lib libucrt.lib \
           /DLL /ENTRY:_DllMainCRTStartup
@@ -217,7 +221,7 @@ for stub in opengl32_stub:opengl32 ghwmm:ghwmm; do
     /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
     "/Tp$GH/corpus/shims/${src}.cpp" \
     -o "$STAGE/guest/${dst}.dll" \
-    /link /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
+    /link "${LINK_REPRO[@]}" /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
           kernel32.lib libcmt.lib libvcruntime.lib libucrt.lib \
           /DLL /ENTRY:_DllMainCRTStartup
   rm -f "$STAGE/guest/${dst}.lib" "$STAGE/guest/${dst}.exp"
@@ -263,10 +267,10 @@ done
 # guest\x86\   system DLLs for 32-bit guests that the console has no copy of
 # (g_x86_sys_dir, resolve_dll_path's last stop). Our own builds, from source.
 mkdir -p "$STAGE/guest/x86"
-"$GH/corpus/x86sys/msvcrt/build.sh" "$STAGE/guest/x86" || { echo "FATAL: guest x86 msvcrt build"; exit 1; }
+GH_REPRO_PE="$REPRO_PE" "$GH/corpus/x86sys/msvcrt/build.sh" "$STAGE/guest/x86" || { echo "FATAL: guest x86 msvcrt build"; exit 1; }
 # ucrtbase.dll + the api-ms-win-crt-*/vcruntime140/msvcp140 forwarders: what an
 # MSVC-2015-or-later 32-bit game imports instead of msvcrt.dll (Half-Life 1).
-"$GH/corpus/x86sys/ucrt/build.sh" "$STAGE/guest/x86" || { echo "FATAL: guest x86 ucrt build"; exit 1; }
+GH_REPRO_PE="$REPRO_PE" "$GH/corpus/x86sys/ucrt/build.sh" "$STAGE/guest/x86" || { echo "FATAL: guest x86 ucrt build"; exit 1; }
 # §47: the on-device shader bake's toolchain. dxcompiler.dll (DXC 1.9.2607, the
 # same release as the host's Linux build, so its disassembly and assembly match
 # the recipe byte for byte) with the C++ runtime it imports beside it, because
@@ -325,7 +329,7 @@ clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link "${PATHMAP[@]}" /MT /
   /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
   "/Tc$GH/corpus/shims/tbs_stub.c" \
   -o "$PSPC/tbs.dll" \
-  /link /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
+  /link "${LINK_REPRO[@]}" /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
         kernel32.lib libcmt.lib libvcruntime.lib libucrt.lib /DLL \
   || { echo "FATAL: tbs_stub build failed"; exit 1; }
 rm -f "$PSPC/tbs.lib" "$PSPC/tbs.exp"
@@ -425,7 +429,7 @@ for n in $(seq 0 15); do
     /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
     "/Tp$GH/corpus/shims/ghtls.cpp" \
     -o "$STAGE/guest/ghtls${n}.dll" \
-    /link /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
+    /link "${LINK_REPRO[@]}" /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
           kernel32.lib libcmt.lib libvcruntime.lib libucrt.lib \
           /DLL /ENTRY:_DllMainCRTStartup
   rm -f "$STAGE/guest/ghtls${n}.lib" "$STAGE/guest/ghtls${n}.exp"

@@ -3,6 +3,8 @@
 # forwarder DLL per api set, named exactly as the games import them.
 # Usage: build.sh [OUT_DIR]   -> OUT_DIR/ucrtbase.dll + OUT_DIR/api-ms-win-crt-*.dll
 set -euo pipefail
+LINK_REPRO=()
+[ "${GH_REPRO_PE:-0}" != 1 ] || LINK_REPRO=(/Brepro)
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$HERE/out}"
 TMP="$OUT/.ucrt-build"
@@ -19,7 +21,7 @@ python3 "$HERE/gen_defs.py" "$TMP"
 clang-cl --target=i386-pc-windows-msvc /c /O2 /GS- /Zl /arch:SSE2 /Gs1000000 -fno-builtin \
          -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header \
          "/Tc$HERE/ucrt.c" "/Fo:$TMP/ucrt.obj"
-lld-link /dll /entry:DllMainCRTStartup /nodefaultlib /dynamicbase /safeseh:no \
+lld-link "${LINK_REPRO[@]}" /dll /entry:DllMainCRTStartup /nodefaultlib /dynamicbase /safeseh:no \
          "/def:$TMP/ucrtbase.def" "/out:$OUT/ucrtbase.dll" "/implib:$TMP/ucrtbase.lib" \
          "$TMP/ucrt.obj" "$TMP/kernel32_ucrt.lib"
 
@@ -30,7 +32,7 @@ for def in "$TMP"/*.def; do
     base="$(basename "$def" .def)"
     [ "$base" = "ucrtbase" ] && continue
     [ "$base" = "kernel32_ucrt" ] && continue
-    lld-link /dll /entry:DllMainCRTStartup /nodefaultlib /dynamicbase /safeseh:no \
+    lld-link "${LINK_REPRO[@]}" /dll /entry:DllMainCRTStartup /nodefaultlib /dynamicbase /safeseh:no \
              "/def:$def" "/out:$OUT/$base.dll" "/implib:$TMP/$base.lib" \
              "$TMP/fwd.obj" "$TMP/ucrtbase.lib"
     n=$((n + 1))

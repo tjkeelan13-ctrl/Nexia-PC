@@ -3,6 +3,7 @@
 
 import argparse
 import filecmp
+import hashlib
 from pathlib import Path
 import re
 import struct
@@ -109,6 +110,16 @@ def verify(stage, version, unpacked):
             if not filecmp.cmp(staged[relative], extracted[relative], shallow=False):
                 raise ValueError(f"packed bytes differ from staged payload: {relative}")
     print(f"Verified {len(expected)} launcher payload files for {version}")
+    return staged
+
+
+def payload_checksums(staged):
+    lines = []
+    for name, path in sorted(staged.items()):
+        with path.open("rb") as payload:
+            digest = hashlib.file_digest(payload, "sha256").hexdigest()
+        lines.append(f"{digest}  {name}\n")
+    return "".join(lines).encode("utf-8")
 
 
 if __name__ == "__main__":
@@ -116,8 +127,18 @@ if __name__ == "__main__":
     parser.add_argument("stage", type=Path)
     parser.add_argument("version")
     parser.add_argument("--compare", type=Path, metavar="UNPACKED_MSIX")
+    inventory = parser.add_mutually_exclusive_group()
+    inventory.add_argument("--write-sha256", type=Path, metavar="FILE")
+    inventory.add_argument("--verify-sha256", type=Path, metavar="FILE")
     args = parser.parse_args()
     try:
-        verify(args.stage, args.version, args.compare)
+        staged = verify(args.stage, args.version, args.compare)
+        if args.write_sha256:
+            with args.write_sha256.open("xb") as output:
+                output.write(payload_checksums(staged))
+        if args.verify_sha256:
+            if args.verify_sha256.read_bytes() != payload_checksums(staged):
+                raise ValueError("staged payload differs from the SHA-256 inventory")
+            print("Verified staged payload SHA-256 inventory")
     except (OSError, ValueError, struct.error, ET.ParseError) as error:
         parser.exit(1, f"{error}\n")
