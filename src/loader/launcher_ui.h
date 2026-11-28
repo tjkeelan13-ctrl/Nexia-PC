@@ -5045,7 +5045,11 @@ static void OverlayPollShim()
 static void OverlayTick()
 {
     static bool wasOpen = false;
-    if (!g_guestRunning) { wasOpen = false; return; }
+    static bool inputHubActive = false;
+    static bool inputHubUniversal = false;
+    static ghinput::MenuController inputHubController;
+    static ghinput::MenuBindings inputHubBindings;
+    if (!g_guestRunning) { wasOpen = false; inputHubActive = false; return; }
     if (g_ovlChordClosed) {
         g_ovlChordClosed = false;
         if (g_ovlPage == kOvlIncoming && g_ghDeclineInvite) g_ghDeclineInvite();
@@ -5057,10 +5061,14 @@ static void OverlayTick()
         g_ovlDelAsk = false;
     }
     OverlayPollShim();
-    if (!g_overlayOpen) { wasOpen = false; return; }
+    if (!g_overlayOpen) { wasOpen = false; inputHubActive = false; return; }
+    if (g_ovlPage != kOvlInputHub || g_ovlConfirm || g_ovlRename)
+        inputHubActive = false;
     WORD b, ly_hi = 0, ly_lo = 0;
+    ghinput::PadSample pad{};
     { std::lock_guard<std::mutex> lk(g_padMutex);
       b = g_padState.wButtons;
+      pad = {b, g_padState.sThumbLX, g_padState.sThumbLY, g_padConnected || g_synSticky};
       if (g_padState.sThumbLY >  16000) ly_hi = 1;
       if (g_padState.sThumbLY < -16000) ly_lo = 1; }
     if (!wasOpen) {
@@ -5379,15 +5387,37 @@ static void OverlayTick()
     }
 
     if (g_ovlPage == kOvlInputHub) {
-        if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) {
+        bool up = (pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate);
+        bool down = (pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate);
+        bool open = (pressed & XINPUT_GAMEPAD_A) != 0;
+        bool back = (pressed & XINPUT_GAMEPAD_B) != 0;
+        if (!inputHubActive) {
+            inputHubActive = true;
+            inputHubUniversal = GhCfgNum(L"gh_universal_input.txt", "GH_UNIVERSAL_INPUT", 0) == 1;
+            if (inputHubUniversal) {
+                const auto app = g_launcherSelectedApp;
+                inputHubBindings = GhUniversalLoadMenuBindings({
+                    app ? ghinput::AppSource::Steam : ghinput::AppSource::Local,
+                    app ? app : g_ghGameKey.load(), 1});
+                inputHubController.Reset();
+            }
+        }
+        if (inputHubUniversal) {
+            const auto actions = inputHubController.Poll(pad, inputHubBindings, now);
+            up = (actions & ghinput::Up) != 0;
+            down = (actions & ghinput::Down) != 0;
+            back = (actions & ghinput::Back) != 0;
+            open = !back && (actions & ghinput::Open) != 0;
+        }
+        if (up) {
             if (g_ovlHubSel > 0) g_ovlHubSel--;
             g_ovlLastNav = now; g_ovlDirty = true;
         }
-        if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate)) {
+        if (down) {
             if (g_ovlHubSel < 2) g_ovlHubSel++;
             g_ovlLastNav = now; g_ovlDirty = true;
         }
-        if (pressed & XINPUT_GAMEPAD_A) {
+        if (open) {
             if (g_ovlHubSel == 0) {
                 g_ovlPage = kOvlProfiles;
                 OverlayRefreshProfRows();
@@ -5400,7 +5430,7 @@ static void OverlayTick()
             }
             g_ovlDirty = true;
         }
-        if (pressed & XINPUT_GAMEPAD_B) {
+        if (back) {
             g_ovlPage = kOvlMenu;
             g_ovlDirty = true;
         }

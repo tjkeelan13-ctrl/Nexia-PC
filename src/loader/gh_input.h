@@ -6,6 +6,15 @@
 // API; the UI thread pump calls GhInputApply() in place of OverlayPadToMouse.
 #pragma once
 
+#include "gh_universal_input.h"
+
+static_assert(ghinput::DpadUp == XINPUT_GAMEPAD_DPAD_UP &&
+              ghinput::DpadDown == XINPUT_GAMEPAD_DPAD_DOWN &&
+              ghinput::DpadLeft == XINPUT_GAMEPAD_DPAD_LEFT &&
+              ghinput::DpadRight == XINPUT_GAMEPAD_DPAD_RIGHT &&
+              ghinput::A == XINPUT_GAMEPAD_A && ghinput::B == XINPUT_GAMEPAD_B &&
+              ghinput::X == XINPUT_GAMEPAD_X && ghinput::Y == XINPUT_GAMEPAD_Y);
+
 enum {
     GH_SRC_A = 0, GH_SRC_B, GH_SRC_X, GH_SRC_Y,
     GH_SRC_LB, GH_SRC_RB,
@@ -56,7 +65,7 @@ struct GhPadSwallow {
 };
 
 static GhInputProfile g_ghProf{};
-static uint32_t       g_ghGameKey = 0;
+static std::atomic<uint32_t> g_ghGameKey = 0;
 static bool           g_ghProfOn  = false;  // applied this session (mirrors g_kmRemapOn)
 static bool           g_synVk[256] = {};
 static unsigned       g_synMouse   = 0;
@@ -406,6 +415,25 @@ static uint32_t GhInputHashDir(const wchar_t* dir)
     }
     if (h == 0) h = 1;
     return h;
+}
+
+// Accessible A and B remain available when a scope's alternate bindings differ.
+static ghinput::MenuBindings GhUniversalLoadMenuBindings(ghinput::ProfileScope scope)
+{
+    ghinput::MenuBindings result;
+    const auto name = ghinput::ProfileFileName(scope);
+    if (name.empty()) return result;
+    const auto path = std::wstring(kLocalState) + L"gh_universal_input\\" + name;
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return result;
+    char bytes[ghinput::MaxProfileBytes + 1];
+    DWORD read = 0;
+    const BOOL ok = ReadFile(file, bytes, sizeof(bytes), &read, nullptr);
+    CloseHandle(file);
+    if (!ok || !ghinput::ParseMenuBindings(std::string_view(bytes, read), result))
+        Diag("INPUT universal menu profile invalid");
+    return result;
 }
 
 static void GhInputNewId(char* out, int cap)

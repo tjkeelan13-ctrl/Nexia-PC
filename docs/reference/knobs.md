@@ -221,6 +221,7 @@ What the guest is told about the machine, and how frames reach the screen.
 | `gh_wnd_threads` | 1 | yes | Per-thread synthetic window ownership (windows belong to the thread that created them). 0 = rollback to one global window. |
 | `gh_pad_poll_ms` | 16 | no | Gamepad poll interval of the dedicated pad thread. |
 | `gh_pad_ui_poll` | 0 | no | Rollback: poll the gamepad on the UI thread instead of the pad thread. |
+| `gh_universal_input` | 0 | yes | Experimental value `1` enables semantic navigation and scoped menu profiles on the overlay’s Input settings hub. [Input documentation](../launcher/input.md#experimental-universal-input-engine) |
 | `gh_dsound` | 0 | yes | 1 = `dsound.dll` output devices are real, implemented over XAudio2 (`src/loader/gh_dsound.h`). 0 = "no device". |
 | `gh_mf_skip` | 1 | yes | Media Foundation source reader: skip streams the console cannot decode instead of failing the open. |
 | `gh_mf_probe` | 0 | yes | Diagnostic: log which output media types the source reader accepts. |
