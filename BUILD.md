@@ -20,14 +20,12 @@ Use a fresh x86-64 Linux checkout with Bash, Python 3.11+, curl, tar, GCC/G++, a
 toolchain/nexia/test-host.sh
 toolchain/nexia/fetch-inputs.sh --accept-microsoft-license
 mkdir -p artifacts
-GH_STAGE_ONLY="$PWD/artifacts/nexia-0.1.0.0" \
-  toolchain/iterate-launcher.sh 0.1.0.0 0.0.0.0
-python3 toolchain/nexia/check-payload.py artifacts/nexia-0.1.0.0/stage 0.1.0.0
+python3 toolchain/nexia/stage-verified.py 0.1.0.0 artifacts/nexia-0.1.0.0 --repeat
 ```
 
 The staging command takes a new output directory and writes the manifest version inside it. It produces the unsigned payload and a separate linker map. It uses the tracked `steam_api64.def` to build the inherited offline shim, includes the title and theme data and package notices, and uses Greenhouse release settings. The inherited development deployment commands are documented upstream. [Upstream build guide](docs/building.md)
 
-The baseline linker uses `/Brepro` for both the x64 and x86 stage binaries. To compare two clean stages built from the same source, tools and inputs, add `--write-sha256 PATH` to the first inventory check and `--verify-sha256 PATH` to the second. Choose an inventory path outside the stage. The hosted Windows job repeats this check after the transfer and verifies the signed package separately.
+The baseline linker uses `/Brepro` for both the x64 and x86 stage binaries. The hosted baseline workflow requires two independent stages to match before passing the first stage to the Windows job. `stage-verified.py` writes the checksum inventory and build tool versions beside the payload. The Windows job verifies that inventory after transfer, then verifies the signed package separately.
 
 On Windows with PowerShell 7.4+ and Python 3.11+, use a checkout of the same source revision with `core.autocrlf=false`, and transfer the `stage` directory byte for byte. Run:
 

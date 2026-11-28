@@ -55,13 +55,13 @@ jobs:
       - name: Fetch Microsoft SDK and runtime inputs
         run: toolchain/nexia/fetch-inputs.sh --accept-microsoft-license
       - name: Build the Xbox launcher payload
+        shell: bash
         run: |
-          clang-cl --version | tee "$RUNNER_TEMP/BUILD-TOOLS.txt"
-          lld-link --version | tee -a "$RUNNER_TEMP/BUILD-TOOLS.txt"
-          GH_STAGE_ONLY="$RUNNER_TEMP/nexia-build" toolchain/iterate-launcher.sh "$MSIX_VERSION" 0.0.0.0
-          python3 toolchain/nexia/check-payload.py "$RUNNER_TEMP/nexia-build/stage" "$MSIX_VERSION" \
-            --write-sha256 "$RUNNER_TEMP/PAYLOAD-SHA256SUMS.txt"
+          repeat=()
+          if [[ "$BUILD_TRACK" == baseline ]]; then repeat=(--repeat); fi
+          python3 toolchain/nexia/stage-verified.py "$MSIX_VERSION" "$RUNNER_TEMP/nexia-build" "${repeat[@]}"
           tar -C "$RUNNER_TEMP/nexia-build" -czf "$RUNNER_TEMP/launcher-stage.tar.gz" stage
+          cp "$RUNNER_TEMP/nexia-build/"{PAYLOAD-SHA256SUMS.txt,BUILD-TOOLS.txt} "$RUNNER_TEMP/"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: launcher-stage
