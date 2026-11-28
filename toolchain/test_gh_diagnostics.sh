@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 "${CXX:-g++}" -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I src/loader toolchain/test_gh_diagnostics.cpp -o "$work/test"
-"$work/test" "$work/empty.zip" "$work/recorded.zip"
+"$work/test" "$work/empty.zip" "$work/recorded.zip" "$work/batch.zip"
 
 python3 - "$work" <<'PY'
 import json
@@ -25,11 +25,12 @@ groups = {
     "compatibility": ["dataset_unavailable", "launch_refused", "launch_failed"],
 }
 
-for name, package_version, recorded in [
-    ("empty.zip", None, False), ("recorded.zip", "1.2.3.4", True),
+for name, package_version, recorded, history in [
+    ("empty.zip", None, False, False), ("recorded.zip", "1.2.3.4", True, False),
+    ("batch.zip", "1.2.3.4", True, True),
 ]:
     path = Path(sys.argv[1]) / name
-    assert path.stat().st_size < 4096
+    assert path.stat().st_size < (16384 if history else 4096)
     with ZipFile(path) as archive:
         assert archive.comment == b""
         assert archive.namelist() == ["diagnostics.json"]
@@ -40,7 +41,7 @@ for name, package_version, recorded in [
         assert entry.comment == b""
         assert archive.testzip() is None
         document = json.loads(archive.read(entry))
-    assert document == {
+    expected = {
         "schema": "nexia.diagnostics/1",
         "scope": "process",
         "package_version": package_version,
@@ -51,5 +52,17 @@ for name, package_version, recorded in [
             for cause in causes
         ],
     }
-print("Diagnostics ZIP, fixed fields, and concurrent counters verified")
+    if history:
+        expected["previous_processes"] = [
+            {"counts": [
+                {"category": category, "cause": cause,
+                 "count": ordinal if cause == "guest_crash"
+                 else 1000000 if ordinal == 12 and cause == "stub_called_first_seen" else 0}
+                for category, causes in groups.items()
+                for cause in causes
+            ]}
+            for ordinal in [4, 5, 6, 7, 8, 9, 10, 12]
+        ]
+    assert document == expected
+print("Diagnostics ZIP, fixed fields, concurrent counts, and bounded history verified")
 PY

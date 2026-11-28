@@ -854,3 +854,4 @@ These live in LocalState too, but carry text. "Consumed" means the loader delete
 | `gh_diag_local.txt` | no | Presence forces the diagnostic log into LocalState. |
 | `gh_diag_cap_mb.txt` | no | Diagnostic log size cap in MB (1..512). |
 | `gh_nexia_diagnostics.txt` | yes | Set to `1` before starting the launcher to collect typed diagnostic counts and enable local ZIP export. Default `0`. Environment override `GH_NEXIA_DIAGNOSTICS`. [Diagnostics export](diagnostics.md#nexia-diagnostics-export) |
+| `gh_nexia_diag_history.txt` | yes | Set to `1` alongside the diagnostics switch to retain up to eight process checkpoints. Default `0`. Environment override `GH_NEXIA_DIAG_HISTORY`. [Diagnostics retention](diagnostics.md#optional-retention-across-restarts) |

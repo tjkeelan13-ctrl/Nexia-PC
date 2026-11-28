@@ -55240,7 +55240,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
     {
         Diag("STAGE=app_activated");
 #ifdef GH_LAUNCHER
-        g_nexiaDiagnosticsEnabled.store(LuiFeatureOptIn(L"gh_nexia_diagnostics.txt", "GH_NEXIA_DIAGNOSTICS"), std::memory_order_relaxed);
+        LuiDiagnosticsStart();
         g_uiThreadId = GetCurrentThreadId();
 #endif
         CoreWindow window = CoreWindow::GetForCurrentThread();
@@ -55476,6 +55476,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 // in this process and a restart would arm the profile again
                 if (!g_modsSkipOnce && GhEarlyNeedsRelaunch(picked, &why) &&
                     GhLaunchMarkerWrite(picked, g_launcherSelectedApp)){
+                    LuiDiagnosticsCheckpoint();
                     Diag("STAGE=title_relaunch " + RegNarrow(picked) + ": " + why + " -- requesting_host_restart");
                     try {
                         CoreApplication::RequestRestartAsync(L"");
@@ -55567,6 +55568,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             GhModRunEnd(modBad);
             GhCustomEnd();                      // §65: the run's result and log, for the browser page
             if (g_guestUserQuit) {
+                LuiDiagnosticsCheckpoint();
                 // Unity's allocator is process-global ("Memory manager is already
                 // initialized!" on the 0.0.58 relaunch). TerminateThread/FreeLibrary
                 // deadlock; a second UnityPlayer still trips that assert. Restart the
@@ -55602,6 +55604,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             if (g_guestCrashed) GhRecordDiagnostic(ghdiag::Cause::GuestCrash);
             else if (g_guestExitCode == -999 || !g_guestFailWhy.empty())
                 GhRecordDiagnostic(ghdiag::Cause::LaunchFailed);
+            LuiDiagnosticsCheckpoint();
             // A guest that faulted ran its own code, so it crashed; "launch failed" is
             // for a load that never got going (a refused import, a stub, no entry).
             std::wstring title = !bad ? L"SESSION ENDED" : g_guestCrashed ? L"GAME CRASHED" : L"LAUNCH FAILED";

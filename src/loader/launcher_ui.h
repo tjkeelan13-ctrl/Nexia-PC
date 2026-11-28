@@ -4198,8 +4198,49 @@ static WORD LuiPadPressed(WORD& prev)
     return p;
 }
 
-// A positive confirmation is the only action that creates a file. The count
-// archive is independent of the legacy crash-report upload and debug log.
+// History belongs to the UI thread. Other threads only update atomic counters.
+static ghdiag::History g_luiDiagnosticsHistory;
+static ghdiag::Snapshot g_luiDiagnosticsCheckpoint{};
+static constexpr auto kLuiDiagnosticsHistoryFile = L"NexiaDiagnosticHistory.bin";
+
+static void LuiDiagnosticsStart()
+{
+    const bool enabled = LuiFeatureOptIn(L"gh_nexia_diagnostics.txt", "GH_NEXIA_DIAGNOSTICS");
+    g_nexiaDiagnosticsEnabled.store(enabled, std::memory_order_relaxed);
+    if (!enabled) return;
+    try {
+        if (!LuiFeatureOptIn(L"gh_nexia_diag_history.txt", "GH_NEXIA_DIAG_HISTORY")) return;
+        g_luiDiagnosticsHistory = ghdiag::History(GhOwnPackageVersion());
+        if (!g_luiDiagnosticsHistory.PackageVersion()) return;
+        std::vector<uint8_t> bytes;
+        if (ghrepo::ReadFileAll(std::wstring(kLocalState) + kLuiDiagnosticsHistoryFile,
+                                bytes, ghdiag::History::kMaxBytes))
+            g_luiDiagnosticsHistory.Restore(bytes);
+    } catch (...) {
+        g_luiDiagnosticsHistory = ghdiag::History();
+    }
+}
+
+// Best effort after a finished guest or a confirmed export. A storage failure
+// leaves the preceding checkpoint in place and the launcher can still proceed.
+static void LuiDiagnosticsCheckpoint(const ghdiag::Snapshot& current) noexcept
+{
+    if (!g_luiDiagnosticsHistory.PackageVersion() || current == g_luiDiagnosticsCheckpoint) return;
+    try {
+        if (ghrepo::WriteFileAtomic(std::wstring(kLocalState) + kLuiDiagnosticsHistoryFile,
+                                    g_luiDiagnosticsHistory.Checkpoint(current)))
+            g_luiDiagnosticsCheckpoint = current;
+    } catch (...) {}
+}
+
+static void LuiDiagnosticsCheckpoint() noexcept
+{
+    if (g_luiDiagnosticsHistory.PackageVersion())
+        LuiDiagnosticsCheckpoint(g_nexiaDiagnostics.Read());
+}
+
+// A positive confirmation writes the ZIP. The bounded history has its own
+// opt-in and neither path uses the legacy crash-report upload.
 static void LauncherDiagnostics(std::atomic<ULONGLONG>* crashHeartbeat = nullptr)
 {
     if (!GhDiagnosticsEnabled() || !LuiInit()) return;
@@ -4213,16 +4254,24 @@ static void LauncherDiagnostics(std::atomic<ULONGLONG>* crashHeartbeat = nullptr
         if (pressed & XINPUT_GAMEPAD_B) return;
         if (pressed & XINPUT_GAMEPAD_A) {
             attempted = true;
-            saved = ghrepo::WriteFileAtomic(path, g_nexiaDiagnostics.ExportZip(GhOwnPackageVersion()));
+            saved = false;
+            const auto current = g_nexiaDiagnostics.Read();
+            try {
+                saved = ghrepo::WriteFileAtomic(path, ghdiag::Counters::ExportZip(
+                    GhOwnPackageVersion(), current, g_luiDiagnosticsHistory));
+            } catch (...) {}
+            if (saved) LuiDiagnosticsCheckpoint(current);
         }
         GhUiModalVM vm;
         vm.overPage = false;
         vm.danger = attempted && !saved;
         vm.heading.set(L"Export All Diagnostics");
-        vm.body.set(!attempted ? L"Save counts by cause for this launcher session."
+        vm.body.set(!attempted ? L"Save counts by cause from the launcher."
                     : saved ? L"NexiaDiagnostics.zip saved in LocalState."
                             : L"Could not save the ZIP in LocalState.");
-        vm.note.set(L"The ZIP contains the package version and categorized counts. It is saved on this console.");
+        vm.note.set(g_luiDiagnosticsHistory.Previous().empty()
+            ? L"The ZIP contains the package version and counts from this session. It stays on this console."
+            : L"The ZIP contains the package version and counts from this session and earlier sessions. It stays on this console.");
         vm.addChoice(saved ? L"A  Replace ZIP" : L"A  Export ZIP");
         vm.addChoice(L"B  Back");
         g_lui.dc->BeginDraw();
