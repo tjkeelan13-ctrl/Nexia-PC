@@ -1,6 +1,6 @@
 # Nexia PC development coordination
 
-Codex owns implementation and integration. Work owns architecture, technical planning, and review. Mell owns ongoing research, dependency investigation, and issue tracking. Record reviewed findings and decisions in this repository. The [roadmap](../ROADMAP.md#development-backlog) gives the priority and acceptance evidence for every active workstream.
+Codex owns implementation and integration. Work owns architecture, technical planning, and review. Mell owns ongoing research, dependency investigation, and issue tracking. Record reviewed findings and decisions in this repository. [Prioritized roadmap](../ROADMAP.md#development-backlog) · [Consolidated progress](nexia-progress.md)
 
 ## Branch ownership
 
