@@ -1,4 +1,22 @@
-# Nexia PC development cycle 1
+# Nexia PC development progress
+
+## Development cycle 2
+
+The six reviewed GitHub documents are integrated. The first three hardware reports, the clarified Half-Life keyboard-settings crash, and Geometry Dash’s `NXP-GD-001` launch failure are preserved. [Compatibility](../COMPATIBILITY.md) · [Known issues](../KNOWN_ISSUES.md)
+
+| Workstream | Functionality and evidence |
+|---|---|
+| Baseline build | `88ac373` adds the repeat-build gate to the pipeline. Two independent local `0.1.0.0` stages matched across 85 files through that gate. |
+| Controllers | `f55ebaf` and `af92ed0` add two-player discovery and assignment to the existing background WGI polling path. The controller-operated Input settings hub exposes assignment status. Host coverage includes stable assignment, disconnect behavior and capped recovery after a failed poll-thread start. Guest delivery remains single-seat. |
+| Diagnostic ZIP | `0a97986` adds opt-in retention of up to eight prior process summaries from the same package version. The export carries only fixed cause codes and counts. |
+| Dashboard | `9e97d15` adds an opt-in controller landing page for Library, Packages, and export when diagnostics is enabled. The existing renderer produced a headless Wine preview with a fixture font. |
+| Compositor | `a9c3424` renders two independent fixture surfaces with equal aspect-correct viewports. Vertical and horizontal layouts passed exact-pixel tests. The CoreWindow swap-chain adapter and two real guests remain open. |
+| Paging | `adf7662` benchmarks raw and LZ4 transfers over fixed file offsets using synthetic full, partial, hot, and cold granules. The self-check restored every byte. One synthetic run used 52.6% of raw write bytes and 51.1% of raw read bytes. Xbox storage behavior and the meaning of Xbox-swap still need validation. |
+| Garry’s Mod investigation | `43b27da` adds an opt-in filtered-read correction with a synthetic regression fixture. The legacy CEF host suite also passed under Wine. Garry’s Mod’s console failure remains open. |
+
+All ten combined host suites passed after the controller recovery fixes. The combined `0.1.2.0` build from `a90a83d` cross-compiled and passed the 85-file inventory and PE architecture checks. GitHub publishing returned HTTP 403 and the local Wine attempt could not generate a Microsoft resource index. Signed packaging and Xbox validation remain pending.
+
+## Development cycle 1
 
 The v0.1 line and the concurrent v1.0 workstreams share a pinned source reference at `6c55d9d` on `nexia/stable-baseline`. The three original hardware reports are preserved. The [v0.1 criteria](../ROADMAP.md#v01--greenhouse-baseline) still require an identified signed MSIX and an artifact-specific Series X run.
 

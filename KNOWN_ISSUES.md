@@ -31,6 +31,12 @@ The following are investigation targets, not confirmed causes:
 - Guest window activation and focus.
 - Virtual mouse movement, button, and menu event delivery.
 
+A host fixture reproduced an input queue defect in the x64 main-window path. A
+filtered read could miss a matching key or click queued behind an unmatched event.
+The opt-in fix passed the host regression, and the existing CEF window test passed
+under Wine. The connection to the reported Garry's Mod failure still needs a
+Series X run. [Window and input implementation](docs/architecture/window-input.md#activation-burst)
+
 ### Required direction
 
 Prioritize a reusable Nexia PC Universal Input Engine instead of a one-off
