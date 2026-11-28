@@ -68,6 +68,7 @@
 #include "gh_json.h"     // greenhouse.title/1 configs (GhTitles)
 #include "gh_zip.h"      // §51: mod profile zips (ghdoorstop)
 #include "gh_diagnostics.h"
+#include "gh_injected_messages.h"
 #include "gh_ovl.h"      // §53: a profile's game\ folder shadows the game's files
 #include <cstdlib>
 #include <cmath>
@@ -35675,7 +35676,11 @@ static void GhClassRegister(const wchar_t* name, WNDPROC proc, const char* which
     Diag(std::string("BED ") + which + " captured WndProc cls=" +
          std::string(n.begin(), n.end()) + " proc=" + Hex((uint64_t)(uintptr_t)proc));
 }
-static int g_injectIdx = 0;   // next message of the activation burst (FillInjectedMsg)
+// Only the synthetic main-window pump uses this sequence. CEF and the x86
+// runtime have their own queues.
+static constexpr uint32_t g_injectMsgs[] = { WM_ACTIVATEAPP, WM_ACTIVATE, WM_SETFOCUS, WM_NCACTIVATE };
+static ghinjected::ActivationBurst<std::size(g_injectMsgs)> g_activationBurst;
+static std::atomic<bool> g_nexiaFilteredPump{false};
 static void GhClassSelect(const std::wstring& n)
 {
     WNDPROC p = nullptr;
@@ -35708,8 +35713,8 @@ static void GhClassSelect(const std::wstring& n)
     // winsock helper), so the game window never saw WM_ACTIVATE / WM_SETFOCUS, Slate
     // never focused its viewport, and the pad and clicks went nowhere. A new window
     // gets the burst again; a burst held by gh_rawinput bit 16 stays held.
-    if (changed && g_injectIdx > 0){
-        g_injectIdx = 0;
+    if (changed && !g_activationBurst.Untouched()){
+        g_activationBurst.Reset();
         Diag("BED activation burst re-armed for the new window");
     }
     Diag("BED WndProc now " + Hex((uint64_t)(uintptr_t)p) + " from cls=" +
@@ -36347,12 +36352,6 @@ static LRESULT WINAPI Bed_DefWindowProcW(HWND h, UINT msg, WPARAM, LPARAM){
     if (msg == WM_CLOSE && ghwnd2::Find(h, nullptr)) Bed_DestroyWindow(h);
     return 0;
 }
-// One-shot activation sequence delivered through PeekMessage the first few times
-// Unity drains its queue. WM_ACTIVATEAPP(TRUE) + WM_ACTIVATE(WA_ACTIVE) +
-// WM_SETFOCUS is what flips Unity's gAppActive true; NCACTIVATE is harmless
-// padding some versions also look at. Delivered once, one per Peek call, then
-// the queue reports empty forever (Unity keeps rendering because it is active).
-static const UINT g_injectMsgs[] = { WM_ACTIVATEAPP, WM_ACTIVATE, WM_SETFOCUS, WM_NCACTIVATE };
 // §56. Real Peek/GetMessage semantics. A window's messages go only to the thread
 // that created it, only when the caller's hwnd and range filters admit them, and a
 // PM_NOREMOVE peek leaves them queued. Unreal has several threads polling
@@ -36360,11 +36359,6 @@ static const UINT g_injectMsgs[] = { WM_ACTIVATEAPP, WM_ACTIVATE, WM_SETFOCUS, W
 // and every click to whichever thread asked first, and that thread never dispatched
 // them, so RV There Yet? saw no input at all. Before the guest has a window there is
 // no owner yet and any thread is served, as before.
-static bool InjectAdmits(HWND h, UINT mn, UINT mx, UINT msg){
-    if (h && h != kFakeHwnd) return false;                  // another window, or (HWND)-1 = thread-only
-    if ((mn || mx) && (msg < mn || msg > mx)) return false;
-    return true;
-}
 static bool FillInjectedMsg(LPMSG m, HWND h = nullptr, UINT mn = 0, UINT mx = 0, UINT flags = PM_REMOVE){
     if (!g_guestWndProc || !m) return false;
     {
@@ -36372,7 +36366,8 @@ static bool FillInjectedMsg(LPMSG m, HWND h = nullptr, UINT mn = 0, UINT mx = 0,
         if (owner && owner != GetCurrentThreadId()) return false;
     }
     const bool remove = (flags & PM_REMOVE) != 0;
-    const int kNInject = (int)(sizeof(g_injectMsgs)/sizeof(g_injectMsgs[0]));
+    const bool scan = (mn || mx) && g_nexiaFilteredPump.load(std::memory_order_relaxed);
+    const ghinjected::Filter filter{ reinterpret_cast<uintptr_t>(h), reinterpret_cast<uintptr_t>(kFakeHwnd), mn, mx };
     // #199 bit 16. Activation is Unity's, and cell B measured what it costs
     // Tsushima: fired at the first pump call it takes appused 4.59 -> 4.97 GiB
     // of a 5.0 GiB container and the run dies of bad_alloc at FRAME 2851,
@@ -36393,32 +36388,33 @@ static bool FillInjectedMsg(LPMSG m, HWND h = nullptr, UINT mn = 0, UINT mx = 0,
             if (ReadWholeFile(ap, ab, true)){
                 DeleteFileW(ap.c_str());
                 g_actReleased = true;
-                g_injectIdx   = 0;                 // re-arm, deliver it now
+                g_activationBurst.Reset();       // re-arm, deliver it now
                 Diag("BED activation burst RELEASED by gh_activate.txt");
             }
         }
-        if (!g_actReleased && g_injectIdx < kNInject){
-            g_injectIdx = kNInject;                // held, not spent
+        if (!g_actReleased && g_activationBurst.Pending()){
+            g_activationBurst.Hold();             // held until the pulse re-arms it
             static bool once = false;
             if (!once){ once = true; Diag("BED activation burst HELD (gh_rawinput bit 16)"); }
         }
     }
-    if (g_injectIdx < kNInject){
-        UINT msg = g_injectMsgs[g_injectIdx];
-        if (!InjectAdmits(h, mn, mx, msg)) return false;
-        if (remove) ++g_injectIdx;
+    const bool firstActivation = g_activationBurst.Untouched();
+    if (const auto index = g_activationBurst.Read(g_injectMsgs, filter, remove, scan)){
+        const UINT msg = g_injectMsgs[*index];
         m->hwnd    = kFakeHwnd;
         m->message = msg;
         m->wParam  = (msg == WM_ACTIVATE) ? WA_ACTIVE : (WPARAM)TRUE;   // ACTIVATEAPP/NCACTIVATE: TRUE
         m->lParam  = 0; m->time = 0; m->pt = { 0, 0 };
-        if (g_injectIdx == 1) Diag("BED inject activation -> Unity WndProc tid=" + std::to_string(GetCurrentThreadId()));
+        if (remove && firstActivation) Diag("BED inject activation -> guest WndProc");
         return true;
     }
+    // A range-filtered poll can find a key or click after a pending focus
+    // message. Leave rejected messages in place for a later matching poll.
+    if (!scan && g_activationBurst.Pending()) return false;
     // Then forwarded keyboard/mouse messages (real USB devices on the Xbox).
     std::lock_guard<std::mutex> lk(g_kmMutex);
-    if (!g_kmQueue.empty()){
-        if (!InjectAdmits(h, mn, mx, g_kmQueue.front().message)) return false;
-        *m = g_kmQueue.front(); if (remove) g_kmQueue.pop_front(); m->time = 0; m->pt = { g_kmCurX, g_kmCurY };
+    if (ghinjected::ReadQueued(g_kmQueue, *m, filter, remove, scan)){
+        m->time = 0; m->pt = { g_kmCurX, g_kmCurY };
         if (remove){
             static int drained = 0; if (++drained <= 12) Diag("RECON guest drained injected msg=" + Hex(m->message) + " tid=" + std::to_string(GetCurrentThreadId()));
             if (GhRawInput() & 32) RECON_COUNT("drained");
@@ -55295,6 +55291,10 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                                  BackRequestedEventArgs const& e){ e.Handled(true); });
             Diag("STAGE=backrequested_hooked");
         } catch (...) { Diag("STAGE=backrequested_hook_failed"); }
+#ifdef GH_LAUNCHER
+        g_nexiaFilteredPump.store(
+            LuiFeatureOptIn(L"gh_nexia_filtered_pump.txt", "GH_NEXIA_FILTERED_PUMP"), std::memory_order_relaxed);
+#endif
         // Forward a real USB keyboard & mouse (if connected) to the guest. These
         // CoreWindow events fire on this UI thread; the handlers marshal into
         // shared state + the synthetic-message queue the guest drains via
