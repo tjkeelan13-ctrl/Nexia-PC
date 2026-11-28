@@ -38472,7 +38472,7 @@ static void GhPadPollWgi([[maybe_unused]] bool background = false)
         auto pads = WGI::Gamepad::Gamepads();
         bool connected = pads.Size() > 0;
         XINPUT_GAMEPAD g{};
-        if (connected){
+        auto readFirst = [&] {
             GhInstallWgiSwallow();
             uint32_t bb = 0;
             double lt = 0, rt = 0, lx = 0, ly = 0, rx = 0, ry = 0;
@@ -38500,6 +38500,20 @@ static void GhPadPollWgi([[maybe_unused]] bool background = false)
             g.sThumbLY = StickToShort(ly);
             g.sThumbRX = StickToShort(rx);
             g.sThumbRY = StickToShort(ry);
+        };
+        if (connected) {
+            if (publishRoster) {
+                try {
+                    readFirst();
+                } catch (...) {
+                    // Disconnect can invalidate the first WGI object while
+                    // the remaining controllers are still usable.
+                    g = {};
+                    connected = false;
+                }
+            } else {
+                readFirst();
+            }
         }
         {
             std::lock_guard<std::mutex> lk(g_padMutex);
@@ -38513,7 +38527,21 @@ static void GhPadPollWgi([[maybe_unused]] bool background = false)
 #endif
     } catch (...) {
 #ifdef GH_LAUNCHER
-        if (publishRoster) GhNeutralPadRoster();
+        if (publishRoster) {
+            {
+                std::lock_guard<std::mutex> lk(g_padMutex);
+                g_padState = {};
+                g_padConnected = false;
+                ++g_padPacket;
+            }
+            GhNeutralPadRoster();
+            static bool unavailableLogged = false;
+            if (!unavailableLogged) {
+                unavailableLogged = true;
+                Diag("INPUT roster WGI enumeration unavailable. Retrying on the poll thread");
+            }
+            return;
+        }
 #endif
         g_wgiDead = true;
         Diag("INPUT WGI unavailable (exception) -- gamepad disabled");
@@ -38622,14 +38650,29 @@ static void PollGamepadOnUi()
 #endif
     if (onUi && !roster){ GhPadPollWgi(); return; }    // legacy rollback only
     if (g_padPollStarted.exchange(true)) return;
+#ifdef GH_LAUNCHER
+    // The thread-start flag also serializes access to the retry clock.
+    static ghinput::PadStartupBackoff rosterRetry;
+    if (roster && !rosterRetry.Ready(GetTickCount64())) {
+        g_padPollStarted.store(false);
+        return;
+    }
+#endif
     if (HANDLE h = CreateThread(nullptr, 0, &GhPadPollProc, nullptr, 0, nullptr)){
         CloseHandle(h);
         return;
     }
+#ifdef GH_LAUNCHER
     if (roster) {
-        Diag("INPUT roster poll thread unavailable; WGI remains off the UI thread");
+        const DWORD error = GetLastError();
+        const bool first = rosterRetry.RecordFailure(GetTickCount64());
+        g_padPollStarted.store(false);
+        if (first)
+            Diag("INPUT roster poll thread unavailable err=" + std::to_string(error) +
+                 ". Retrying off the UI thread");
         return;
     }
+#endif
     // No thread: a pad that cannot be polled at all is worse than a pad polled
     // in the wrong place, so say so and fall back to the old behaviour.
     Diag("PADPOLL CreateThread failed err=" + std::to_string((unsigned long)GetLastError()) +

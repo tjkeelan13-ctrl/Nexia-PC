@@ -8,6 +8,17 @@ using namespace ghinput;
 
 int main()
 {
+    PadStartupBackoff retry;
+    uint64_t now = std::numeric_limits<uint64_t>::max() - 100;
+    assert(retry.Ready(now));
+    assert(retry.RecordFailure(now));
+    for (const uint64_t delay : {250, 500, 1000, 2000, 4000, 4000}) {
+        assert(!retry.Ready(now + delay - 1));
+        now += delay;
+        assert(retry.Ready(now));
+        assert(!retry.RecordFailure(now));
+    }
+
     constexpr ProviderKey padOne = 15, padTwo = 42, extra = 777;
     constexpr auto one = PlayerId::One, two = PlayerId::Two;
     constexpr uint16_t menu = 0x0010, left = 0x0004, right = 0x0008;
