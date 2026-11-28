@@ -2,7 +2,7 @@
 
 ## v0.1 · Greenhouse baseline
 
-**Status** · In progress. Xbox Series X qualification is pending.
+**Status** · In progress. The Linux launcher build and payload checks pass locally. Hosted signing and Xbox Series X qualification are pending.
 
 | Acceptance criterion | Evidence |
 |---|---|

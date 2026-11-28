@@ -9,7 +9,6 @@ Greenhouse runs unmodified Windows PC games on an Xbox console in Dev Mode.
 
 **Website:** [playgreenhouse.app](https://playgreenhouse.app)
 
-
 **Nexia PC fork** · Start with the [v0.1 roadmap](ROADMAP.md),
 [MSIX build and download instructions](BUILD.md), and
 [Xbox Series X qualification status](COMPATIBILITY.md).

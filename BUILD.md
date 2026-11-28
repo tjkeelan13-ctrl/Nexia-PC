@@ -10,6 +10,8 @@ The baseline uses the upstream x64 UWP launcher package, with both guest archite
 
 Each run signs with a fresh 90-day certificate whose subject matches the inherited manifest publisher, `CN=Greenhouse`. The private key stays in the runner's current-user certificate store until cleanup. The certificate is for local Developer Mode testing. The inherited package identity means the test package can target an existing Greenhouse installation. Use a test console or back up its app data and confirm your deployment plan before updating. The build version must be higher than the installed version for an in-place update. Certificate trust and update behavior on Xbox still need verification.
 
+To configure the upstream fetch remote in a new clone, run `git remote add upstream https://github.com/eanjohnson/greenhouse.git` followed by `git fetch upstream`.
+
 ## Reproduce the build from a checkout
 
 Use a fresh x86-64 Linux checkout with Bash, Python 3, curl, tar, GCC/G++, and LLVM 19 (`clang-cl`, `lld-link`, `llvm-dlltool` on `PATH`). The runner installs LLVM 19 from Ubuntu 24.04 and records the compiler version.
