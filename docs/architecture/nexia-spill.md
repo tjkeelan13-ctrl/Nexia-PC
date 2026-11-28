@@ -24,3 +24,23 @@ Run `toolchain/test_gh_spill_codec.sh` to check bounded encoding and restore, li
 2. Query quota and I/O alignment on the actual DevelopmentFiles volume. Put a cap on backing-store growth and account for that volume's existing game data and spill files. Keep slot stride fixed independently of compressed transfer size, and return an explicit error on insufficient backing space or short writes. Retain the resident page until its replacement is committed.
 3. A/B test adjacent runs for raw, XPRESS, and the new default-off LZ4 path. Measure I/O bytes after alignment, compressed and raw pages, workspace commit, free-space headroom, write and restore latency, cache hit rate, and stalls over 50, 100 and 200 ms. Compare frame-time distributions during the same scene and report workloads with frequent restores separately from cold pools.
 4. Prefer nearby slot writes and cache hot restores. Use the measured bytes saved and decode cost to decide whether to compress each workload. A smaller encoded size alone does not justify longer frame stalls. Keep pager diagnostics to counters and reasons, with no spill contents in exported diagnostics.
+
+## Host feasibility benchmark
+
+Run the same synthetic workload against raw and LZ4 records on a Linux host. The chosen directory must be on a writable filesystem. The program uses a private temporary file on that filesystem.
+
+```sh
+toolchain/nexia/bench-spill.sh --self-check
+toolchain/nexia/bench-spill.sh --directory /path/to/test-volume --slots 256 --rounds 3
+toolchain/nexia/bench-spill.sh --directory /path/to/test-volume --slots 256 --rounds 3 --lz4-first
+```
+
+Each round writes a new generation of full and partial granules to 64 KiB slots. The fixtures include repeating data, pseudorandom data, and an unaligned tail. The restore pass reads cold slots once and hot slots four times in a reproducible shuffled order. Every restored byte is compared with the expected generation. The self-check also verifies that adjacent slots stay intact and that short reads fail.
+
+Output compares logical bytes with transfer bytes, including LZ4 padding. Timings cover preparation, writes, `fdatasync`, reads, and restore. Synthetic fixture generation and verification are outside the reported work time. Reads use the host file cache. Hot and cold labels describe access frequency, and the transfer counts describe bytes submitted to the file APIs. Compare repeated runs in both orders on the same filesystem. Host work time depends on cache, CPU, and filesystem conditions and provides no Series X acceptance measurement.
+
+## Xbox swap feasibility
+
+The repository exercises user-space file-backed memory and spill files. `GetDiskFreeSpaceExW` queries volume quota, `CreateFileW` opens the file, and `ReadFile` and `WriteFile` transfer spill records. The arena uses `CreateFileMappingW` and `MapViewOfFile`. The opt-in `gh_memprobe` compares file-backed and private commit and reports free space. That probe touches a 1 GiB file-backed view and attempts a separate 1 GiB private allocation, so it belongs in a dedicated diagnostic session with the required disk space. [Probe source](../../src/loader/guest_loader.cpp) · [Knob reference](../reference/knobs.md#instruments)
+
+Upstream observed that the Developer Mode app container has a commit ceiling and no OS pagefile. `TrySetAppMemoryUsageLimit` did not raise the ceiling. User-space spill on DevelopmentFiles is therefore the feasible memory interpretation of Xbox swap evidenced in the repository. OS swap, privileged storage access, and a distinct product or API named Xbox-swap have no established integration in this code. [Container measurements](memory.md#1-the-commit-ceiling)
