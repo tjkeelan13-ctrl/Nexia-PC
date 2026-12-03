@@ -56,6 +56,21 @@ int main()
     checkpoint[9] ^= 0x04;
     assert(!Restore(Bytes(checkpoint), recovered));
     assert(Restore(Bytes(Checkpoint(crash)), recovered) && recovered.exceptionCode == crash.exceptionCode);
+    for (const Reason reason : {Reason::AccessRead, Reason::AccessWrite, Reason::AccessExecute,
+                                Reason::MainImageAccessRead, Reason::MainImageAccessWrite, Reason::MainImageAccessExecute}) {
+        Result observed = started;
+        observed.reason = reason;
+        observed.exceptionCode = 0xc0000005u;
+        const auto detailed = Finish(observed, false, true, false, 0);
+        assert(detailed.outcome == Outcome::Crash && detailed.reason == reason);
+        assert(Restore(Bytes(Checkpoint(detailed)), recovered) && recovered.reason == reason);
+        assert(ToJson(detailed).find(Name(reason, ReasonNames)) != std::string::npos);
+        const auto exited = Finish(observed, false, false, true, 0);
+        assert(exited.outcome == Outcome::CleanExit && exited.reason == Reason::None && !exited.exceptionCode);
+        assert(Finish(observed, true, true, false, 0).reason == Reason::None);
+        observed.exceptionCode = 0xc000001du;
+        assert(Finish(observed, false, true, false, 0).reason == Reason::GuestException);
+    }
     auto consumed = crash;
     consumed.shareArmed = false;
     assert(Restore(Bytes(Checkpoint(consumed)), recovered) && !recovered.shareArmed);
@@ -87,6 +102,27 @@ int main()
         assert((end.kind == NativeEnd::Exit && end.code == 0) ||
                (end.kind == NativeEnd::Fault && end.code == 0xc0000005u));
         assert(!signal.Request(NativeEnd::RuntimeFailure, 5));
+    }
+
+    for (const Reason reason : {Reason::NativeMissingImport, Reason::NativeCallFrame, Reason::NativePointerWidth,
+                                Reason::NativeThreadSetup, Reason::NativeWait, Reason::NativeUnreported}) {
+        signal.Reset();
+        std::jthread failure([&] { signal.Request(NativeEnd::RuntimeFailure, 7, reason); });
+        std::jthread exit([&] { signal.Request(NativeEnd::Exit, 9); });
+        failure.join();
+        exit.join();
+        const auto end = signal.Read();
+        assert((end.kind == NativeEnd::RuntimeFailure && end.code == 7 && end.reason == reason) ||
+               (end.kind == NativeEnd::Exit && end.code == 9 && end.reason == Reason::None));
+
+        Result native = started;
+        native.phase = Phase::GuestExecution;
+        native.reason = reason;
+        const auto stopped = Finish(native, false, false, false, 0);
+        assert(stopped.outcome == Outcome::RuntimeFailed && stopped.reason == reason);
+        assert(!stopped.hasExitCode && !stopped.exceptionCode);
+        assert(Restore(Bytes(Checkpoint(stopped)), recovered) && recovered.reason == reason);
+        assert(ToJson(stopped).find(Name(reason, ReasonNames)) != std::string::npos);
     }
 
     std::puts("Guest session outcomes, native exit publication and checkpoint validation passed");
