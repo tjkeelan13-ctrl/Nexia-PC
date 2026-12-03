@@ -20,4 +20,10 @@ inline std::string_view cached_library_rows(uint64_t accountId, std::string_view
     if (!cache.starts_with(header)) return {};
     return cache.substr(header.size());
 }
+// The add-on background callback also uses -3 for an account changed during
+// an in-flight request. Never overlap that with a transient CM reply failure.
+inline int library_refresh_result(int queryResult)
+{
+    return queryResult == 0 || queryResult == -2 ? queryResult : -1;
+}
 } // namespace ghdl

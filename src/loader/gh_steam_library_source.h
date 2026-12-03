@@ -3,6 +3,8 @@
 #include "gh_nexia_config.h"
 #include <algorithm>
 #include <cstring>
+#include <atomic>
+#include <mutex>
 #include <vector>
 #include <cwchar>
 #include <string>
@@ -90,6 +92,29 @@ inline bool IsLibraryProvider(const GhAddonApi& api)
            api.id && std::strcmp(api.id, "steam") == 0 && api.enumerate && api.acquire;
 }
 
+// The host owns the worker. Only the UI consumes its result; a queued
+// request from a previous/signed-out account never calls the provider.
+struct LibraryRefresh {
+    int slot = -1;
+    unsigned generation = 0;
+    std::atomic<bool> done{false};
+    int result = -1;
+
+    template<class Refresh>
+    void Run(std::timed_mutex& metadata, const std::atomic<unsigned>& current, Refresh refresh) noexcept
+    {
+        try {
+            const std::lock_guard lock(metadata);
+            if (generation == current.load()) result = refresh();
+        } catch (...) {}
+        done.store(true);
+    }
+};
+
+inline bool CanRefreshLibrary(const GhAddonApi& api)
+{
+    return IsLibraryProvider(api) && GH_ADDON_HAS(&api, beginLibrarySession) && GH_ADDON_HAS(&api, refreshLibrary);
+}
 inline bool ShouldLoadBundled(const GhAddonApi* installedSteam)
 {
     return !installedSteam || !IsLibraryProvider(*installedSteam);

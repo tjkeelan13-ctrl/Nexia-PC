@@ -177,13 +177,6 @@ static void OwnedReplace(std::string_view s)
     g_owned.swap(v);
 }
 
-static void OwnedLoad(uint64_t accountId)
-{
-    std::string cache;
-    if (!ReadFileBytes(g_ls + L"gh_owned_library.cache", cache)) cache.clear();
-    OwnedReplace(ghdl::cached_library_rows(accountId, cache));
-}
-
 static bool WriteLibraryFile(const std::wstring& path, const std::string& data)
 {
     const auto temporary = path + L".tmp." + std::to_wstring(GetCurrentProcessId()) +
@@ -195,12 +188,40 @@ static bool WriteLibraryFile(const std::wstring& path, const std::string& data)
     return false;
 }
 
+// Legacy game bridges consume this unscoped projection. Replace it from
+// the current account's snapshot before a game can start during a refresh.
+static bool OwnedLoad(uint64_t accountId, bool publishRuntime = false)
+{
+    std::string cache;
+    ReadFileBytes(g_ls + L"gh_owned_library.cache", cache);
+    const auto rows = ghdl::cached_library_rows(accountId, cache);
+    if (publishRuntime) {
+        const auto path = g_ls + L"gh_owned.txt";
+        if (!WriteLibraryFile(path, std::string(rows)) &&
+            !DeleteFileW(path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+            OwnedReplace({});
+            return false;
+        }
+    }
+    OwnedReplace(rows);
+    return true;
+}
+
 static int FetchLibrary(const Cred& c)
 {
     std::vector<ghdl::OwnedGame> games;
     int rc = ghdl::ListOwnedGames(c.sid, c.token, c.account, games);
     Log("ListOwnedGames rc=" + std::to_string(rc) + " games=" + std::to_string(games.size()));
-    if (rc != 0) return rc;
+    // Do not publish rows obtained for a login that changed while on the
+    // network. Sign-out and interactive sign-in also serialize on the host.
+    Cred current;
+    const bool same = CredRead(current) && current.sid == c.sid && current.account == c.account && current.token == c.token;
+    Scrub(current.token);
+    if (!same) {
+        OwnedReplace({});
+        return -3;
+    }
+    if (rc != 0) return ghdl::library_refresh_result(rc);
     std::string out;
     int played = 0;
     for (auto& g : games) {
@@ -317,6 +338,43 @@ static int QrSignIn(Cred& out, int timeoutSec)
     }
     Log("sign-in: gave up after 5 sessions");
     return 0;
+}
+
+static int BeginLibrarySession(wchar_t* label, uint32_t cap, int renew)
+{
+    OwnedReplace({});
+    Cred c;
+    if (renew || !CredRead(c)) {
+        if (!QrSignIn(c, 600)) {
+            if (label && cap) wcsncpy_s(label, cap, L"Steam sign-in skipped", _TRUNCATE);
+            return 0;
+        }
+    }
+    const bool ready = OwnedLoad(c.sid, true);
+    Scrub(c.token);
+    if (!ready) {
+        if (label && cap) wcsncpy_s(label, cap, L"Steam library cache is unavailable", _TRUNCATE);
+        return 0;
+    }
+    if (label && cap) wcsncpy_s(label, cap, (L"signed in · " + W(c.account)).c_str(), _TRUNCATE);
+    return 1;
+}
+
+static int RefreshLibrary()
+{
+    Cred c;
+    if (!CredRead(c)) {
+        OwnedReplace({});
+        return -2;
+    }
+    const int result = FetchLibrary(c);
+    Scrub(c.token);
+    if (result == -2) {
+        OwnedReplace({});
+        DeleteFileW((g_ls + L"gh_owned_library.cache").c_str());
+        DeleteFileW((g_ls + L"gh_owned.txt").c_str());
+    }
+    return result;
 }
 
 static int SignIn(wchar_t* label, uint32_t cap)
@@ -679,6 +737,10 @@ extern "C" __declspec(dllexport) int GhAddonInit(const GhHostApi* host, uint32_t
         out->backgroundGameDownloads = 1;
     if (out->size >= offsetof(GhAddonApi, simultaneousGameDownloads) + sizeof(out->simultaneousGameDownloads))
         out->simultaneousGameDownloads = 1;
+    if (out->size >= offsetof(GhAddonApi, refreshLibrary) + sizeof(out->refreshLibrary)) {
+        out->beginLibrarySession = BeginLibrarySession;
+        out->refreshLibrary = RefreshLibrary;
+    }
     Log(std::string("GhAddonInit ok (host ") + (GH_HOST_HAS(host, signInScreen) ? "has" : "LACKS") + " signInScreen)");
     if (out->size >= offsetof(GhAddonApi, workshopBatch) + sizeof(out->workshopBatch)) {
         out->workshopSubscriptions = WorkshopSubscriptions;

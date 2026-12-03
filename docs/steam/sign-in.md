@@ -95,20 +95,18 @@ A reinstall with the same package identity and Windows user attempts recovery wh
 
 ## Later launches
 
-`SignIn` reads `gh_cred.txt` and calls `FetchLibrary`, which logs on with `login_token(sid, token,
-account)`. The account name must be sent along with the token, otherwise Steam grants a session too
-limited for library and download calls.
+The packaged launcher opens the saved local account and the matching ownership snapshot first. It then lets the player browse while a worker refreshes the library through Steam. The worker shares the metadata connection lock with Steam game sign-in and downloads. Its result applies to the account that started it. **Updates → Steam → View** starts another refresh or opens QR sign-in when the saved account needs approval.
 
 | Result | What happens |
 | --- | --- |
 | Logon accepted | Label "signed in · <account>"; no QR code shown |
-| Saved credential rejected as invalid, revoked or expired | The bundled add-on asks for a new QR sign-in |
+| Saved credential rejected as invalid, revoked or expired | The dashboard directs the player to Updates for a new QR sign-in |
 | Network interruption, temporary login failure or rate limit | The bundled add-on keeps the saved account and uses the cached library |
 
 ## Signing out
 
 `SignOut` deletes `gh_cred.txt`, `gh_owned_library.cache` and `gh_owned.txt`. The launcher only calls it after the user confirms
-on the Packages page. Installed games are not touched.
+on the Updates page. Installed games are not touched.
 
 ## The engine's own logon
 

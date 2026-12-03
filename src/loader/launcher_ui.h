@@ -1808,6 +1808,7 @@ struct LuiAddon {
     GhAddonApi api{};
     bool bundled = false;
     bool signedIn = false;
+    const GhAddonApi* library = nullptr; // optional packaged account/library delegate for an older Steam package
 };
 static constexpr int kLuiMaxInstalledAddons = 4;
 #ifdef GH_PACKAGED_STEAM_LIBRARY
@@ -1817,7 +1818,8 @@ static constexpr int kLuiAddonSlots = kLuiMaxInstalledAddons;
 #endif
 static LuiAddon g_luiAddons[kLuiAddonSlots];
 static int g_luiAddonN = 0;
-static unsigned g_luiSteamAccountGeneration = 0;   // launcher-thread sign-out invalidates mapped sessions
+static std::atomic<bool> g_webLibDirty{false};  // UI-thread library rebuild requested by a source
+static std::atomic<unsigned> g_luiSteamAccountGeneration{0};   // launcher-thread sign-out invalidates mapped sessions
 
 static void LuiAddonLog(const char* s) { if (s) Diag(std::string(s)); }
 
@@ -1873,9 +1875,10 @@ struct LuiAddonEmitCtx { int k; std::vector<LauncherItem>* out; };
 template <int K> static void LuiAddonEnum(std::vector<LauncherItem>& out)
 {
     LuiAddon& a = g_luiAddons[K];
-    if (!a.api.enumerate) return;
+    const auto& library = a.library ? *a.library : a.api;
+    if (!library.enumerate) return;
     LuiAddonEmitCtx ctx{ K, &out };
-    a.api.enumerate(&ctx, [](void* c, const GhAddonRow* r) {
+    library.enumerate(&ctx, [](void* c, const GhAddonRow* r) {
         auto* x = (LuiAddonEmitCtx*)c;
         // The ABI's rule is "read only the fields the other side's size covers", so the
         // bar is the original field set, NOT sizeof(GhAddonRow) -- that would reject
@@ -1930,7 +1933,9 @@ template <int K> static std::wstring LuiAddonName(uint32_t app)
 {
     if (!strcmp(g_luiAddons[K].api.id, "steam") && !g_luiAddons[K].signedIn) return {};
     wchar_t buf[256] = {};
-    const uint32_t n = g_luiAddons[K].api.nameFor ? g_luiAddons[K].api.nameFor(app, buf, 255) : 0;
+    const auto& a = g_luiAddons[K];
+    const auto& api = a.library ? *a.library : a.api;
+    const uint32_t n = api.nameFor ? api.nameFor(app, buf, 255) : 0;
     return n ? std::wstring(buf, n < 255 ? n : 255) : std::wstring();
 }
 // GhHostApi::progress / status / progressFiles / signInScreen. Live only inside an
@@ -3070,13 +3075,60 @@ static void LuiRestoreTransfer(uint32_t launching, const std::vector<LauncherIte
 #endif
 }
 
-static std::wstring LauncherAddonsSignIn()
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+static std::shared_ptr<ghsteamlib::LibraryRefresh> g_luiLibraryRefresh;
+static std::wstring g_luiLibraryStatus, g_luiSteamAccountLabel;
+static bool g_luiLibraryNeedsQr = false, g_luiLibraryRestorePending = false;
+
+static bool LuiPollLibraryRefresh()
+{
+    const auto job = g_luiLibraryRefresh;
+    if (!job || !job->done.load()) return false;
+    g_luiLibraryRefresh.reset();
+    if (job->generation != g_luiSteamAccountGeneration.load()) return false;
+    auto& a = g_luiAddons[job->slot];
+    g_luiLibraryNeedsQr = job->result == -2 || job->result == -3;
+    if (g_luiLibraryNeedsQr) {
+        a.signedIn = false;
+        g_remSignedIn = std::any_of(g_luiAddons, g_luiAddons + g_luiAddonN,
+                                    [](const LuiAddon& entry) { return entry.signedIn; });
+        g_luiLibraryStatus = L"Sign in to Steam in Updates";
+    } else if (job->result) g_luiLibraryStatus = L"Steam offline · showing saved library";
+    else {
+        g_luiLibraryStatus.clear();
+        g_luiLibraryRestorePending = true;
+    }
+    g_webLibDirty.store(true);
+    return true;
+}
+
+static void LuiRefreshLibrary(int slot)
+{
+    LuiPollLibraryRefresh();
+    if (g_luiLibraryRefresh && g_luiLibraryRefresh->generation == g_luiSteamAccountGeneration.load()) return;
+    const auto* library = g_luiAddons[slot].library;
+    if (!library || !ghsteamlib::CanRefreshLibrary(*library)) return;
+    try {
+        auto job = std::make_shared<ghsteamlib::LibraryRefresh>();
+        job->slot = slot;
+        job->generation = g_luiSteamAccountGeneration.load();
+        std::thread([job, library] {
+            job->Run(g_luiSteamMetadataMutex, g_luiSteamAccountGeneration, library->refreshLibrary);
+        }).detach();
+        g_luiLibraryRefresh = std::move(job);
+        g_luiLibraryStatus = L"Refreshing Steam library";
+    } catch (...) { g_luiLibraryStatus = L"Steam offline · showing saved library"; }
+}
+#endif
+
+static std::wstring LauncherAddonsSignIn(bool steamOnly = false, bool renew = false)
 {
     size_t n = 0; LuiSources(n);
     std::wstring header;
     bool signedIn = false;
     for (int k = 0; k < g_luiAddonN; ++k) {
         LuiAddon& a = g_luiAddons[k];
+        if (steamOnly && strcmp(a.api.id, "steam")) continue;
         if (!GH_ADDON_HAS(&a.api, signIn)) continue;
         if (!g_gfx.ready) { try { BuildBridgeOnUi(); } catch (...) {} }
         if (!LuiInit()) { Diag("ADDON " + a.pkg + " signIn skipped: no UI"); continue; }
@@ -3100,8 +3152,24 @@ static std::wstring LauncherAddonsSignIn()
                 continue;
             }
         }
-#endif
+        if (steam) {
+            if (ghsteamlib::CanRefreshLibrary(a.api)) a.library = &a.api;
+            else if (ghsteamlib::IsSteamPackage("addon", a.pkg)) {
+                // Older signed packages use the same local account format. Keep
+                // their runtime, downloads and Workshop; delegate just library UI.
+                auto* packaged = LuiPackagedTransfer();
+                if (packaged && ghsteamlib::CanRefreshLibrary(*packaged)) a.library = packaged;
+            }
+        }
+        const int ok = a.library ? a.library->beginLibrarySession(label, 127, renew) : a.api.signIn(label, 127);
+        if (ok && a.library) {
+            if (steamOnly && (!a.signedIn || renew)) ++g_luiSteamAccountGeneration;
+            g_luiLibraryNeedsQr = false;
+            LuiRefreshLibrary(k);
+        }
+#else
         const int ok = a.api.signIn(label, 127);
+#endif
 #ifdef GH_PACKAGED_STEAM_LIBRARY
         if (steam && ok && ghconsolelogin::Run(ghconsolelogin::Action::Save, kLocalState, kDevRoot)
                                 != ghconsolelogin::Result::Done) {
@@ -3118,10 +3186,13 @@ static std::wstring LauncherAddonsSignIn()
              std::to_string(GetTickCount() - t0) + " ms");
         // Register all account labels with the scrubber before displaying any of them.
         if (label[0]) ghcrash::AddSensitive(LuiNarrow(label));
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        if (steamOnly && steam) g_luiSteamAccountLabel = label;
+#endif
         if (!signedIn && label[0]) header = label;
         if (ok) signedIn = true;
     }
-    g_remSignedIn = signedIn;            // §66: a phone is told yes/no, never the label
+    g_remSignedIn = std::any_of(g_luiAddons, g_luiAddons + g_luiAddonN, [](const LuiAddon& a) { return a.signedIn; }); // §66: a phone is told yes/no, never the label
     return header.empty() ? std::wstring(L"not signed in") : header;
 }
 
@@ -4605,7 +4676,10 @@ static void LuiDrawPackages(const std::vector<LuiPkgRow>& rows, int sel, const s
         const auto removeSteam = L"Remove runtime";
 #endif
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-        if (row.steam) vm.chrome.addHint(GH_GLYPH_RB, L"Repair runtime");
+        if (row.steam) {
+            vm.chrome.addHint(GH_GLYPH_RB, L"Repair runtime");
+            if (row.addon >= 0) vm.chrome.addHint(GH_GLYPH_VIEW, g_luiAddons[row.addon].signedIn ? L"Refresh library" : L"Sign in");
+        }
 #endif
         if (LuiCanInstallPackage(row))
             vm.chrome.addHint(GH_GLYPH_A, row.inst.empty() ? (row.steam ? installSteam : L"Install") : L"Update");
@@ -5358,12 +5432,25 @@ static bool LauncherPackages(bool forSteamPlay = false)
 #endif
                 const int rc = k >= 0 && recoveryCleared ? g_luiAddons[k].api.signOut() : 0;
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-                if (rc && !strcmp(g_luiAddons[k].api.id, "steam"))
+                if (rc && !strcmp(g_luiAddons[k].api.id, "steam")) {
+                    const auto* library = g_luiAddons[k].library;
+                    if (library && library != &g_luiAddons[k].api && GH_ADDON_HAS(library, signOut))
+                        library->signOut(); // Clear the packaged cache after a legacy provider signed out.
                     DeleteFileW(ghconsolelogin::Receipt(kLocalState).c_str());
+                }
 #endif
                 if (rc) {
                     g_luiAddons[k].signedIn = false;
-                    if (!strcmp(g_luiAddons[k].api.id, "steam")) ++g_luiSteamAccountGeneration;
+                    if (!strcmp(g_luiAddons[k].api.id, "steam")) {
+                        ++g_luiSteamAccountGeneration;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+                        g_luiLibraryNeedsQr = false;
+                        g_luiLibraryRestorePending = false;
+                        g_luiLibraryStatus.clear();
+                        g_luiSteamAccountLabel = L"Steam signed out";
+                        g_webLibDirty.store(true);
+#endif
+                    }
                     g_remSignedIn = std::any_of(g_luiAddons, g_luiAddons + g_luiAddonN,
                                                 [](const LuiAddon& a) { return a.signedIn; });
                 }
@@ -5390,6 +5477,12 @@ static bool LauncherPackages(bool forSteamPlay = false)
             LuiPresent(); Sleep(16);
             continue;
         }
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        if (LuiPollLibraryRefresh()) {
+            status = g_luiLibraryStatus.empty() ? L"Steam library is up to date" : g_luiLibraryStatus;
+            buildRows();
+        }
+#endif
         const int n = (int)rows.size();
         const int previousRow = sel;
         if ((pressed & XINPUT_GAMEPAD_DPAD_UP) && sel > 0) --sel;
@@ -5412,6 +5505,14 @@ static bool LauncherPackages(bool forSteamPlay = false)
         }
         if (pressed & XINPUT_GAMEPAD_Y) { cfg = LuiRepoConfig(); fetch(); }
 #ifdef GH_PACKAGED_STEAM_LIBRARY
+        if ((pressed & XINPUT_GAMEPAD_BACK) && n > 0 && rows[sel].steam && rows[sel].addon >= 0) {
+            auto& provider = g_luiAddons[rows[sel].addon];
+            if (!provider.signedIn) status = LauncherAddonsSignIn(true, g_luiLibraryNeedsQr);
+            else if (provider.library) LuiRefreshLibrary(rows[sel].addon);
+            else status = LauncherAddonsSignIn(true);
+            if (!g_luiLibraryStatus.empty()) status = g_luiLibraryStatus;
+            bad = false; buildRows(); prev = 0xffff; continue;
+        }
         if ((pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) && n > 0 && rows[sel].steam) {
             LuiSteamRuntime runtime;
             if (LuiCheckOrPrepareSteamRuntime(runtime)) {
@@ -5603,6 +5704,7 @@ static bool LuiCheckOrPrepareSteamRuntime(LuiSteamRuntime& runtime)
     static std::shared_ptr<LuiRuntimePreparation> working;
     const auto cfg = LuiRepoConfig();
     const auto package = LuiPackagedSteamDir();
+    const auto checkingSince = GetTickCount64();
     WORD previous = 0xffff;
     for (;;) {
         if (!working) {
@@ -5637,7 +5739,13 @@ static bool LuiCheckOrPrepareSteamRuntime(LuiSteamRuntime& runtime)
         const auto status = working->fetching.load()
             ? L"Preparing Steam from Valve  ·  " + std::to_wstring(received / 1024) + L" KiB received  ·  B  Back"
             : std::wstring(L"Checking saved Steam runtime…   B  Back");
-        LuiDrawStatus(status); LuiPresent(); Sleep(16);
+        // Keep the current game page for a quick verification of an installed
+        // runtime. Show progress immediately when bytes really are being fetched.
+        if (working->fetching.load() || GetTickCount64() - checkingSince >= 350) {
+            LuiDrawStatus(status);
+            LuiPresent();
+        }
+        Sleep(16);
     }
 }
 #endif
@@ -5695,7 +5803,9 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
     static HMODULE activeModule = nullptr;
     for (;;) {
         if (!LuiInit()) return false;
+#ifndef GH_PACKAGED_STEAM_LIBRARY
         LuiDrawStatus(L"Checking Steam runtime…"); LuiPresent();
+#endif
         LuiSteamRuntime runtime;
 #ifdef GH_PACKAGED_STEAM_LIBRARY
         if (!LuiCheckOrPrepareSteamRuntime(runtime)) return false;
@@ -8549,7 +8659,6 @@ static void OverlayBlit(ID3D11Resource* dst)
 static const wchar_t kWebOnFile[] = L"gh_web_on.txt";
 static const uint16_t kWebPort = 8880;
 static ghweb::Server              g_webServer;
-static std::atomic<bool>          g_webLibDirty{false};
 static std::atomic<ULONGLONG>     g_webPickerBeat{0};    // the wall's loop, every frame it runs
 static std::mutex                 g_webLaunchMu;
 static std::string                g_webLaunchId;         // under g_webLaunchMu
@@ -9538,7 +9647,7 @@ static void LuiOnboardIfFirstRun()
 // (empty => launch the default guest). Falls through (returns empty) if the
 // bridge/D2D cannot init, so a bad UI never blocks launching.
 // ---------------------------------------------------------------------------
-static std::wstring LauncherPickGuest(const std::wstring& status)
+static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
 {
     if (!g_gfx.ready) { try { BuildBridgeOnUi(); } catch (...) {} }
     if (!LuiInit()) return L"";
@@ -9962,7 +10071,19 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             continue;
         }
 #endif
-        if (!titleOpen && !uninstallAsk && !verifyAsk && g_webLibDirty.exchange(false)) rebuild();
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        LuiPollLibraryRefresh();
+        const auto& accountLabel = g_luiSteamAccountLabel.empty() ? loginStatus : g_luiSteamAccountLabel;
+        const auto& status = g_luiLibraryStatus.empty() ? accountLabel : g_luiLibraryStatus;
+#else
+        const auto& status = loginStatus;
+#endif
+        if (!titleOpen && !uninstallAsk && !verifyAsk && g_webLibDirty.exchange(false)) {
+            rebuild();
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+            if (std::exchange(g_luiLibraryRestorePending, false)) LuiRestoreTransfer(0, &all);
+#endif
+        }
         {
             std::string rid;
             { std::lock_guard<std::mutex> lk(g_webLaunchMu);
@@ -10092,6 +10213,9 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 }
                 if (!recentStoreText.empty()) data.recentDetail = recentStoreText.c_str();
             }
+#endif
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+            data.libraryStatus = g_luiLibraryStatus.empty() ? nullptr : g_luiLibraryStatus.c_str();
 #endif
             data.metro = &metro;
             g_lui.dc->BeginDraw();

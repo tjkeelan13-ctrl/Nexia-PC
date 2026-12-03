@@ -18,13 +18,13 @@ The bundled provider keeps an account-scoped snapshot in `LocalState\gh_owned_li
 appid <TAB> name <TAB> playtime_forever <TAB> playtime_2weeks <TAB> rtime_last_played
 ```
 
-Offline startup uses only a snapshot matching the saved sign-in. An older unscoped list requires one online refresh before the bundled provider can display it. A successful empty Steam reply clears the list. Signing out clears the snapshot.
+The packaged launcher opens a matching saved library immediately and refreshes it in the background while the player browses. An empty or mismatched cache yields no ownership rows until Steam replies. The same account-scoped rows are projected for older game runtimes before Play. Updates → Steam → View refreshes the library on demand. An older unscoped list requires one online refresh before the bundled provider can display it. A successful empty Steam reply clears the list. Signing out clears the snapshot.
 
 | `ListOwnedGames` result | Meaning |
 | --- | --- |
 | `0` | List fetched |
 | `-1` | Could not connect |
-| `-2` | Logon refused (token no longer valid; the add-on runs QR sign-in again) |
+| `-2` | Saved sign-in refused. **Updates → Steam → View** opens QR sign-in. |
 | `-3`, `-10` | Request failed or reply could not be read |
 
 `Enumerate` turns the list into `GH_ROW_ACQUIRE` rows with the sub-label "owned".
