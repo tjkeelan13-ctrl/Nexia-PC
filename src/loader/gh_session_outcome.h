@@ -28,8 +28,15 @@ enum class Reason : uint8_t {
     ReadAfterGlProbe, NativeMissingCrt, NativeMissingSystem, NativeMissingGraphics, NativeMissingAudio,
     NativeMissingInput, NativeMissingNetwork, NativeMissingSteam,
     ReadLauncherStartup, ReadLauncherWindow, ReadLauncherInput, ReadLauncherGraphics,
-    ReadLauncherFile, ReadLauncherModule, ReadLauncherApi
+    ReadLauncherFile, ReadLauncherModule, ReadLauncherApi,
+    SteamSetupBridgeMissing, SteamSetupStorage, SteamSetupCacheContents, SteamSetupDownload,
+    SteamSetupIntegrity, SteamSetupMemory, SteamSetupWorker, SteamSetupBridgeLoad
 };
+
+inline constexpr bool IsSteamSetupFailure(Reason reason) noexcept
+{
+    return reason >= Reason::SteamSetupBridgeMissing && reason <= Reason::SteamSetupBridgeLoad;
+}
 
 inline constexpr bool IsMissingImport(Reason reason)
 {
@@ -61,7 +68,10 @@ inline constexpr auto ReasonNames = std::to_array<std::string_view>({
     "native_missing_input", "native_missing_network", "native_missing_steam",
     "read_launcher_startup", "read_launcher_window", "read_launcher_input", "read_launcher_graphics",
     "read_launcher_file", "read_launcher_module", "read_launcher_api",
+    "steam_setup_bridge_missing", "steam_setup_storage", "steam_setup_cache_contents", "steam_setup_download",
+    "steam_setup_integrity", "steam_setup_memory", "steam_setup_worker", "steam_setup_bridge_load",
 });
+static_assert(ReasonNames.size() == static_cast<size_t>(Reason::SteamSetupBridgeLoad) + 1);
 
 template<class Enum, size_t N>
 inline std::string_view Name(Enum value, const std::array<std::string_view, N>& names)

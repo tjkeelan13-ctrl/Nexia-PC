@@ -42,6 +42,21 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
       const req = new Request('https://example.invalid/'+path, {method, headers:{'Content-Type':'application/json'},body:value===undefined ? undefined : JSON.stringify(value)});
       return (await worker.fetch(req, {DB})).status;
     }
+    const setup = {...r, reason:'steam_setup_storage', outcome:'launch_failed', phase:'starting',
+      architecture:'unknown', exitCode:null, exceptionCode:null, missingApi:false};
+    for (const reason of ['steam_setup_bridge_missing','steam_setup_storage','steam_setup_cache_contents',
+        'steam_setup_download','steam_setup_integrity','steam_setup_memory','steam_setup_worker','steam_setup_bridge_load']) {
+      assert.equal(validReport({...setup, reason}), true, reason);
+    }
+    for (const field of [{outcome:'crash'}, {phase:'guest_execution'}, {architecture:'x64'}, {missingApi:true},
+        {exitCode:0}, {exceptionCode:0}, {events:['guest_read']}, {events:[{launcherSite:5}]}, {events:[]},
+        {title:'unreviewed-game'}, {reason:'steam_setup_cancelled'}, {path:'fixture'}, {url:'fixture'}]) {
+      assert.equal(validReport({...setup,...field}), false);
+    }
+    assert.equal(await call('v1/crashes','POST',setup),201);
+    assert.deepEqual(run([['SELECT reason,phase,architecture,exit_code,exception_code,events FROM reports',[]]])[0].rows,
+      [['steam_setup_storage','starting','unknown',null,null,null]]);
+    run([['DELETE FROM reports WHERE reason=?',['steam_setup_storage']]]);
     assert.equal(validReport({...r,outcome:'unknown',reason:'missing_exit_evidence'}),true);
     for (const reason of ['native_missing_import', 'native_call_frame', 'native_pointer_width',
       'native_thread_setup', 'native_wait', 'native_unreported', 'native_missing_crt', 'native_missing_system',

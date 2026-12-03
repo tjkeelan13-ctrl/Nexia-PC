@@ -59,7 +59,7 @@ public:
                 if (SameIncident(it->report, result)) { observed = *it; return; }
             }
         }
-        Trace evidence = trace;
+        Trace evidence = ghsession::IsSteamSetupFailure(result.reason) ? Trace{} : trace;
         if (!ghsession::HasLauncherReadEvidence(result)) evidence.SetLauncherSite(0);
         else if (result.launcherSite) evidence.SetLauncherSite(result.launcherSite);
         observed = DeliveryRecord{result, evidence, std::move(id)};
@@ -130,6 +130,7 @@ public:
             if (count > Trace::MaxEncoded || end - at < count || !DecodeTrace({reinterpret_cast<const char*>(bytes.data() + at), count}, item.trace))
                 return false;
             at += count;
+            if (ghsession::IsSteamSetupFailure(item.report.reason) && count) return false;
             if (!ghsession::Recent(item.report, now)) continue;
             if (item.automaticConsent && !item.accepted && !Pending{item.automaticConsent, item.report}.Eligible(consent, now))
                 continue;

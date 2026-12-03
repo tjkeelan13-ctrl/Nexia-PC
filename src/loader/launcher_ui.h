@@ -4840,7 +4840,8 @@ static void LuiCrashCollectionObserve(const ghsession::Result& result, const ghc
     const auto consent = g_luiCrashConsent.load();
     const bool automatic = LuiCrashCollectionAllowed(consent) && ghcollect::Pending{consent, result}.Eligible(consent, now);
     if (oneShot) g_luiCrashOutbox.RetryAuthorized();
-    if ((oneShot || automatic) && g_luiCrashOutbox.Queue(consent, now, oneShot, LuiSaveCrashOutbox) && automatic)
+    if ((oneShot || automatic) && g_luiCrashOutbox.Queue(consent, now, oneShot, LuiSaveCrashOutbox) && automatic &&
+        !ghsession::IsSteamSetupFailure(result.reason))
         GhClaimLastSessionForSharing(); // legacy checkpoint cannot resubmit an already journaled incident after rollback
     LuiDispatchCrashJobs();
 }
@@ -5576,6 +5577,21 @@ static bool LuiCheckOrPrepareSteamRuntime(LuiSteamRuntime& runtime)
 #endif
 
 #ifdef GH_PACKAGED_STEAM_LIBRARY
+static void LuiReportSteamSetupFailure(uint32_t app, ghsession::Reason reason) noexcept
+{
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    try {
+        const auto consent = g_luiCrashConsent.load();
+        const auto report = ghcollect::SteamSetupReport(app, reason, GhOwnPackageVersion(),
+            LuiCrashNowSeconds(), LuiCrashCollectionAllowed(consent));
+        if (report) LuiCrashCollectionObserve(*report, {}, false, false);
+    } catch (...) {}
+#else
+    (void)app;
+    (void)reason;
+#endif
+}
+
 static ghsession::Reason LuiSteamSetupReason(ghsteamrt::Failure failure)
 {
     using ghsteamrt::Failure;
