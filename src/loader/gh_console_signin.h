@@ -221,7 +221,7 @@ inline std::wstring Receipt(const std::wstring& local)
 }
 inline bool Mark(const std::wstring& receipt)
 {
-    winrt::file_handle h(CreateFileW(receipt.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+    winrt::file_handle h(CreateFileW(receipt.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
                                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     return h && Regular(h.get(), false) && FlushFileBuffers(h.get());
 }
