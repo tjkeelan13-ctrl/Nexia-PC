@@ -58,6 +58,7 @@ struct Record {
     unsigned attempts = 0;
     bool sent = false, retired = false;
     std::string id, body; // Canonical result without a newline.
+    uint64_t target = 0; // Derived from the stored body, including older journals.
     bool Expired(uint64_t now) const {
         return firstAttempt && (now < firstAttempt || now - firstAttempt >= SendWindow);
     }
@@ -73,17 +74,34 @@ public:
         for (auto& r : rows) if (r.id == id) return &r;
         return nullptr;
     }
-    Record* Observe(uint64_t savedAt, std::string body, const std::string& id, uint64_t now, uint64_t version) {
+    Record* Latest(uint64_t target) {
+        // Insertion order survives a restart and an adjustment to the console clock.
+        for (auto it = rows.rbegin(); it != rows.rend(); ++it)
+            if (it->target == target) return &*it;
+        return nullptr;
+    }
+    Record* Observe(uint64_t savedAt, std::string body, const std::string& id, uint64_t now,
+                    uint64_t version, std::string_view replaceUnrequested = {}) {
         for (auto& r : rows) if (r.savedAt == savedAt && r.body == body) return &r;
         if (!savedAt || !version || !ghcollect::ValidReportId(id) || Find(id)) return nullptr;
-        if (rows.size() >= Slots) {
-            auto reusable = std::find_if(rows.begin(), rows.end(), [now](const auto& r) {
-                return r.sent || r.retired || r.Expired(now);
+        const auto result = ParseResult(body);
+        if (!result) return nullptr;
+        const auto target = result->target;
+        const auto* other = Latest(target == ghmemexp::QuickBytes ? ghmemexp::FullBytes : ghmemexp::QuickBytes);
+        // A newer local-only result of the same size can replace one that was
+        // never requested. Keep pending requests and the other test's receipt.
+        auto reusable = std::find_if(rows.begin(), rows.end(), [&](const auto& r) {
+            return r.target == target && !r.attempts && r.id == replaceUnrequested;
+        });
+        if (reusable != rows.end()) rows.erase(reusable);
+        else if (rows.size() >= Slots) {
+            reusable = std::find_if(rows.begin(), rows.end(), [&](const auto& r) {
+                return &r != other && (r.sent || r.retired || r.Expired(now));
             });
             if (reusable == rows.end()) return nullptr;
             rows.erase(reusable);
         }
-        rows.push_back({savedAt, 0, version, 0, false, false, id, std::move(body)});
+        rows.push_back({savedAt, 0, version, 0, false, false, id, std::move(body), target});
         return &rows.back();
     }
     // Persist the original version, request ID and attempt before a POST.
@@ -148,6 +166,7 @@ public:
             r.id = field();
             const auto parsed = ParseResult(line);
             if (!ghcollect::ValidReportId(r.id) || restored.Find(r.id) || !parsed) return false;
+            r.target = parsed->target;
             r.body = ghmemexp::Json(*parsed);
             r.body.pop_back();
             restored.rows.push_back(std::move(r));

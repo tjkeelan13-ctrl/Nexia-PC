@@ -96,6 +96,38 @@ static void CheckFieldSharing(const Result& measurement)
         assert(!retired.Eligible(saved, now + 2, true));
     }
     assert(!journal.Restore("damaged journal") && journal.Find(id)->sent);
+
+    Journal pair;
+    Result sample;
+    sample.state = State::Cancelled;
+    sample.target = QuickBytes;
+    auto quickBody = Json(sample);
+    quickBody.pop_back();
+    auto* quick = pair.Observe(saved, quickBody, id, now, originalVersion);
+    assert(quick && pair.Begin(*quick, 0, now, true, [] { return true; }));
+    assert(Journal::Finish(*quick, 201, id));
+    sample.target = FullBytes;
+    auto fullBody = Json(sample);
+    fullBody.pop_back();
+    for (unsigned i = 1; i <= Slots + 2; ++i) {
+        auto runId = id;
+        runId[0] = "0123456789abcdef"[i];
+        auto* full = pair.Observe(saved+i, fullBody, runId, now+i, originalVersion);
+        assert(full && pair.Begin(*full, 0, now+i, true, [] { return true; }));
+        assert(Journal::Finish(*full, 201, runId));
+    }
+    // Repeated full runs must not evict the latest quick receipt.
+    assert(pair.rows.size() == Slots && pair.Latest(QuickBytes)->id == id);
+    assert(pair.Restore(pair.Encode()) && pair.Latest(QuickBytes)->sent && pair.Latest(FullBytes)->sent);
+
+    Journal local;
+    auto* localQuick = local.Observe(saved, quickBody, id, now, originalVersion);
+    assert(localQuick && local.Observe(saved+1, quickBody, other, now, originalVersion, id));
+    assert(local.rows.size() == 1 && !local.Find(id) && local.Latest(QuickBytes)->id == other);
+    assert(local.Begin(*local.Latest(QuickBytes), 0, now, true, [] { return true; }));
+    // An attempted result retains its original identity for a receipt retry.
+    assert(local.Observe(saved+2, quickBody, id, now, originalVersion, other));
+    assert(local.rows.size() == 2 && local.Find(other)->attempts == 1);
 }
 
 int main(int argc, char** argv)
