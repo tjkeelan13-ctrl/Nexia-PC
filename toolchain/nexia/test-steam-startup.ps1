@@ -42,7 +42,18 @@ try {
     }
     & cl.exe /nologo /std:c++20 /utf-8 /EHsc /MT /O1 "/I$repo/src/loader" `
         "$repo/toolchain/test_gh_console_signin.cpp" /Fe:console-signin.exe /link windowsapp.lib advapi32.lib
-    & .\console-signin.exe (Join-Path $work.FullName 'synthetic-recovery')
+    $run = [Diagnostics.ProcessStartInfo]::new((Resolve-Path console-signin.exe).Path)
+    $run.UseShellExecute = $false
+    $run.ArgumentList.Add((Join-Path $work.FullName 'synthetic-recovery'))
+    $vault = [Diagnostics.Process]::Start($run)
+    try {
+        if (-not $vault.WaitForExit(45000)) {
+            $vault.Kill($true)
+            $vault.WaitForExit()
+            throw 'Console-local sign-in fixture timed out.'
+        }
+        if ($vault.ExitCode -ne 0) { throw "Console-local sign-in fixture exited with $($vault.ExitCode)." }
+    } finally { $vault.Dispose() }
     if ($TransferZlibArchive) {
         & python "$PSScriptRoot/test-steam-transfer.py" --build-msvc $TransferZlibArchive
     }

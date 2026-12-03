@@ -28,8 +28,11 @@ struct Bytes : std::vector<uint8_t> {
 // These optional App/UWP security APIs are resolved lazily. Older Xbox builds
 // can still activate the launcher and keep using their private app data.
 struct SecurityApi {
-    HMODULE module = LoadLibraryExW(L"advapi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    // These are the two API sets named by the pinned WindowsApp import library.
+    HMODULE base = LoadLibraryExW(L"api-ms-win-security-base-l1-1-0.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE provider = LoadLibraryExW(L"api-ms-win-security-provider-l1-1-0.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     template<class F> F resolve(const char* name) const {
+        HMODULE module = std::strcmp(name, "GetSecurityInfo") == 0 ? provider : base;
         return module ? reinterpret_cast<F>(GetProcAddress(module, name)) : nullptr;
     }
     decltype(&::GetTokenInformation) GetTokenInformation = resolve<decltype(&::GetTokenInformation)>("GetTokenInformation");
