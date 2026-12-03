@@ -55276,7 +55276,11 @@ static void GhReturnToFreshLauncher(ghsession::Outcome outcome, bool offerReport
     ULONGLONG started = 0;
     WORD previous = 0xffff;
     for (;;) {
-        const WORD pressed = LuiPadPressed(previous);
+        // A retained guest may still own pad or graphics locks. This path
+        // only needs the system dispatcher for the platform restart request.
+        const WORD pressed = guestStillRunning ? 0 : LuiPadPressed(previous);
+        if (guestStillRunning && g_dispatcher)
+            g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
         if (!guestStillRunning && (pressed & XINPUT_GAMEPAD_B)) {
             CoreApplication::Exit();
             return;
