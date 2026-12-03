@@ -55137,8 +55137,7 @@ static bool LuiPrepareLaunchCapture() noexcept
         if (confirmed) {
             if (!confirmedAt) confirmedAt = now;
             if (now - confirmedAt >= 650) return true;
-        } else if (retry && (pressed & XINPUT_GAMEPAD_X)) {
-            LuiRetryCapture();
+        } else if (retry && (pressed & XINPUT_GAMEPAD_X) && LuiRetryCapture()) {
             waiting = now;
         }
         GhUiMessageVM vm;
@@ -55835,8 +55834,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 published = GhPublishSessionOutcome();
                 const bool reportable = ghcollect::Reportable(*published);
                 const bool oneShot = LuiFinishLaunchCapture(!reportable);
-                LuiCrashCollectionObserved(*published);
-                if (oneShot && reportable) LuiSendLatestCrash();
+                LuiCrashCollectionObserved(*published, oneShot && reportable);
             };
 #endif
             while (!g_guestDone){

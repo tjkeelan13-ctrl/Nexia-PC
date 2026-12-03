@@ -32,6 +32,13 @@ struct Stage {
 
 inline std::string ToJson(const RunKey& key, uint64_t version, ghsession::Title title, Stage stage)
 {
+    // A close is an erasure request. Even when a cancelled open never left
+    // the console, the fixed close schema must reveal no game/build details.
+    if (stage.close) {
+        version = 0;
+        title = ghsession::Title::Other;
+        stage = {ghsession::Phase::Starting, ghsession::Architecture::Unknown, true};
+    }
     constexpr char hex[] = "0123456789abcdef";
     std::string result = R"({"schema":"nexia.launch-checkpoint/1","run":")";
     for (const auto byte : key) {
@@ -54,7 +61,7 @@ inline std::string ToJson(const RunKey& key, uint64_t version, ghsession::Title 
 class Outbox {
     Stage wanted{};
     uint64_t revision = 1, attempted = 0;
-    bool acknowledged = false;
+    bool acknowledged = false, inFlight = false;
 public:
     bool Advance(ghsession::Phase phase, ghsession::Architecture arch)
     {
@@ -65,14 +72,26 @@ public:
         return true;
     }
     void Close() { if (!wanted.close) { wanted.close = true; ++revision; } }
-    void Retry() { if (!wanted.close && !acknowledged && attempted == revision) ++revision; }
+    bool CanRetry() const { return !wanted.close && !acknowledged && !inFlight; }
+    bool Retry()
+    {
+        if (!CanRetry()) return false;
+        // A worker allocation can fail before it tries the original revision.
+        if (attempted == revision) ++revision;
+        return true;
+    }
     std::optional<Stage> Next()
     {
         if (revision == attempted) return {};
         attempted = revision;
+        inFlight = true;
         return wanted;
     }
-    void Complete(Stage sent, bool ok) { if (!sent.close && ok) acknowledged = true; }
+    void Complete(Stage sent, bool ok)
+    {
+        inFlight = false;
+        if (!sent.close && ok) acknowledged = true;
+    }
     bool HasAcknowledgement() const { return acknowledged; }
 };
 }
