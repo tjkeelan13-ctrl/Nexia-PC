@@ -85,6 +85,7 @@ static bool LuiDiagnosticsAvailable() noexcept
 #include "gh_art.h"
 #ifdef GH_PACKAGED_STEAM_LIBRARY
 #include "gh_store_details_io.h"
+#include "gh_console_signin.h"
 #endif
 #include "gh_ui_vm.h"
 #include "gh_ui_dashboard.h"
@@ -2976,7 +2977,29 @@ static std::wstring LauncherAddonsSignIn()
         g_luiAddonAcqTid = GetCurrentThreadId();
         g_luiAddonAcquiring = true;
         const DWORD t0 = GetTickCount();
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        const bool steam = !strcmp(a.api.id, "steam");
+        if (steam) {
+            auto restored = ghconsolelogin::Run(ghconsolelogin::Action::Restore, kLocalState, kDevRoot);
+            if (ghconsolelogin::NeedsRecoveryAttention(restored, ghconsolelogin::HasReceipt(kLocalState),
+                    GetFileAttributesW((std::wstring(kLocalState) + L"gh_cred.txt").c_str()) != INVALID_FILE_ATTRIBUTES)) {
+                g_luiAddonAcquiring = false;
+                a.signedIn = false;
+                if (header.empty()) header = L"Steam sign-in recovery needs attention in Packages";
+                continue;
+            }
+        }
+#endif
         const int ok = a.api.signIn(label, 127);
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        if (steam && ok && ghconsolelogin::Run(ghconsolelogin::Action::Save, kLocalState, kDevRoot)
+                                != ghconsolelogin::Result::Done) {
+            const auto cleared = ghconsolelogin::Run(ghconsolelogin::Action::Forget, kLocalState, kDevRoot);
+            const bool oldCopyPossible = !ghconsolelogin::CanSignOut(cleared, ghconsolelogin::HasReceipt(kLocalState));
+            Diag("STEAM reinstall recovery unavailable; sign-in retained in app storage");
+            wcsncat_s(label, oldCopyPossible ? L" · check recovery in Packages" : L" · saved for updates only", _TRUNCATE);
+        }
+#endif
         a.signedIn = ok != 0;
         g_luiAddonAcquiring = false;
         label[127] = 0;
@@ -4664,6 +4687,7 @@ struct LuiPkgRow {
     bool library = false;    // library provider available in this process
     int addon = -1;          // g_luiAddons index of this package's loaded add-on when it can sign out
     std::wstring account;    // the account its saved sign-in belongs to (empty = none saved)
+    bool recoveryPending = false;
 };
 
 // #262: the add-on loaded from package `id` that offers Sign out, or -1.
@@ -4767,7 +4791,7 @@ static void LuiDrawPackages(const std::vector<LuiPkgRow>& rows, int sel, const s
     vm.chrome.addHint(GH_GLYPH_Y, L"Refresh");
     if (ask.empty())
         vm.chrome.addHint(GH_GLYPH_LB, LuiSteamFastDownloadsSetting() ? L"Fast downloads: on" : L"Fast downloads: off");
-    if (sel >= 0 && sel < total && rows[sel].addon >= 0 && !rows[sel].account.empty())
+    if (sel >= 0 && sel < total && rows[sel].addon >= 0 && (!rows[sel].account.empty() || rows[sel].recoveryPending))
         vm.chrome.addHint(GH_GLYPH_START, L"Sign out");
     vm.chrome.addHint(GH_GLYPH_B, L"Back");
 
@@ -5211,6 +5235,9 @@ static bool LauncherPackages(bool forSteamPlay = false)
             wchar_t acct[128] = {};
             const uint32_t n = g_luiAddons[r.addon].api.account(acct, 128);
             if (n && n < 128) r.account.assign(acct, n);
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+            r.recoveryPending = r.steam && ghconsolelogin::HasReceipt(kLocalState);
+#endif
         }
         if (sel >= (int)rows.size()) sel = (int)rows.size() - 1;
         if (sel < 0) sel = 0;
@@ -5328,7 +5355,18 @@ static bool LauncherPackages(bool forSteamPlay = false)
                     }
                     for (const auto& saved : LuiTransferTickets()) DeleteFileW(saved.path.c_str());
                 }
-                const int rc = k >= 0 ? g_luiAddons[k].api.signOut() : 0;
+                bool recoveryCleared = true;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+                if (k >= 0 && !strcmp(g_luiAddons[k].api.id, "steam"))
+                    recoveryCleared = ghconsolelogin::CanSignOut(
+                        ghconsolelogin::Run(ghconsolelogin::Action::Forget, kLocalState, kDevRoot),
+                        ghconsolelogin::HasReceipt(kLocalState));
+#endif
+                const int rc = k >= 0 && recoveryCleared ? g_luiAddons[k].api.signOut() : 0;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+                if (rc && !strcmp(g_luiAddons[k].api.id, "steam"))
+                    DeleteFileW(ghconsolelogin::Receipt(kLocalState).c_str());
+#endif
                 if (rc) {
                     g_luiAddons[k].signedIn = false;
                     if (!strcmp(g_luiAddons[k].api.id, "steam")) ++g_luiSteamAccountGeneration;
@@ -5336,8 +5374,9 @@ static bool LauncherPackages(bool forSteamPlay = false)
                                                 [](const LuiAddon& a) { return a.signedIn; });
                 }
                 Diag("REPO page sign-out " + askRow.id + " (user confirmed) -> " + std::to_string(rc));
-                bad = !rc;
-                status = rc ? L"Signed out of " + ghrepo::Widen(askRow.name.empty() ? askRow.id : askRow.name) +
+                bad = !rc || !recoveryCleared;
+                status = !recoveryCleared ? L"Could not confirm removal of the console recovery copy. Retry Sign out before uninstalling." :
+                         rc ? L"Signed out of " + ghrepo::Widen(askRow.name.empty() ? askRow.id : askRow.name) +
                                   L" \u00B7 sign in again the next time the launcher starts"
                             : L"Could not sign out — try again";
                 ask.clear(); askSignOut = false;
@@ -5383,9 +5422,10 @@ static bool LauncherPackages(bool forSteamPlay = false)
             ask = ghrepo::Widen(askRow.name.empty() ? askRow.id : askRow.name) + L" " + ghrepo::Widen(askRow.inst);
             Diag("REPO page remove prompt " + askRow.id);
         }
-        if ((pressed & XINPUT_GAMEPAD_START) && n > 0 && rows[sel].addon >= 0 && !rows[sel].account.empty()) {
+        if ((pressed & XINPUT_GAMEPAD_START) && n > 0 && rows[sel].addon >= 0 && (!rows[sel].account.empty() || rows[sel].recoveryPending)) {
             askRow = rows[sel]; askSignOut = true;
-            ask = (askRow.name.empty() ? ghrepo::Widen(askRow.id) : ghrepo::Widen(askRow.name)) + L" \u00B7 " + askRow.account;
+            ask = (askRow.name.empty() ? ghrepo::Widen(askRow.id) : ghrepo::Widen(askRow.name)) +
+                  (askRow.account.empty() ? L" · console recovery" : L" · " + askRow.account);
             Diag("REPO page sign-out prompt " + askRow.id);
         }
         LuiDrawPackages(rows, sel, status, bad, L"", -1, L"");

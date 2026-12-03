@@ -1,6 +1,7 @@
 #include "gh_steam_library_source.h"
 #include "gh_steam_game_login.h"
 #include "cm_saved_login.h"
+#include "gh_console_signin_policy.h"
 #include "cm_owned_library.h"
 
 #include <cassert>
@@ -12,6 +13,18 @@
 #if defined(NDEBUG)
 #error Run this regression with assertions enabled.
 #endif
+
+static void CheckConsoleRecovery() {
+    using namespace ghconsolelogin;
+    assert(CanSignOut(Result::Unsupported, false));
+    assert(!CanSignOut(Result::Unsupported, true));
+    assert(!CanSignOut(Result::Unavailable, false) && !CanSignOut(Result::Unavailable, true));
+    assert(CanSignOut(Result::Done, true) && CanSignOut(Result::Absent, true));
+    assert(NeedsRecoveryAttention(Result::Unavailable, false, false));
+    assert(NeedsRecoveryAttention(Result::Unsupported, true, false));
+    assert(!NeedsRecoveryAttention(Result::Unsupported, false, false));
+    assert(!NeedsRecoveryAttention(Result::Unavailable, true, true));
+}
 
 static GhAddonApi makeProvider() {
     GhAddonApi api{};
@@ -264,6 +277,7 @@ static int pressB(const wchar_t* title, const uint8_t* modules, int size,
 }
 
 int wmain(int argc, wchar_t** argv) {
+    CheckConsoleRecovery();
     checkLibraryMembership();
     checkSteamPackagesAndPlay();
     checkProviderSelection();
@@ -322,6 +336,7 @@ int wmain(int argc, wchar_t** argv) {
 }
 #else
 int main() {
+    CheckConsoleRecovery();
     checkLibraryMembership();
     checkSteamPackagesAndPlay();
     checkProviderSelection();

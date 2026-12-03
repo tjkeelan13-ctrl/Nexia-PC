@@ -1,0 +1,64 @@
+// Uses only synthetic bytes in two private temporary directories. The desktop
+// token supplies the owner and a synthetic SID stands in for the package SID.
+#include "gh_console_signin.h"
+#include <cassert>
+#include <filesystem>
+#include <fstream>
+
+int wmain(int argc, wchar_t** argv)
+{
+    using namespace ghconsolelogin;
+    namespace fs = std::filesystem;
+    assert(argc == 2);
+    const fs::path base = argv[1], local = base / L"app", dev = base / L"dev";
+    assert(fs::create_directories(local) && fs::create_directories(dev));
+    assert(Run(Action::Restore, local.c_str(), dev.c_str()) == Result::Unsupported); // unpackaged desktop
+    assert(CanSignOut(Result::Unsupported, false) && !CanSignOut(Result::Unsupported, true));
+    assert(!CanSignOut(Result::Unavailable, false) && !CanSignOut(Result::Unavailable, true));
+    assert(CanSignOut(Result::Absent, true) && CanSignOut(Result::Done, true));
+    DWORD size = 0;
+    GetTokenInformation(GetCurrentProcessToken(), TokenUser, nullptr, 0, &size);
+    Bytes user;
+    user.resize(size);
+    assert(GetTokenInformation(GetCurrentProcessToken(), TokenUser, user.data(), size, &size));
+    SID_IDENTIFIER_AUTHORITY authority = SECURITY_APP_PACKAGE_AUTHORITY;
+    PSID sid;
+    assert(AllocateAndInitializeSid(&authority, 2, SECURITY_APP_PACKAGE_BASE_RID, 8451, 0, 0, 0, 0, 0, 0, &sid));
+    PrivateAccess access;
+    assert(access.Bind(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid, sid));
+    const auto perform = [&](Action a) { return RunBound(a, local.wstring(), dev.wstring(), access); };
+    const fs::path working = local / L"gh_cred.txt", slot = dev / access.slot / L"session.bin";
+    assert(perform(Action::Restore) == Result::Absent && !HasReceipt(local.wstring()));
+    const std::string synthetic = "offline-fixture\n42\ndummy-value-for-local-storage-test\n";
+    auto read = [](const fs::path& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    std::ofstream(working, std::ios::binary) << synthetic;
+    assert(perform(Action::Save) == Result::Done && HasReceipt(local.wstring()));
+    assert(read(slot).size() > 0 && read(slot).find("dummy-value") == std::string::npos);
+    assert(fs::remove_all(local) >= 2 && fs::create_directory(local)); // simulate clear/uninstall
+    assert(perform(Action::Restore) == Result::Done && read(working) == synthetic && HasReceipt(local.wstring()));
+    std::ofstream(working, std::ios::binary) << "current";
+    assert(perform(Action::Restore) == Result::Done && read(working) == "current");
+
+    winrt::file_handle busy(CreateFileW(slot.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr));
+    assert(fs::remove_all(local) >= 2 && fs::create_directory(local));
+    assert(busy && perform(Action::Restore) == Result::Unavailable && HasReceipt(local.wstring()));
+    assert(perform(Action::Forget) == Result::Unavailable && !CanSignOut(Result::Unavailable, true));
+    busy.close();
+    assert(perform(Action::Forget) == Result::Done && !fs::exists(slot));
+    assert(!fs::exists(working) && perform(Action::Restore) == Result::Absent);
+
+    // Files inheriting unrelated permissions, grafted under the private
+    // directory, are never decrypted, deleted or replaced by the launcher.
+    auto other = dev / L"untrusted.bin";
+    std::ofstream(other, std::ios::binary) << "fixture";
+    assert(MoveFileExW(other.c_str(), slot.c_str(), MOVEFILE_WRITE_THROUGH));
+    assert(perform(Action::Restore) == Result::Unavailable && !fs::exists(working));
+    std::ofstream(working, std::ios::binary) << synthetic;
+    assert(perform(Action::Save) == Result::Unavailable && perform(Action::Forget) == Result::Unavailable);
+    assert(read(slot) == "fixture");
+    FreeSid(sid);
+    std::puts("Console-local sign-in encryption, reinstall recovery, sign-out and ACL rejection passed");
+}
