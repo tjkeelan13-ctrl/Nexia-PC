@@ -209,8 +209,10 @@ For the experimental `steam-library` profile, check startup with an empty test p
 |---|---|
 | Start two owned game installs and return to Installed. Open one transfer, then play a different installed title. | Both tiles advance independently. The foreground progress screen closes when its game finishes. Reopening the library shows the correct Play or Resume action for each title. |
 | Turn the active controller off and on at the dashboard and during gameplay. | Confirm the launcher and guest regain input and no button or stick direction stays held. |
-| Open an owned Steam title page and scroll below the playtime and Play button using the D-pad. | Check description scrolling, review counts and available trailers. Record whether a trailer plays on the console. |
+| Open an owned Steam title page and scroll below the playtime and Play button using the D-pad. | During a download, play a trailer, press A to expand and B to return. Check the elapsed time, the total length when available, continued playback and download progress on return. |
 | Run **Verify files** on Geometry Dash installed by the earlier build, then attempt one launch each of Geometry Dash and Half-Life. | Record verification and game outcomes separately. If a guest fails, check whether the launcher still responds using the controller. |
+| Launch from a dashboard tile and quit in the game. Repeat from a searched library row. | Confirm each clean exit returns to its own origin and selection. Test the error-report screen separately. |
+| Restart Nexia with a previously prepared Steam runtime. | Check that Home can be used during library refresh, valid cached libraries are reused, and the manual runtime repair is still available in Updates. |
 | Move between Home and System at TV distance with D-pad edges, the left stick and the bumpers. | Confirm highlighted tiles and their labels remain readable and activate their indicated action. |
 | Arm **Capture next launch** before playing a title that can close Nexia. | Record whether the initial checkpoint is acknowledged. If the launcher stays open after a game failure, send from the failure screen and confirm the inbox receipt. If it closes, check the privately received launch phase independently. |
 

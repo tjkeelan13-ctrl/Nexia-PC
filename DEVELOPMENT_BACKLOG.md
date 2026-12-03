@@ -50,11 +50,12 @@ components, interface contracts, dashboard prototypes, or feature-flagged module
 
 ### Garry's Mod gameplay blocker — `NXP-GMOD-001`
 
-- [ ] Compare Garry's Mod's broken input path with Half-Life 2's working path.
+- [x] Record the player’s follow-up with zero add-ons: Garry’s Mod reached gameplay and the Keyboard tab accepted controller rebinding. [Hardware report](COMPATIBILITY.md#series-x-follow-up-with-workshop-add-ons-disabled)
+- [ ] Compare the active Garry's Mod input path with Half-Life 2's working path.
 - [ ] Trace Source input handling, SDL, XInput, Raw Input, focus, and virtual-mouse event
   delivery without treating any investigation target as a confirmed cause.
 - [ ] Restore controller-driven title-screen/menu navigation and entry into gameplay.
-- [ ] Re-test Workshop loading, sustained input, gameplay, and measured performance.
+- [ ] Re-test with Workshop add-ons enabled and measure frame times. Test public server discovery separately from joining a server.
 
 ## Parallel v1.0 feature lanes
 
