@@ -4587,6 +4587,9 @@ static void LuiDrawPackages(const std::vector<LuiPkgRow>& rows, int sel, const s
         const auto installSteam = L"Install runtime";
         const auto removeSteam = L"Remove runtime";
 #endif
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        if (row.steam) vm.chrome.addHint(GH_GLYPH_RB, L"Repair runtime");
+#endif
         if (LuiCanInstallPackage(row))
             vm.chrome.addHint(GH_GLYPH_A, row.inst.empty() ? (row.steam ? installSteam : L"Install") : L"Update");
         if (!row.inst.empty()) vm.chrome.addHint(GH_GLYPH_X, row.steam ? removeSteam : L"Remove");
@@ -5136,6 +5139,12 @@ static bool LuiShaderBakeGate(const std::wstring& guest)
 }
 
 // The Packages page. Returns when the user presses B.
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+static bool LuiCheckOrPrepareSteamRuntime(LuiSteamRuntime& runtime);
+static void LuiReportSteamSetupFailure(uint32_t app, ghsession::Reason reason) noexcept;
+static ghsession::Reason LuiSteamSetupReason(ghsteamrt::Failure failure);
+#endif
+
 static bool LauncherPackages(bool forSteamPlay = false)
 {
     if (!LuiInit()) return false;
@@ -5385,6 +5394,18 @@ static bool LauncherPackages(bool forSteamPlay = false)
             }
         }
         if (pressed & XINPUT_GAMEPAD_Y) { cfg = LuiRepoConfig(); fetch(); }
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        if ((pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) && n > 0 && rows[sel].steam) {
+            LuiSteamRuntime runtime;
+            if (LuiCheckOrPrepareSteamRuntime(runtime)) {
+                bad = runtime.failure != ghsteamrt::Failure::None;
+                status = bad ? ghsteamrt::SetupMessage(runtime.failure) : L"Steam runtime verified and ready";
+                if (bad) LuiReportSteamSetupFailure(0, LuiSteamSetupReason(runtime.failure));
+            } else { bad = false; status = L"Runtime check cancelled"; }
+            prev = 0xffff;
+            continue;
+        }
+#endif
         if ((pressed & XINPUT_GAMEPAD_A) && n > 0 && LuiCanInstallPackage(rows[sel])) {
             const LuiPkgRow& r = rows[sel];
             LuiDashboardSound(ghdashsound::Cue::Select);

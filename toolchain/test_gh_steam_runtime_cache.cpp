@@ -69,6 +69,14 @@ int wmain(int argc, wchar_t** argv) {
     std::vector<uint8_t> preserved;
     assert(ghrepo::ReadFileAll(managed + L"unrelated.txt", preserved, 16) &&
            std::string(preserved.begin(), preserved.end()) == "leave this alone");
+    // Simulate a new process after the old managed folder was cleaned up. The
+    // complete repair cache is already installed; no migration or network I/O.
+    assert(DeleteFileW((managed + L"unrelated.txt").c_str()));
+    assert(DeleteFileW((managed + L"fixture-one.dll").c_str()));
+    assert(RemoveDirectoryW(managed.c_str()));
+    assert(recover() == Failure::None && calls == 2 && selected == root + ghsteamrt::kRepairDirectory);
+    assert(!ghsteamrt::Directory(managed));
+    assert(ghrepo::MakeDirs(managed) && ghrepo::WriteFileAtomic(managed + L"unrelated.txt", "preserve"));
     assert(ghrepo::WriteFileAtomic(selected + L"unknown.dll", valid));
     assert(recover() == Failure::CacheContents && selected.empty() && calls == 2);
     for (auto failure : {Failure::Download, Failure::Integrity, Failure::Memory, Failure::Storage}) {
