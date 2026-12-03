@@ -54,7 +54,7 @@ inline const GhOnbStep kGhOnbSteps[] = {
     { L"Signing in to Steam",
 #ifdef GH_NEXIA_CONSOLE_THEME
       L"Scan the sign-in QR code with the Steam app on your phone to open your library. "
-      L"If a game needs the Steam runtime, you can install it from Packages.\n\n"
+      L"The first time you select Play, Nexia can download the Steam runtime for this console.\n\n"
 #else
       L"Open Packages from the picker with the Menu button and install Steam. "
       L"The next time Greenhouse starts it shows a code: scan it with the Steam "
