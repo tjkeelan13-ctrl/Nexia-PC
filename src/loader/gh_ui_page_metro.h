@@ -2,6 +2,7 @@
 // actions; the theme illustrations are drawn from original vector geometry.
 #pragma once
 #include "gh_ui_dashboard_art.h"
+#include <cmath>
 
 namespace ghmetro {
 enum class Type { Tab, Tile, Feature, Detail, Brand, Hint, CurrentTab };
@@ -183,6 +184,43 @@ inline void Caption(const D2D1_RECT_F& r, float textTop, bool gameArt)
     gradient->SetOpacity(gameArt ? 1.f : .90f);
     g_ghUi.dc->FillRectangle(r,gradient.get());
 }
+// The 96 px icon is suitable for small tiles. Draw the wide System feature's
+// larger gear as a cached D2D path so its teeth and inner ring stay crisp.
+inline void SystemGear(float x, float y, float size, float unit, unsigned tone)
+{
+    auto* dc = g_ghUi.dc;
+    auto& gear = g_ghUi.dashboardGear;
+    if (!gear) {
+        GhCom<ID2D1Factory> factory;
+        GhCom<ID2D1GeometrySink> sink;
+        dc->GetFactory(factory.put());
+        if (!factory || FAILED(factory->CreatePathGeometry(gear.put())) || FAILED(gear->Open(sink.put()))) return;
+        constexpr float radii[] = {.78f,.78f,1.f,1.f,.78f};
+        constexpr float steps[] = {-.5f,-.32f,-.21f,.21f,.32f};
+        for (int tooth=0;tooth<9;++tooth) {
+            for (int k=0;k<5;++k) {
+                const float angle = (tooth+steps[k])*6.2831853f/9.f;
+                const auto point = D2D1::Point2F(radii[k]*std::cos(angle),radii[k]*std::sin(angle));
+                if (tooth==0 && k==0) sink->BeginFigure(point,D2D1_FIGURE_BEGIN_FILLED);
+                else sink->AddLine(point);
+            }
+        }
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (FAILED(sink->Close())) { gear.reset(); return; }
+    }
+    D2D1_MATRIX_3X2_F saved;
+    dc->GetTransform(&saved);
+    const auto scale = D2D1::Matrix3x2F::Scale(size*.38f,size*.38f);
+    const auto move = D2D1::Matrix3x2F::Translation(x,y);
+    dc->SetTransform(scale*move*saved);
+    if (auto* brush = Brush(Color(GH_ROLE_TEXT_ON_SEL))) dc->FillGeometry(gear.get(),brush);
+    dc->SetTransform(saved);
+    const auto hub = D2D1::Ellipse(D2D1::Point2F(x,y),size*.162f,size*.162f);
+    if (auto* brush = Brush(Mix(tone,Color(GH_ROLE_BG),24))) dc->FillEllipse(hub,brush);
+    if (auto* brush = Brush(Color(GH_ROLE_ACCENT),.85f))
+        dc->DrawEllipse(hub,brush,2.f*unit);
+}
+
 inline void Tile(const GhDashboardPageContext& vm, const GhMetroFrame& f, const GhMetroTile& tile, bool active = true)
 {
     using enum GhDashboardAction;
@@ -220,7 +258,7 @@ inline void Tile(const GhDashboardPageContext& vm, const GhMetroFrame& f, const 
             for (float k : {.69f,.93f,1.14f})
                 g_ghUi.dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x,y),k*size,k*size),edge,1.5f*s);
         }
-        GhMetroTileGlyph(D2D1::RectF(x-size*.5f,y-size*.5f,x+size*.5f,y+size*.5f),face.glyph);
+        SystemGear(x,y,size,s,tone);
         g_ghUi.dc->PopAxisAlignedClip();
         const auto label = D2D1::RectF(r.left+22.f*s,r.bottom-115.f*fs,r.right-22.f*s,r.bottom-56.f*fs);
         Text(face.label,Type::Feature,label,Color(GH_ROLE_TEXT_ON_SEL));
@@ -345,6 +383,8 @@ inline void Page(const GhDashboardPageContext& vm)
         const auto peek = Rect(f.peek);
         const float cx = (peek.left+peek.right)*.5f, cy=(peek.top+peek.bottom)*.5f;
         GhUiFocusPaint hover(ghuimotion::Part::Tab,120,peek,false);
+        if (auto* b = Brush(Color(GH_ROLE_BG),.83f))
+            g_ghUi.dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx,cy),20.f*s,20.f*s),b);
         if (auto* b = Brush(Color(GH_ROLE_TEXT_ON_BG),.94f)) {
             g_ghUi.dc->DrawLine(D2D1::Point2F(cx-5*s,cy-10*s),D2D1::Point2F(cx+5*s,cy),b,2.4f*s);
             g_ghUi.dc->DrawLine(D2D1::Point2F(cx+5*s,cy),D2D1::Point2F(cx-5*s,cy+10*s),b,2.4f*s);

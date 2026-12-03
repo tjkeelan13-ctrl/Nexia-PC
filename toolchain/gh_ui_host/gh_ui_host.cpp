@@ -1203,16 +1203,12 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
         GhMetroMenu metro(true);
         metro.SetRecent(recent);
         // Keep the old dashboard-games fixture as an alias for the merged Home.
-        if (page == "dashboard-transition") {
-            ghmetro::PointerFrame(metro);
-            metro.StepHub(1);
-        }
         if (page == "dashboard-system") metro.SelectHub(GhMetroHub::System,false);
         menu.SetRecent(recent);
         if (recent) menu.Apply(ghinput::Up);
         // The cover preview uses the same source-generated texture provider as
         // the picker fixtures. It exercises cropping without real game assets.
-        GhDashboardPageContext data{menu, recent ? 3 : 0, recent ? 5 : 0, recent ? 0 : -2,
+        GhDashboardPageContext data{menu, recent ? 3 : 0, recent ? 5 : 0, recent || page == "dashboard-system" ? 0 : -2,
                                     cover ? L"Orbital Relay" : recent ? L"Half-Life 2" : nullptr,
                                     cover ? L"Find your way through the abandoned relay, restore its power and bring the missing survey crew home." : recent ? L"Played today" : nullptr,
                                     cover ? 1u : 0u, &metro};
@@ -1220,6 +1216,8 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
             // Pause a real hub transition partway through for a reviewable frame.
             const auto clock = g_ghUiMotionClockPin;
             g_ghUiMotionClockPin = 0;
+            ghmetro::PointerFrame(metro);
+            metro.StepHub(1);
             ghmetro::PointerFrame(metro);
             g_ghUiMotionClockPin = 50;
             GhUiPageDashboard(data);

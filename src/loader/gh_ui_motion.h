@@ -54,7 +54,7 @@ class HubSlide {
     }
 public:
     float Offset(uint64_t revision, int direction, uint64_t now, bool animate) {
-        if (!initialized_ || !animate || now < since_) {
+        if (!initialized_ || !animate || !direction || revision < revision_ || now < since_) {
             revision_ = revision;
             since_ = now;
             from_ = 0;

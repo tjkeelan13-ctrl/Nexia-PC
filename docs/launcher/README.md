@@ -74,7 +74,7 @@ Short original focus, select, back and tab cues accompany dashboard navigation. 
 
 The My games tile uses an original AI-generated studio-style illustration of Xbox Series X, Series S and a controller. Its caption and focus ring are drawn by the dashboard.
 
-Render the empty home off-console with `GH_UI_PAGE=dashboard toolchain/gh_ui_host/build.sh nexia-console`. The `dashboard-recent` fixture exercises the Last Played fallback, and `dashboard-cover` checks the owned-art frame with a generated texture. The `dashboard-system` fixture renders System. Use `settings`, `settings-dropdown` and `settings-diagnostics` to preview the controller settings flow. Run `toolchain/test_gh_ui_dashboard.sh` for the host navigation and status checks.
+Render the empty home off-console with `GH_UI_PAGE=dashboard toolchain/gh_ui_host/build.sh nexia-console`. The `dashboard-recent` fixture exercises the Last Played fallback, and `dashboard-cover` checks the owned-art frame with a generated texture. The `dashboard-system` fixture renders System. The `dashboard-transition` fixture pauses the slide between hubs. Turning off system animations or setting `gh_ui_motion.txt` to `0` keeps hub changes and focus feedback stationary. Use `settings`, `settings-dropdown` and `settings-diagnostics` to preview the controller settings flow. Run `toolchain/test_gh_ui_dashboard.sh` for the host navigation and status checks.
 
 ## Files in this directory
 

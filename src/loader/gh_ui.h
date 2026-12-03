@@ -93,11 +93,13 @@ struct GhUiState {
     GhCom<ID2D1LinearGradientBrush> dashboardCaption;
     std::vector<std::pair<unsigned,GhCom<ID2D1LinearGradientBrush>>> dashboardSurfaces;
     GhCom<ID2D1RadialGradientBrush> consoleGlow;
+    GhCom<ID2D1PathGeometry> dashboardGear;
     GhCom<IDWriteTextFormat> dashboardFormats[7];
     float dashboardFontScale = 0.f;
     std::wstring dashboardSummaryText, dashboardSummaryFirst, dashboardSummaryRest;
     float dashboardSummaryWidth = 0.f;
     float textScale = 1.f;
+    float fontDensity = 1.f;
     float safeX = 0.f, safeY = 0.f;               // resolved safe-area inset, pixels
     bool  ready = false;
     char  themeId[32] = {};
@@ -233,6 +235,7 @@ inline bool GhUiApply(const GhTheme& t)
     g_ghUi.dashboardCaption.reset();
     g_ghUi.dashboardSurfaces.clear();
     g_ghUi.consoleGlow.reset();
+    g_ghUi.dashboardGear.reset();
     g_ghUi.dashboardFontScale = 0.f;
     for (auto& format : g_ghUi.dashboardFormats) format.reset();
     for (int i = 0; i < GH_ROLE_COUNT; ++i) {
@@ -266,9 +269,11 @@ inline bool GhUiApply(const GhTheme& t)
         useColl = (IDWriteFontCollection*)g_ghUi.themeColl.get();
     }
 
+    g_ghUi.fontDensity = std::strcmp(t.layout,"nexia-console") == 0
+        ? std::clamp((std::min)(g_ghUi.canvasW/1920.f,g_ghUi.canvasH/1080.f),.78f,1.f) : 1.f;
     for (int k = 0; k < GH_TYPE_COUNT; ++k) {
         g_ghUi.fmt[k].reset();
-        const float size = GhClampF(t.face[k].size * g_ghUi.textScale, 6.f, 220.f);
+        const float size = GhClampF(t.face[k].size * g_ghUi.textScale * g_ghUi.fontDensity, 6.f, 220.f);
         if (FAILED(g_ghUi.dw->CreateTextFormat(family.c_str(), useColl,
                                                (DWRITE_FONT_WEIGHT)t.face[k].weight,
                                                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
@@ -948,7 +953,7 @@ inline float GhUiLineHeight(int type)
 {
     const GhTheme& t = GhThemeCurrent();
     const int k = (type >= 0 && type < GH_TYPE_COUNT) ? type : GH_TYPE_ITEM;
-    return t.face[k].size * g_ghUi.textScale * 1.32f;
+    return t.face[k].size * g_ghUi.textScale * g_ghUi.fontDensity * 1.32f;
 }
 
 // ---------------------------------------------------------------------------
