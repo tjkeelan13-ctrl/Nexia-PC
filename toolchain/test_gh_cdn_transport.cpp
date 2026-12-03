@@ -141,6 +141,17 @@ static void exerciseRetryPolicy() {
     };
     assert(ghdl::cdn_get_with_retry(hosts, fallback, keepGoing) == Bytes({'B', '1'}));
     assert((attempts == std::vector<std::string>{"A", "A", "B"}));
+
+    attempts.clear();
+    assert(ghdl::cdn_get_with_retry(hosts, fetch, keepGoing, 2) == Bytes({'B', '1'}));
+    assert((attempts == std::vector<std::string>{"B"}));
+    attempts.clear();
+    auto wrap = [&](const std::string& host) {
+        mock.fail = host == "A" ? MockTransport::Fail::None : MockTransport::Fail::Get;
+        return fetch(host);
+    };
+    assert(ghdl::cdn_get_with_retry(hosts, wrap, keepGoing, 4) == Bytes({'A', '1'}));
+    assert((attempts == std::vector<std::string>{"D", "D", "E", "E", "A"}));
 }
 
 int main() {

@@ -2,6 +2,8 @@
 
 ## Experimental integration builds
 
+- Steam game installs now fetch up to four chunks concurrently, including batches of small files. The download screen reports network and disk-write rates separately. Fast downloads defaults on in the Steam library profile and respects a saved off setting.
+
 - Included Greenhouse's Steam library add-on in the signed launcher. Fresh installs can open QR sign-in at startup. In-place updates keep the saved account, and an installed Steam provider takes precedence. Games that require the separate in-game runtime can get it through Packages.
 
 ## v0.1 · In progress

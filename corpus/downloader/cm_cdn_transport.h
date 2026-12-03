@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -57,9 +58,13 @@ private:
 };
 
 template<class Get, class Cancel>
-std::vector<uint8_t> cdn_get_with_retry(const std::vector<std::string>& servers, Get get, Cancel cancelled) {
+std::vector<uint8_t> cdn_get_with_retry(const std::vector<std::string>& servers, Get get, Cancel cancelled,
+                                        size_t startHost = 0) {
     unsigned attempts = 0;
-    for (const auto& host : servers) {
+    if (startHost >= servers.size()) startHost = 0;
+    for (size_t count = 0, index = startHost; count < servers.size(); ++count) {
+        const auto& host = servers[index];
+        if (++index == servers.size()) index = 0;
         if (host.empty()) continue;
         for (unsigned onHost = 0; onHost < 2; ++onHost) {
             if (attempts == 8 || cancelled()) return {};

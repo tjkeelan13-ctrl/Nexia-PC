@@ -60,6 +60,65 @@ static void checkProviderSelection() {
     assert(!ConfigureBundledApi(noSignOut));
 }
 
+static GhAddonApi packagedTransfer;
+static unsigned transferLoads = 0;
+static const GhAddonApi* loadTestTransfer()
+{
+    ++transferLoads;
+    return &packagedTransfer;
+}
+
+static void checkGameTransfers()
+{
+    using ghsteamlib::FastDownloadsEnabled;
+    assert(FastDownloadsEnabled(true, true, {}));
+    assert(!FastDownloadsEnabled(false, true, {}));
+    assert(!FastDownloadsEnabled(true, false, "0"));
+    assert(!FastDownloadsEnabled(true, false, {}));
+    assert(!FastDownloadsEnabled(true, false, "invalid"));
+    assert(FastDownloadsEnabled(false, false, " 1\n"));
+
+    auto installed = makeProvider();
+    installed.account = [](wchar_t* label, uint32_t) -> uint32_t { label[0] = L'a'; return 1; };
+    packagedTransfer = installed;
+    assert(ghsteamlib::ConfigureBundledApi(packagedTransfer));
+    packagedTransfer.parallelGameDownloads = 1;
+    packagedTransfer.acquireCancels = 1;
+
+    auto chosen = [&](const char* package, bool fast) {
+        return &ghsteamlib::GameTransfer(installed, package, fast, loadTestTransfer);
+    };
+    assert(chosen("steam-runtime", false) == &installed);
+    assert(chosen("unrelated", true) == &installed);
+    installed.parallelGameDownloads = 1;
+    assert(chosen("steam-runtime", true) == &installed);
+    installed.parallelGameDownloads = 0;
+    installed.service = nullptr;
+    assert(chosen("steam-runtime", true) == &installed);
+    installed.service = "steam-runtime";
+    assert(transferLoads == 0);
+
+    // Simulate an old upstream binary. Bytes beyond its struct are not capabilities.
+    installed.size = offsetof(GhAddonApi, parallelGameDownloads);
+    installed.parallelGameDownloads = 1;
+    assert(chosen("steam", true) == &packagedTransfer);
+    assert(chosen("steam-runtime", true) == &packagedTransfer);
+    assert(std::strcmp(installed.service, "steam-runtime") == 0);
+    assert(!GH_ADDON_HAS(&installed, acquireCancels) && GH_ADDON_HAS(&packagedTransfer, acquireCancels));
+    packagedTransfer.parallelGameDownloads = 0;
+    assert(chosen("steam-runtime", true) == &installed);
+    packagedTransfer.parallelGameDownloads = 1;
+    packagedTransfer.acquireCancels = 0;
+    assert(chosen("steam-runtime", true) == &installed);
+    packagedTransfer.acquireCancels = 1;
+    packagedTransfer.account = [](wchar_t* label, uint32_t) -> uint32_t { label[0] = L'b'; return 1; };
+    assert(chosen("steam-runtime", true) == &installed);
+    installed.account = [](wchar_t*, uint32_t) -> uint32_t { return 0; };
+    assert(chosen("steam-runtime", true) == &installed);
+    assert(&ghsteamlib::GameTransfer(installed, "steam-runtime", true,
+                                     []() -> const GhAddonApi* { return nullptr; }) == &installed);
+}
+
 static void checkSavedLoginResults() {
     for (int transient : {0, 2, 3, 10, 84}) assert(!ghdl::saved_login_needs_qr(transient));
     for (int rejected : {5, 26, 27}) assert(ghdl::saved_login_needs_qr(rejected));
@@ -81,6 +140,7 @@ static int pressB(const wchar_t* title, const uint8_t* modules, int size,
 
 int wmain(int argc, wchar_t** argv) {
     checkProviderSelection();
+    checkGameTransfers();
     checkSavedLoginResults();
     assert(argc == 3);
     // Never read an existing user's desktop or console data.
@@ -118,6 +178,7 @@ int wmain(int argc, wchar_t** argv) {
 #else
 int main() {
     checkProviderSelection();
+    checkGameTransfers();
     checkSavedLoginResults();
     std::puts("Steam source selection and saved-session result tests passed.");
 }

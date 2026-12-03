@@ -23,6 +23,7 @@
 //
 // Build: toolchain/build-addon.sh --steam corpus/addons/steam/steam_addon.cpp OUT.dll
 #include "cm_downloader.h"               // namespace ghdl (WinHTTP + Winsock + BCrypt + zlib)
+#include "cm_transfer_metrics.h"
 #include "cm_workshop.h"                 // ghdl::Workshop* (PublishedFile.* over the same CM session)
 extern "C" {
 #include "qrcodegen.h"
@@ -364,8 +365,12 @@ static uint32_t NameFor(uint32_t app, wchar_t* buf, uint32_t cap)
     return 0;
 }
 
-static void DlProgress(void*, const char* phase, int percent, int fdone, int ftot, unsigned long long bytes)
+static void DlProgress(void* ctx, const char* phase, int percent, int fdone, int ftot, unsigned long long bytes)
 {
+    if (ctx && GH_HOST_HAS(g_host, downloadMetrics)) {
+        const auto totals = static_cast<const ghdl::TransferMetrics*>(ctx)->Read(GetTickCount64());
+        g_host->downloadMetrics(totals.networkBytes, totals.installedBytes, totals.elapsedMs);
+    }
     if (GH_HOST_HAS(g_host, progressFiles)) g_host->progressFiles(W(phase).c_str(), percent, fdone, ftot, bytes);
     else if (GH_HOST_HAS(g_host, progress)) g_host->progress(W(phase).c_str(), (uint64_t)percent, 100);
 }
@@ -387,7 +392,9 @@ static int Acquire(const GhAddonRow* row, int mode)
         Scrub(c.token); return 0;
     }
     const bool verify = mode == GH_ACQ_VERIFY;
-    DlProgress(nullptr, "starting", 0, 0, 0, 0);
+    ghdl::TransferMetrics transfer(GetTickCount64());
+    auto* metrics = GH_HOST_HAS(g_host, downloadMetrics) ? &transfer : nullptr;
+    DlProgress(metrics, "starting", 0, 0, 0, 0);
     char br[72] = {};
     std::string branch = "public";
     if (GH_HOST_HAS(g_host, steamBranch) && g_host->steamBranch(row->app, br, sizeof br)) branch = br;
@@ -404,8 +411,8 @@ static int Acquire(const GhAddonRow* row, int mode)
     ghdl::g_cancelFn = HostCancelled;
     const bool reuseCdnConnection = GH_HOST_HAS(g_host, steamFastDownloads) && g_host->steamFastDownloads();
     if (reuseCdnConnection) Log("reusing the CDN connection for game chunks");
-    int rc = ghdl::DownloadApp(row->app, dir, branch, c.token, c.sid, c.account, DlProgress, nullptr,
-                               verify, reuseCdnConnection);
+    int rc = ghdl::DownloadApp(row->app, dir, branch, c.token, c.sid, c.account, DlProgress, metrics,
+                               verify, reuseCdnConnection, metrics);
     ghdl::g_cancelFn = nullptr;
     Scrub(c.token);
     if (rc != 0 && HostCancelled()) {
@@ -582,6 +589,8 @@ extern "C" __declspec(dllexport) int GhAddonInit(const GhHostApi* host, uint32_t
     }
     if (out->size >= offsetof(GhAddonApi, acquireCancels) + sizeof(out->acquireCancels))
         out->acquireCancels = 1;
+    if (out->size >= offsetof(GhAddonApi, parallelGameDownloads) + sizeof(out->parallelGameDownloads))
+        out->parallelGameDownloads = 1;
     Log(std::string("GhAddonInit ok (host ") + (GH_HOST_HAS(host, signInScreen) ? "has" : "LACKS") + " signInScreen)");
     return 0;
 }

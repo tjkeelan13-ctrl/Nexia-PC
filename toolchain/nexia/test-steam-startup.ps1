@@ -1,6 +1,6 @@
 # Exercise the verified Linux-staged DLL on the native Windows signing runner.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Stage)
+param([Parameter(Mandatory)][string]$Stage, [string]$TransferZlibArchive)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -39,6 +39,9 @@ try {
         }
     } finally {
         $rule | Remove-NetFirewallRule
+    }
+    if ($TransferZlibArchive) {
+        & python "$PSScriptRoot/test-steam-transfer.py" --build-msvc $TransferZlibArchive
     }
 } finally {
     Pop-Location

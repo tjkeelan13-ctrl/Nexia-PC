@@ -30,7 +30,10 @@
 #include <vector>
 #include <algorithm>
 #include <memory>
+#include <unordered_map>
 #include "cm_cdn_transport.h"
+#include "cm_chunk_pipeline.h"
+#include "cm_transfer_metrics.h"
 #include "cm_saved_login.h"
 #include "zlib.h"
 
@@ -283,12 +286,38 @@ inline bool raw_inflate(const uint8_t* in,size_t inlen,size_t hint,Bytes& out){
     do{ r=inflate(&s,Z_NO_FLUSH); if(s.avail_out==0&&r!=Z_STREAM_END){size_t u=out.size();out.resize(out.size()*2);s.next_out=out.data()+u;s.avail_out=(uInt)(out.size()-u);} }while(r==Z_OK);
     size_t prod=out.size()-s.avail_out; inflateEnd(&s); if(r!=Z_STREAM_END)return false; out.resize(prod); return true;
 }
-inline bool unzip_first(const Bytes& zip,Bytes& out){
+// For downloaded game chunks the manifest gives the exact decoded size. Keep
+// deflate within that allocation even if the ZIP entry's size is incorrect.
+inline bool inflate_chunk(const uint8_t* input, uint32_t length, uint32_t expected, Bytes& out) {
+    if (!expected || expected == UINT32_MAX) return false;
+    out.resize(static_cast<size_t>(expected) + 1);
+    z_stream stream{};
+    stream.next_in = const_cast<Bytef*>(input);
+    stream.avail_in = length;
+    stream.next_out = out.data();
+    stream.avail_out = expected + 1;
+    if (inflateInit2(&stream, -MAX_WBITS) != Z_OK) return false;
+    const int result = inflate(&stream, Z_FINISH);
+    const bool matches = result == Z_STREAM_END && stream.total_out == expected;
+    inflateEnd(&stream);
+    if (!matches) { out.clear(); return false; }
+    out.resize(expected);
+    return true;
+}
+inline bool unzip_first(const Bytes& zip,Bytes& out,uint32_t expected=0){
     if(zip.size()<30||zip[0]!=0x50||zip[1]!=0x4b||zip[2]!=0x03||zip[3]!=0x04)return false;
     uint16_t method; memcpy(&method,&zip[8],2); uint32_t comp,uncomp; memcpy(&comp,&zip[18],4); memcpy(&uncomp,&zip[22],4);
     uint16_t fnl,exl; memcpy(&fnl,&zip[26],2); memcpy(&exl,&zip[28],2); size_t data=30+(size_t)fnl+exl;
-    if(data+comp>zip.size())return false;
-    if(method==0){out.assign(zip.begin()+data,zip.begin()+data+comp);return true;} if(method==8)return raw_inflate(&zip[data],comp,uncomp,out); return false;
+    if(data>zip.size() || comp>zip.size()-data)return false;
+    if(expected && uncomp && uncomp!=expected)return false;
+    if(method==0){
+        if(expected && comp!=expected)return false;
+        out.assign(zip.begin()+data,zip.begin()+data+comp);
+        return true;
+    }
+    if(method!=8)return false;
+    const uint8_t* input=zip.data()+data;
+    return expected ? inflate_chunk(input,comp,expected,out) : raw_inflate(input,comp,uncomp,out);
 }
 // One-shot zstd of an exact [src,src+slen) slice. ZSTD_decompress accepts
 // concatenated frames, which is what SteamKit/JavaSteam feed it (the whole
@@ -299,7 +328,8 @@ inline bool zstd_slice(const uint8_t* src,size_t slen,uint32_t want,Bytes& out){
     size_t r=ZSTD_decompress(out.data(),want,src,slen);
     return !ZSTD_isError(r) && r==want;
 }
-inline bool decode_chunk(const Bytes& enc,const uint8_t depotkey[32],uint32_t cb_original,Bytes& out){
+inline bool decode_chunk(const Bytes& enc,const uint8_t depotkey[32],uint32_t cb_original,Bytes& out,bool boundZip=false){
+    if (boundZip && !cb_original) return false;
     Bytes cont; if(!sym_decrypt(depotkey,enc,cont)) return false;
     auto mag4=[&](){ if(cont.size()<4) return std::string("n=")+std::to_string(cont.size()); char b[16]; sprintf(b,"%02x%02x%02x%02x",cont[0],cont[1],cont[2],cont[3]); return std::string(b); };
     if(cont.size()>=4 && cont[0]=='V'&&cont[1]=='S'&&cont[2]=='Z'&&cont[3]=='a'){   // zstd (SteamKit VZstdUtil)
@@ -310,7 +340,7 @@ inline bool decode_chunk(const Bytes& enc,const uint8_t depotkey[32],uint32_t cb
         bool zsv = n>=23 && cont[n-3]=='z' && cont[n-2]=='s' && cont[n-1]=='v';
         bool zv  = n>=14 && cont[n-2]=='z' && cont[n-1]=='v';
         if(zsv && zstd_slice(cont.data()+8, n-8-15, cb_original, out)) return true;
-        if(zv  && zstd_slice(cont.data()+8, n-8-10, cb_original, out)) return true;
+        if(zv && n>=18 && zstd_slice(cont.data()+8, n-8-10, cb_original, out)) return true;
         if(zv  && zstd_slice(cont.data()+4, n-4-10, cb_original, out)) return true;
         size_t z=0; bool found=false;
         for(size_t i=0;i+4<=n;i++){ if(cont[i]==0x28&&cont[i+1]==0xb5&&cont[i+2]==0x2f&&cont[i+3]==0xfd){z=i;found=true;break;} }
@@ -323,7 +353,8 @@ inline bool decode_chunk(const Bytes& enc,const uint8_t depotkey[32],uint32_t cb
         ghlog("zstd fail mag="+mag4()+" n="+std::to_string(n)+" want="+std::to_string(cb_original)+" zsv="+std::to_string(zsv));
         return false;
     }
-    if(cont.size()>=4 && cont[0]==0x50&&cont[1]==0x4b&&cont[2]==0x03&&cont[3]==0x04) return unzip_first(cont,out);  // legacy ZIP/deflate
+    if(cont.size()>=4 && cont[0]==0x50&&cont[1]==0x4b&&cont[2]==0x03&&cont[3]==0x04)
+        return unzip_first(cont,out,boundZip ? cb_original : 0);
     if(cont.size()>=22 && cont[0]=='V'&&cont[1]=='Z'){                              // LZMA-alone
         out.resize(cb_original);
         size_t destLen=cb_original, srcLen=cont.size()-22;                          // body = cont[12 .. size-10)
@@ -334,7 +365,7 @@ inline bool decode_chunk(const Bytes& enc,const uint8_t depotkey[32],uint32_t cb
     }
     // Uncompressed chunk (decrypted payload IS the bytes). Some depot files store
     // already-packed PEs this way; treating them as unknown left a 0-byte dest.
-    if(cb_original && cont.size()==cb_original){ out=cont; return true; }
+    if(cb_original && cont.size()==cb_original){ out=std::move(cont); return true; }
     ghlog("decode unknown mag="+mag4()+" n="+std::to_string(cont.size())+" want="+std::to_string(cb_original));
     return false;
 }
@@ -718,11 +749,14 @@ inline int ListOwnedGames(uint64_t sid,const std::string& token,const std::strin
 struct WinHttpCdnTransport {
     using Handle = HINTERNET;
     bool legacy;
+    size_t bodyLimit = SIZE_MAX;
+    const std::atomic<bool>* stop = nullptr;
+    TransferMetrics* metrics = nullptr;
 
     Handle openSession() {
         Handle session = WinHttpOpen(L"gh", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
         // A stall must eventually advance to the next host.
-        if (session) WinHttpSetTimeouts(session, 15000, 15000, 30000, 60000);
+        if (session) WinHttpSetTimeouts(session, 15000, 15000, 30000, stop ? 15000 : 60000);
         return session;
     }
     Handle connect(Handle session, const std::wstring& host) {
@@ -749,11 +783,14 @@ struct WinHttpCdnTransport {
             status != 200) return {};
 
         Bytes body;
+        if (bodyLimit != SIZE_MAX) body.reserve(bodyLimit);
         uint8_t buffer[16384];
         DWORD received = 0;
         // ReadData until EOF. QueryDataAvailable can report zero before a chunk is complete.
-        while (WinHttpReadData(request.get(), buffer, sizeof(buffer), &received)) {
+        while ((!stop || !stop->load()) && WinHttpReadData(request.get(), buffer, sizeof(buffer), &received)) {
             if (!received) return body;
+            if (metrics) metrics->AddNetworkBytes(received);
+            if (received > bodyLimit - body.size()) return {};
             body.insert(body.end(), buffer, buffer + received);
         }
         // Legacy callers validate what they received. The reusable path retries
@@ -772,12 +809,15 @@ inline Bytes http_fetch(const std::wstring& host, const std::wstring& path) {
 }
 
 inline Bytes http_fetch_retry(const std::vector<std::string>& servers, const char* path,
-                              WinHttpCdnConnection* chunks = nullptr) {
+                              TransferMetrics* metrics = nullptr) {
     if (!path) return {};
     const auto widePath = towide(path);
     return cdn_get_with_retry(servers, [&](const std::string& host) {
         const auto wideHost = towide(host);
-        return chunks ? chunks->get(wideHost, widePath) : http_fetch(wideHost, widePath);
+        WinHttpCdnTransport transport{true};
+        transport.metrics = metrics;
+        WinHttpCdnConnection request(transport);
+        return request.get(wideHost, widePath);
     }, cancelled);
 }
 inline uint32_t adler32_buf(const uint8_t* d,size_t n){
@@ -836,20 +876,29 @@ inline uint64_t existing_size(const std::wstring& path){
 }
 // Same dest path can appear twice (two depots, or a stub + a real mapping). Keep
 // the mapping with more chunks so a later empty CREATE_ALWAYS cannot wipe a PE.
-inline void merge_file_entries(std::vector<FileEntry>& files){
-    std::vector<FileEntry> out;
-    for(auto& fe:files){
-        std::string key=fe.name; for(char& ch:key){ if(ch=='/')ch='\\'; if(ch>='A'&&ch<='Z')ch=(char)(ch-'A'+'a'); }
-        size_t hit=(size_t)-1;
-        for(size_t i=0;i<out.size();i++){
-            std::string k=out[i].name; for(char& ch:k){ if(ch=='/')ch='\\'; if(ch>='A'&&ch<='Z')ch=(char)(ch-'A'+'a'); }
-            if(k==key){ hit=i; break; }
+inline void merge_file_entries(std::vector<FileEntry>& files) {
+    std::unordered_map<std::string, size_t> destinations;
+    destinations.reserve(files.size());
+    size_t unique = 0;
+    for (size_t i = 0; i < files.size(); ++i) {
+        auto& entry = files[i];
+        std::string path = entry.name;
+        for (char& ch : path) {
+            if (ch == '/') ch = '\\';
+            if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
         }
-        if(hit==(size_t)-1){ out.push_back(std::move(fe)); continue; }
-        if(fe.chunks.size()>out[hit].chunks.size() || (fe.chunks.size()==out[hit].chunks.size() && fe.size>out[hit].size))
-            out[hit]=std::move(fe);
+        const auto [position, inserted] = destinations.emplace(std::move(path), unique);
+        if (inserted) {
+            if (i != unique) files[unique] = std::move(entry);
+            ++unique;
+        } else {
+            auto& kept = files[position->second];
+            if (entry.chunks.size() > kept.chunks.size() ||
+                (entry.chunks.size() == kept.chunks.size() && entry.size > kept.size))
+                kept = std::move(entry);
+        }
     }
-    files.swap(out);
+    files.resize(unique);
 }
 
 typedef void(*ShaTickFn)(void* ctx, uint64_t hashed, uint64_t total);
@@ -891,17 +940,73 @@ inline bool sha1_path_range(const std::wstring& path, uint64_t off, uint64_t len
     CloseHandle(h);
     return ok;
 }
-inline void write_install_marker(const std::wstring& outdir, uint32_t app, bool complete){
-    std::wstring dir=outdir;
-    if(!dir.empty() && dir.back()!=L'\\' && dir.back()!=L'/') dir+=L'\\';
-    std::wstring p=dir+L"gh_install.txt";
-    char buf[80]; int n=sprintf(buf,"app=%u\ncomplete=%u\n",app, complete?1u:0u);
-    HANDLE h=CreateFileW(p.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
-    if(h!=INVALID_HANDLE_VALUE){ DWORD w=0; WriteFile(h,buf,(DWORD)n,&w,nullptr); CloseHandle(h); }
+inline bool completed_install(const std::wstring& outdir, uint32_t app) {
+    const std::wstring path = outdir + L"\\gh_install.txt";
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    char text[81];
+    DWORD size = 0;
+    bool read = ReadFile(file, text, sizeof(text), &size, nullptr) != FALSE;
+    CloseHandle(file);
+    const std::string expected = "app=" + std::to_string(app) + "\ncomplete=1\n";
+    return read && size == expected.size() && memcmp(text, expected.data(), size) == 0;
+}
+// Keep the previous marker visible until the replacement is complete. A failed
+// final update therefore still identifies the game as resumable to the launcher.
+inline bool write_install_marker(const std::wstring& outdir, uint32_t app, bool complete) {
+    const std::wstring path = outdir + L"\\gh_install.txt";
+    const std::wstring tmp = path + L".tmp." + std::to_wstring(GetCurrentThreadId());
+    const std::string text = "app=" + std::to_string(app) + (complete ? "\ncomplete=1\n" : "\ncomplete=0\n");
+    HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    bool ok = WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) && written == text.size();
+    if (!CloseHandle(file)) ok = false;
+    if (ok) ok = MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+    if (!ok) DeleteFileW(tmp.c_str());
+    return ok;
 }
 
+using ChunkFetchFn = Bytes(*)(void*, size_t, uint32_t, const Chunk&, size_t, const std::atomic<bool>&);
+
+struct ParallelDepotFetch {
+    struct Lane {
+        WinHttpCdnTransport transport{false};
+        WinHttpCdnConnection connection{transport};
+        size_t preferredHost = 0;
+    };
+    std::array<Lane,kChunkLaneCount> lanes;
+    const std::vector<std::string>& servers;
+    TransferMetrics* metrics;
+
+    ParallelDepotFetch(const std::vector<std::string>& hosts, TransferMetrics* counters)
+        : servers(hosts), metrics(counters) {}
+
+    static Bytes read(void* context, size_t laneId, uint32_t depot, const Chunk& chunk,
+                      size_t limit, const std::atomic<bool>& stop) {
+        auto& self = *static_cast<ParallelDepotFetch*>(context);
+        auto& lane = self.lanes[laneId];
+        lane.transport.bodyLimit = limit;
+        lane.transport.stop = &stop;
+        lane.transport.metrics = self.metrics;
+        const auto path = towide("/depot/" + std::to_string(depot) + "/chunk/" +
+                                 hex_bytes(chunk.sha.data(), chunk.sha.size()));
+        return cdn_get_with_retry(self.servers, [&](const std::string& host) {
+            auto body = lane.connection.get(towide(host), path);
+            // After a failed CDN, keep the working host for subsequent chunks.
+            if (!body.empty()) lane.preferredHost = static_cast<size_t>(&host - self.servers.data());
+            return body;
+        }, [&] { return stop.load(); }, lane.preferredHost);
+    }
+};
+
 struct RepairCtx {
-    WinHttpCdnConnection* chunkConnection=nullptr;
+    ChunkPipeline* pipeline=nullptr;
+    ChunkFetchFn fetchChunk=nullptr;
+    void* fetchContext=nullptr;
+    TransferMetrics* metrics=nullptr;
+    bool verifyExisting=false;
     uint32_t depot=0;
     const Bytes* key=nullptr;
     const std::vector<std::string>* servers=nullptr;
@@ -916,11 +1021,13 @@ struct RepairCtx {
     unsigned long long* totbytes=nullptr;
     bool* disk_full=nullptr;
 };
+inline int transfer_percent(int completed, int total) {
+    if (total <= 0) return 2;
+    const int64_t percent = 2 + (int64_t(completed) * 97) / total;
+    return static_cast<int>((std::clamp)(percent, int64_t(2), int64_t(99)));
+}
 inline int repair_pct(const RepairCtx& x){
-    if(!x.nchunks || !x.totalChunks) return 99;
-    int pct=2 + ((*x.nchunks)*97)/x.totalChunks;
-    if(pct<2) pct=2; if(pct>99) pct=99;
-    return pct;
+    return transfer_percent(x.nchunks ? *x.nchunks : 0, x.totalChunks);
 }
 inline void repair_cb(const RepairCtx& x, const char* ph){
     if(x.cb) x.cb(x.cbctx, ph, repair_pct(x), x.nfiles?*x.nfiles:0, x.totalFiles, x.totbytes?*x.totbytes:0);
@@ -931,16 +1038,110 @@ inline void sha_tick_repair(void* p, uint64_t, uint64_t){
 }
 inline bool fetch_decode_chunk(uint32_t depot, const Bytes& key, const Chunk& ck,
                                const std::vector<std::string>& servers, Bytes& raw,
-                               WinHttpCdnConnection* chunkConnection=nullptr){
+                               TransferMetrics* metrics=nullptr){
     if(key.size()!=32 || ck.sha.empty()) return false;
     char sh[64]={0}; for(size_t i=0;i<ck.sha.size() && i<20;i++) sprintf(sh+i*2,"%02x",ck.sha[i]);
     char cp[128]; sprintf(cp,"/depot/%u/chunk/%s",depot,sh);
-    Bytes enc=http_fetch_retry(servers,cp,chunkConnection);
+    Bytes enc=http_fetch_retry(servers,cp,metrics);
     if(enc.empty()||!decode_chunk(enc,key.data(),ck.cb_original,raw)) return false;
     uint8_t dg[20]; bool shaOk=sha1_hash(raw,dg)&&ck.sha.size()==20&&memcmp(dg,ck.sha.data(),20)==0;
     uint32_t ad=adler32_buf(raw.data(),raw.size());
     bool adlerOk=ck.crc && ad==ck.crc;
     return shaOk || adlerOk;
+}
+
+// Steam normally supplies the encrypted wire size. Allow one IV and one block
+// of AES padding for manifests that describe the compressed plaintext instead.
+inline size_t chunk_wire_limit(const Chunk& chunk) {
+    if (chunk.sha.size() != 20 || !chunk.cb_original || chunk.cb_original > kExceptionalChunkLimit ||
+        chunk.cb_compressed > kExceptionalChunkLimit) return 0;
+    if (!chunk.cb_compressed) // older manifests omit this hint
+        return chunk.cb_original > kChunkWireLimit ? kExceptionalChunkLimit : kChunkWireLimit;
+    return (std::min)(kExceptionalChunkLimit, static_cast<size_t>(chunk.cb_compressed) + 32);
+}
+
+inline bool parallel_chunk_order(const FileEntry& file, std::vector<const Chunk*>& order) {
+    if (file.size > INT64_MAX) return false;
+    order.clear();
+    order.reserve(file.chunks.size());
+    for (const auto& chunk : file.chunks) order.push_back(&chunk);
+    std::sort(order.begin(), order.end(), [](const Chunk* a, const Chunk* b) { return a->offset < b->offset; });
+    uint64_t next = 0;
+    for (const Chunk* chunk : order) {
+        if (chunk->offset != next || chunk->cb_original > file.size - next || !chunk_wire_limit(*chunk))
+            return false;
+        next += chunk->cb_original;
+    }
+    return next == file.size;
+}
+
+inline bool decode_verified_chunk(const Chunk& chunk, const Bytes& key, const Bytes& encrypted, Bytes& raw) {
+    if (key.size() != 32 || encrypted.empty() || encrypted.size() > chunk_wire_limit(chunk)) return false;
+    if (!decode_chunk(encrypted, key.data(), chunk.cb_original, raw, true) || raw.size() != chunk.cb_original) return false;
+    uint8_t digest[20];
+    return sha1_hash(raw, digest) && memcmp(digest, chunk.sha.data(), sizeof(digest)) == 0;
+}
+
+inline bool commit_chunk(HANDLE file, const Chunk& chunk, const Bytes& raw, RepairCtx& ctx) {
+    LARGE_INTEGER pos;
+    pos.QuadPart = static_cast<LONGLONG>(chunk.offset);
+    DWORD written = 0;
+    if (raw.size() != chunk.cb_original || !SetFilePointerEx(file, pos, nullptr, FILE_BEGIN)) return false;
+    const BOOL ok = WriteFile(file, raw.data(), static_cast<DWORD>(raw.size()), &written, nullptr);
+    if (!ok || written != raw.size()) {
+        const DWORD error = ok ? ERROR_WRITE_FAULT : GetLastError();
+        ghlog_always("chunk write failed err=" + std::to_string(error));
+        if (error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL) {
+            if (ctx.disk_full) *ctx.disk_full = true;
+            repair_cb(ctx, "storage full");
+        }
+        return false;
+    }
+    if (ctx.totbytes) *ctx.totbytes += written;
+    if (ctx.metrics) ctx.metrics->AddInstalledBytes(written);
+    if (ctx.nchunks) ++*ctx.nchunks;
+    return true;
+}
+
+inline bool poll_transfer(RepairCtx& ctx, const char* phase, DWORD& lastTick) {
+    const DWORD now = GetTickCount();
+    const bool full = ctx.disk_full && *ctx.disk_full;
+    if (now - lastTick >= 150) {
+        repair_cb(ctx, full ? "storage full" : phase);
+        lastTick = now;
+    }
+    return cancelled() || full;
+}
+
+inline bool transfer_file_chunks(HANDLE handle, const std::vector<const Chunk*>& order,
+                                 uint64_t before, RepairCtx& ctx) {
+    if (!ctx.key || ctx.key->size() != 32 || !ctx.fetchChunk) return false;
+    const char* phase = ctx.verify ? "repairing" : "downloading";
+    auto prepare = [&](size_t i) -> size_t {
+        const Chunk& chunk = *order[i];
+        if (before != UINT64_MAX && chunk.offset + chunk.cb_original <= before) {
+            uint8_t digest[20];
+            if (sha1_handle_range(handle, chunk.offset, chunk.cb_original, digest) &&
+                memcmp(digest, chunk.sha.data(), sizeof(digest)) == 0) {
+                if (ctx.nchunks) ++*ctx.nchunks;
+                if (ctx.totbytes) *ctx.totbytes += chunk.cb_original;
+                return 0;
+            }
+        }
+        return chunk_reservation(chunk_wire_limit(chunk), chunk.cb_original);
+    };
+    auto fetch = [&](size_t lane, size_t i, size_t, const std::atomic<bool>& stop) {
+        const Chunk& chunk = *order[i];
+        return ctx.fetchChunk(ctx.fetchContext, lane, ctx.depot, chunk, chunk_wire_limit(chunk), stop);
+    };
+    auto consume = [&](size_t i, const Bytes& encrypted) {
+        Bytes raw;
+        return decode_verified_chunk(*order[i], *ctx.key, encrypted, raw) &&
+               commit_chunk(handle, *order[i], raw, ctx);
+    };
+    DWORD lastTick = GetTickCount();
+    auto poll = [&] { return poll_transfer(ctx, phase, lastTick); };
+    return ctx.pipeline->run(order.size(), prepare, fetch, consume, poll, kExceptionalChunkLimit);
 }
 
 // Resume: skip files whose size already matches. Partial / missing files keep
@@ -957,7 +1158,14 @@ inline bool write_or_repair_file(const FileEntry& fe, const std::wstring& full, 
     const char* busy = x.verify ? "checking files" : "downloading";
     const char* fetch_ph = x.verify ? "repairing" : "downloading";
 
-    if(!x.verify && fe.size && have==fe.size){
+    std::vector<const Chunk*> order;
+    if(x.pipeline && !parallel_chunk_order(fe,order)){
+        if(x.failures) ++*x.failures;
+        ghlog("invalid or unsupported chunk layout");
+        return false;
+    }
+    const bool checkExisting = x.verify || x.pipeline || x.verifyExisting;
+    if(!checkExisting && fe.size && have==fe.size){
         if(x.nfiles) (*x.nfiles)++;
         if(x.totbytes) *x.totbytes += fe.size;
         if(x.nchunks) *x.nchunks += (int)fe.chunks.size();
@@ -965,7 +1173,7 @@ inline bool write_or_repair_file(const FileEntry& fe, const std::wstring& full, 
         repair_cb(x, fetch_ph);
         return true;
     }
-    if(x.verify && fe.size && have==fe.size && fe.sha_content.size()==20){
+    if(checkExisting && fe.size && have==fe.size && fe.sha_content.size()==20){
         repair_cb(x, busy);
         uint8_t dg[20];
         if(sha1_path_range(full,0,fe.size,dg,&sha_tick_repair,&x) && memcmp(dg,fe.sha_content.data(),20)==0){
@@ -980,7 +1188,7 @@ inline bool write_or_repair_file(const FileEntry& fe, const std::wstring& full, 
         if(trace) trace_exe("sha_content mismatch, repairing");
         ghlog(std::string("verify mismatch ")+fe.name);
     }
-    if(fe.chunks.empty()){
+    if(fe.chunks.empty() && !x.pipeline){
         ghlog(std::string("no-chunks ")+fe.name+" size="+std::to_string(fe.size));
         if(trace) trace_exe("SKIP no-chunks");
         return true;
@@ -992,6 +1200,22 @@ inline bool write_or_repair_file(const FileEntry& fe, const std::wstring& full, 
         if(x.failures) (*x.failures)++;
         if(trace) trace_exe(std::string("OPEN fail err=")+std::to_string(err));
         return false;
+    }
+    if(x.pipeline){
+        bool complete = transfer_file_chunks(h, order, before, x);
+        if(complete && (before != fe.size || missing)){
+            LARGE_INTEGER end;
+            end.QuadPart = static_cast<LONGLONG>(fe.size);
+            complete = SetFilePointerEx(h,end,nullptr,FILE_BEGIN) && SetEndOfFile(h);
+        }
+        CloseHandle(h);
+        if(!complete){
+            if(x.failures) ++*x.failures;
+            return false;
+        }
+        if(x.nfiles) ++*x.nfiles;
+        repair_cb(x, fetch_ph);
+        return true;
     }
     int file_fail=0;
     uint64_t wrote_new=0;
@@ -1013,10 +1237,9 @@ inline bool write_or_repair_file(const FileEntry& fe, const std::wstring& full, 
             continue;
         }
         Bytes raw;
-        if(!x.key || !x.servers || !fetch_decode_chunk(x.depot,*x.key,ck,*x.servers,raw,x.chunkConnection)){
+        if(!x.key || !x.servers || !fetch_decode_chunk(x.depot,*x.key,ck,*x.servers,raw,x.metrics)){
             if(x.failures) (*x.failures)++;
             file_fail++;
-            if(x.nchunks) (*x.nchunks)++;
             ghlog(std::string("chunk fail ")+fe.name+" off="+std::to_string(ck.offset)+" want="+std::to_string(orig));
             if(trace) trace_exe(std::string("  CKfail i=")+std::to_string(ci)+" orig="+std::to_string(orig)+
                                " off="+std::to_string(ck.offset));
@@ -1026,9 +1249,10 @@ inline bool write_or_repair_file(const FileEntry& fe, const std::wstring& full, 
         SetFilePointerEx(h,li,NULL,FILE_BEGIN);
         DWORD w=0; BOOL wok=WriteFile(h,raw.data(),(DWORD)raw.size(),&w,NULL); DWORD werr=wok?0:GetLastError();
         if(x.totbytes) *x.totbytes += w;
+        if(x.metrics && wok && w==raw.size()) x.metrics->AddInstalledBytes(w);
         wrote_new+=w;
         if(have < ck.offset+(uint64_t)w) have=ck.offset+(uint64_t)w;
-        if(x.nchunks) (*x.nchunks)++;
+        if(x.nchunks && wok && w==raw.size()) (*x.nchunks)++;
         if(trace) trace_exe(std::string("  CKok i=")+std::to_string(ci)+" raw="+std::to_string(raw.size())+
                             " w="+std::to_string(w)+" off="+std::to_string(ck.offset));
         if(!wok || w!=(DWORD)raw.size()){
@@ -1053,10 +1277,12 @@ inline bool write_or_repair_file(const FileEntry& fe, const std::wstring& full, 
                         " fail="+std::to_string(file_fail));
     if(file_fail && fe.size && wrote_new<fe.size)
         ghlog(std::string("short file ")+fe.name+" wrote="+std::to_string(wrote_new)+" want="+std::to_string(fe.size));
-    if(x.nfiles) (*x.nfiles)++;
+    if(x.nfiles && !file_fail) (*x.nfiles)++;
     repair_cb(x, fetch_ph);
     return file_fail==0;
 }
+
+#include "cm_small_files.h"
 
 // One manifest into outdir over an already logged-on connection. The workshop sync
 // fetches every subscribed item this way on a single logon (one logon per item
@@ -1130,7 +1356,7 @@ inline int DownloadDepot(uint32_t app,uint32_t depot,uint64_t manifest,const std
 // full success, >0 = chunk failures, <0 = a setup failure (negated phase).
 inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string& branch,
                        const std::string& token,uint64_t token_sid,const std::string& account,
-                       ProgressFn cb,void* ctx,bool verify=false,bool reuseCdnConnection=false){
+                       ProgressFn cb,void* ctx,bool verify=false,bool reuseCdnConnection=false,TransferMetrics* metrics=nullptr){
     #define GHDL_CB(ph,pc,fd,ft,by) do{ if(cb) cb(ctx,ph,pc,fd,ft,by); }while(0)
     GHDL_CB("connecting",0,0,0,0);
     trace_exe_reset();
@@ -1213,39 +1439,66 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
     }
     GHDL_CB(verify?"checking files":"downloading",2,0,totalFiles,0);
     mkdirs(outdir+L"\\");
-    write_install_marker(outdir, app, false);
+    // A repair can stop with a corrupt file whose length already matches the
+    // manifest. A later resume must validate it, even if fast mode was turned off.
+    const bool verifyExisting = !completed_install(outdir,app);
+    if(!write_install_marker(outdir, app, false)){
+        GHDL_CB("error-install-marker",0,0,totalFiles,0);
+        closesocket(c.s); WSACleanup();
+        return -11;
+    }
     int nchunks=0,nfiles=0,failures=0; unsigned long long totbytes=0;
     bool disk_full=false;
-    WinHttpCdnTransport transport{false};
-    WinHttpCdnConnection chunks(transport);
-    for(auto& dw:work){
-        if(disk_full) break;
-        if(cancelled()){ if(!failures) failures=1; break; }
-        RepairCtx rx; rx.depot=dw.depot; rx.key=&dw.key; rx.servers=&servers; rx.verify=verify;
-        if(reuseCdnConnection) rx.chunkConnection=&chunks;
-        rx.cb=cb; rx.cbctx=ctx; rx.totalChunks=totalChunks; rx.totalFiles=totalFiles;
-        rx.nchunks=&nchunks; rx.nfiles=&nfiles; rx.failures=&failures; rx.totbytes=&totbytes; rx.disk_full=&disk_full;
-        for(auto& fe:dw.files){
+    {   // Join workers and release their WinHTTP handles before socket cleanup.
+        ParallelDepotFetch pooledFetch(servers,metrics);
+        ChunkPipeline pipeline;
+        for(auto& dw:work){
             if(disk_full) break;
             if(cancelled()){ if(!failures) failures=1; break; }
-            std::string rel=fe.name; for(char& ch:rel) if(ch=='/')ch='\\';
-            std::wstring full=outdir+L"\\"+towide(rel);
-            if(fe.flags&FLAG_DIRECTORY){ mkdirs(full+L"\\"); continue; }
-            if(fe.flags&FLAG_SYMLINK) continue;
-            size_t sl=full.find_last_of(L"\\/"); if(sl!=std::wstring::npos) mkdirs(full.substr(0,sl+1));
-            bool trace=is_20xx_exe(rel);
-            if(trace){
-                uint64_t before=existing_size(full);
-                std::string dp(full.begin(), full.end());
-                trace_exe(std::string("FILE dest=")+dp+" existing="+(before==(uint64_t)-1?"missing":std::to_string(before))+
-                          " size="+std::to_string(fe.size)+" flags="+std::to_string(fe.flags)+
-                          " nchunks="+std::to_string(fe.chunks.size()));
+            RepairCtx rx; rx.depot=dw.depot; rx.key=&dw.key; rx.servers=&servers; rx.verify=verify;
+            rx.metrics=metrics;
+            rx.verifyExisting=verifyExisting;
+            if(reuseCdnConnection){
+                rx.pipeline=&pipeline;
+                rx.fetchChunk=ParallelDepotFetch::read;
+                rx.fetchContext=&pooledFetch;
             }
-            write_or_repair_file(fe,full,rx,trace);
+            rx.cb=cb; rx.cbctx=ctx; rx.totalChunks=totalChunks; rx.totalFiles=totalFiles;
+            rx.nchunks=&nchunks; rx.nfiles=&nfiles; rx.failures=&failures; rx.totbytes=&totbytes; rx.disk_full=&disk_full;
+            for(size_t fileIndex = 0; fileIndex < dw.files.size(); ){
+                if(disk_full) break;
+                if(cancelled()){ if(!failures) failures=1; break; }
+                const size_t batched = download_small_file_batch(dw.files, fileIndex, outdir, rx);
+                if (batched) { fileIndex += batched; continue; }
+                const auto& fe = dw.files[fileIndex++];
+                std::string rel=fe.name; for(char& ch:rel) if(ch=='/')ch='\\';
+                std::wstring full=outdir+L"\\"+towide(rel);
+                if(fe.flags&FLAG_DIRECTORY){ mkdirs(full+L"\\"); continue; }
+                if(fe.flags&FLAG_SYMLINK) continue;
+                size_t sl=full.find_last_of(L"\\/"); if(sl!=std::wstring::npos) mkdirs(full.substr(0,sl+1));
+                bool trace=is_20xx_exe(rel);
+                if(trace){
+                    uint64_t before=existing_size(full);
+                    std::string dp(full.begin(), full.end());
+                    trace_exe(std::string("FILE dest=")+dp+" existing="+(before==(uint64_t)-1?"missing":std::to_string(before))+
+                              " size="+std::to_string(fe.size)+" flags="+std::to_string(fe.flags)+
+                              " nchunks="+std::to_string(fe.chunks.size()));
+                }
+                write_or_repair_file(fe,full,rx,trace);
+            }
         }
     }
-    if(!disk_full && failures==0) write_install_marker(outdir, app, true);
-    GHDL_CB(disk_full?"storage full":(failures?"error-chunks":"done"), disk_full?99:100, nfiles,totalFiles,totbytes);
+    const bool stopped = cancelled();
+    if(stopped && !failures) ++failures;
+    const bool markerFailed = !disk_full && !failures && !write_install_marker(outdir, app, true);
+    if(markerFailed) ++failures;
+    const char* phase = "done";
+    if(disk_full) phase = "storage full";
+    else if(stopped) phase = "stopped - resume available";
+    else if(markerFailed) phase = "error-install-marker";
+    else if(failures) phase = "error-chunks";
+    const int percent = failures || disk_full ? transfer_percent(nchunks,totalChunks) : 100;
+    GHDL_CB(phase,percent,nfiles,totalFiles,totbytes);
     closesocket(c.s); WSACleanup();
     trace_exe(std::string("END rc=")+std::to_string(failures)+" nfiles="+std::to_string(nfiles)+" nchunks="+std::to_string(nchunks)+" disk_full="+std::to_string(disk_full)+" verify="+std::to_string((int)verify));
     #undef GHDL_CB

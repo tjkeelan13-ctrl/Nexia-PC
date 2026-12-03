@@ -91,6 +91,12 @@ These are requirements and investigation targets, not claims that the current
 build supports the features or that any named subsystem causes the Garry's Mod
 failure.
 
+## NXP-DL-001 — Slow Steam game downloads on Series X
+
+A tester reported a sustained rate around “2 mbps” in Greenhouse and much higher throughput in desktop Steam. The game, exact display units, elapsed time and storage device were not recorded. Earlier Greenhouse builds displayed processed game data in MB/s. Inspection found sequential chunk requests and per-request connection setup. The code contains no explicit 2 Mbps bandwidth limit.
+
+The experimental downloader overlaps requests and reports received bytes, newly written bytes and elapsed time. Record those values during a direct Series X game install to establish whether the reported bottleneck persists. Host concurrency results and native package checks do not measure the Xbox network path. [Downloader and measurements](docs/steam/library-and-downloads.md#direct-downloads-in-nexia)
+
 ## NXP-PERF-001 — No reliable FPS or frame-time monitor
 
 **Source:** Hardware baseline test #003

@@ -1,0 +1,345 @@
+// Offline Windows end-to-end test. The origin serves encrypted, generated ZIP chunks on loopback.
+#include "cm_downloader.h"
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
+
+using namespace ghdl;
+
+static void require(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+static Bytes read_file(const std::string& path) {
+    std::ifstream input(path, std::ios::binary);
+    require(input.is_open(), "cannot read fixture file");
+    return Bytes(std::istreambuf_iterator<char>(input), {});
+}
+
+static void write_file(const std::string& path, const Bytes& data) {
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output.write(reinterpret_cast<const char*>(data.data()), data.size());
+    require(output.good(), "cannot write fixture file");
+}
+
+static Bytes digest(const Bytes& data) {
+    Bytes result(20);
+    require(sha1_hash(data, result.data()), "SHA-1 fixture generation failed");
+    return result;
+}
+
+static int64_t now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+struct Sample {
+    Bytes plain;
+    Chunk chunk;
+};
+
+struct Origin {
+    INTERNET_PORT port;
+    const Bytes key = Bytes(32, 0x61); // test data, generated independently of any account
+    std::array<Sample, 4> samples;
+    std::wstring scenario;
+    std::array<std::atomic<unsigned>, 4> requests{};
+    std::atomic<bool> fetching{false};
+    std::atomic<bool> unexpectedRequest{false};
+    std::atomic<int64_t> firstGetNs{0};
+    std::atomic<uint64_t> wireBytes{0};
+
+    explicit Origin(INTERNET_PORT port) : port(port) {
+        for (size_t i = 0; i < samples.size(); ++i) loadSample(i, std::to_string(i));
+    }
+
+    void loadSample(size_t i, const std::string& stem) {
+        const Bytes iv(16, 0x17);
+        auto& sample = samples[i];
+        sample.plain = read_file(stem + ".raw");
+        const auto archive = read_file(stem + ".zip");
+        Bytes mismatched;
+        require(!unzip_first(archive, mismatched, static_cast<uint32_t>(sample.plain.size() - 1)),
+                "accepted ZIP with a different declared output size");
+        Bytes wrappedIv, body;
+        require(aes256(key.data(), 0, true, nullptr, iv, wrappedIv), "cannot encode test IV");
+        require(aes256(key.data(), 1, true, iv.data(), pkcs7_pad(archive), body), "cannot encode test data");
+        wrappedIv.insert(wrappedIv.end(), body.begin(), body.end());
+        write_file(std::to_string(i) + ".chunk", wrappedIv);
+        sample.chunk.sha = digest(sample.plain);
+        sample.chunk.cb_original = static_cast<uint32_t>(sample.plain.size());
+        sample.chunk.cb_compressed = static_cast<uint32_t>(wrappedIv.size());
+    }
+
+    void begin(const wchar_t* name) {
+        scenario = name;
+        fetching = false;
+        firstGetNs = 0;
+        wireBytes = 0;
+        for (auto& count : requests) count = 0;
+    }
+
+    void expect(std::array<unsigned, 4> expected) const {
+        require(!unexpectedRequest, "requested a chunk outside the generated manifest");
+        for (size_t i = 0; i < expected.size(); ++i)
+            require(requests[i] == expected[i], "unexpected per-chunk request count");
+    }
+};
+
+struct HttpHandle {
+    HINTERNET value;
+    ~HttpHandle() { if (value) WinHttpCloseHandle(value); }
+};
+
+static Bytes fetch(void* context, size_t, uint32_t, const Chunk& chunk, size_t cap,
+                   const std::atomic<bool>& stop) {
+    auto& origin = *static_cast<Origin*>(context);
+    size_t i = 0;
+    while (i < origin.samples.size() && chunk.sha != origin.samples[i].chunk.sha) ++i;
+    if (i == origin.samples.size()) { origin.unexpectedRequest = true; return {}; }
+    ++origin.requests[i];
+    origin.fetching = true;
+
+    HttpHandle session{WinHttpOpen(L"Nexia transfer fixture", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0)};
+    if (!session.value || !WinHttpSetTimeouts(session.value, 3000, 3000, 5000, 8000)) return {};
+    HttpHandle peer{WinHttpConnect(session.value, L"127.0.0.1", origin.port, 0)};
+    if (!peer.value) return {};
+    const auto path = L"/" + origin.scenario + L"/" + std::to_wstring(i);
+    HttpHandle request{WinHttpOpenRequest(peer.value, L"GET", path.c_str(), nullptr, nullptr, nullptr, 0)};
+    DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    int64_t unset = 0;
+    origin.firstGetNs.compare_exchange_strong(unset, now_ns());
+    if (!request.value ||
+        !WinHttpSetOption(request.value, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects)) ||
+        !WinHttpSendRequest(request.value, nullptr, 0, nullptr, 0, 0, 0) ||
+        !WinHttpReceiveResponse(request.value, nullptr)) return {};
+    DWORD status = 0, size = sizeof(status);
+    if (!WinHttpQueryHeaders(request.value, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             nullptr, &status, &size, 0) || status != 200) return {};
+    Bytes bytes;
+    BYTE buffer[4096];
+    while (!stop) {
+        DWORD count = 0;
+        if (!WinHttpReadData(request.value, buffer, sizeof(buffer), &count)) return {};
+        if (!count) return bytes;
+        origin.wireBytes += count;
+        if (count > cap - bytes.size()) return {};
+        bytes.insert(bytes.end(), buffer, buffer + count);
+    }
+    return {};
+}
+
+struct Download {
+    ChunkPipeline pipeline;
+    TransferMetrics metrics{GetTickCount64()};
+    RepairCtx repair;
+    int files = 0, chunks = 0, failures = 0;
+    unsigned long long bytes = 0;
+    bool full = false;
+
+    Download(Origin& origin, int fileCount, int chunkCount) {
+        repair.pipeline = &pipeline;
+        repair.metrics = &metrics;
+        repair.fetchChunk = fetch;
+        repair.fetchContext = &origin;
+        repair.key = &origin.key;
+        repair.totalFiles = fileCount;
+        repair.totalChunks = chunkCount;
+        repair.nfiles = &files;
+        repair.nchunks = &chunks;
+        repair.failures = &failures;
+        repair.totbytes = &bytes;
+        repair.disk_full = &full;
+    }
+};
+
+static FileEntry make_entry(const std::vector<Sample>& samples, const std::string& name) {
+    FileEntry entry;
+    entry.name = name;
+    Bytes all;
+    for (const auto& sample : samples) {
+        Chunk chunk = sample.chunk;
+        chunk.offset = all.size();
+        entry.chunks.push_back(chunk);
+        all.insert(all.end(), sample.plain.begin(), sample.plain.end());
+    }
+    entry.size = all.size();
+    entry.sha_content = digest(all);
+    return entry;
+}
+
+static Origin* cancelOrigin = nullptr;
+static int check_cancel() { return cancelOrigin && cancelOrigin->fetching.load(); }
+
+static void exercise_file(Origin& origin) {
+    const auto entry = make_entry({origin.samples.begin(), origin.samples.end()}, "game.bin");
+    Bytes expected;
+    for (const auto& sample : origin.samples)
+        expected.insert(expected.end(), sample.plain.begin(), sample.plain.end());
+
+    auto run = [&](const wchar_t* name, bool verify, bool success, uint64_t newBytes) {
+        origin.begin(name);
+        Download job(origin, 1, 4);
+        job.repair.verify = verify;
+        const bool ok = write_or_repair_file(entry, L"game.bin", job.repair, false);
+        const auto finishedNs = now_ns();
+        require(ok == success && ((job.failures == 0) == success), "incorrect transfer result");
+        if (success) {
+            require(job.files == 1 && job.chunks == 4 && job.bytes == expected.size(), "incorrect progress");
+            require(read_file("game.bin") == expected, "incorrect file contents");
+        }
+        require(job.metrics.Read(GetTickCount64()).installedBytes == newBytes, "wrong installed-byte metric");
+        if (origin.scenario == L"fresh") {
+            uint64_t wire = origin.wireBytes;
+            uint64_t planned = 0;
+            for (const auto& sample : origin.samples) planned += sample.chunk.cb_compressed;
+            require(wire == planned, "loopback wire byte total differs from the served chunks");
+            double seconds = (finishedNs - origin.firstGetNs.load()) * 1e-9;
+            require(seconds > 0, "transfer clock did not advance");
+            std::printf("Loopback, first GET through verified write: %llu response bytes, %llu installed bytes, "
+                        "%.3f s, %.1f Mbit/s of response data\n",
+                        static_cast<unsigned long long>(wire), static_cast<unsigned long long>(newBytes),
+                        seconds, wire * 8.0 / seconds / 1000000.0);
+        }
+    };
+
+    run(L"fresh", false, true, expected.size()); // The origin holds chunk 0 until chunk 1 is served.
+    origin.expect({1, 1, 1, 1});
+
+    write_file("game.bin", origin.samples[0].plain);
+    run(L"resume", false, true, expected.size() - origin.samples[0].plain.size());
+    origin.expect({0, 1, 1, 1});
+
+    Bytes damaged = expected;
+    damaged[origin.samples[0].plain.size()] ^= 0x80;
+    write_file("game.bin", damaged);
+    run(L"bad", true, false, 0); // Valid fixture ciphertext for the wrong chunk.
+    origin.expect({0, 1, 0, 0});
+    require(read_file("game.bin") == damaged, "failed integrity check changed an existing file");
+
+    run(L"repair", false, true, origin.samples[1].plain.size()); // Same-size resume still verifies every chunk.
+    origin.expect({0, 1, 0, 0});
+    run(L"verified", true, true, 0);
+    origin.expect({0, 0, 0, 0});
+
+    write_file("game.bin", origin.samples[0].plain);
+    cancelOrigin = &origin;
+    g_cancelFn = check_cancel;
+    run(L"cancel", false, false, 0);
+    g_cancelFn = nullptr;
+    cancelOrigin = nullptr;
+    require(read_file("game.bin") == origin.samples[0].plain, "cancel damaged existing partial data");
+    run(L"after-cancel", false, true, expected.size() - origin.samples[0].plain.size());
+    origin.expect({0, 1, 1, 1});
+}
+
+static void exercise_small_files(Origin& origin) {
+    require(CreateDirectoryW(L"small", nullptr) != 0, "cannot create small-file directory");
+    std::vector<FileEntry> entries;
+    for (size_t i = 0; i < origin.samples.size(); ++i)
+        entries.push_back(make_entry({origin.samples[i]}, "small-" + std::to_string(i)));
+    origin.begin(L"small");
+    Download job(origin, 4, 4);
+    require(download_small_file_batch(entries, 0, L"small", job.repair) == 4, "did not batch four fresh files");
+    require(job.files == 4 && job.chunks == 4 && job.failures == 0, "incorrect small-file counts");
+    unsigned long long total = 0;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        require(read_file("small/" + entries[i].name) == origin.samples[i].plain, "small-file content mismatch");
+        total += entries[i].size;
+    }
+    require(job.bytes == total, "incorrect small-file byte count");
+    require(job.metrics.Read(GetTickCount64()).installedBytes == total, "incorrect small-file write metric");
+    origin.expect({1, 1, 1, 1});
+    origin.begin(L"existing");
+    require(download_small_file_batch(entries, 0, L"small", job.repair) == 0, "existing file entered fresh batch");
+    origin.expect({0, 0, 0, 0});
+}
+
+static void exercise_large_chunks(Origin& origin) {
+    origin.loadSample(0, "large");
+    for (bool hasSize : {true, false}) {
+        auto entry = make_entry({origin.samples[0]}, "large.bin");
+        if (!hasSize) entry.chunks.front().cb_compressed = 0;
+        origin.begin(L"large");
+        Download job(origin, 1, 1);
+        auto second = entry;
+        second.name = "large-second.bin";
+        require(download_small_file_batch({entry, second}, 0, L".", job.repair) == 0,
+                "oversized decoded chunks entered the ordinary small-file batch");
+        const auto name = hasSize ? L"known.bin" : L"unknown.bin";
+        require(write_or_repair_file(entry, name, job.repair, false), "large chunk did not install");
+        require(job.files == 1 && job.chunks == 1 && job.failures == 0 && job.bytes == entry.size,
+                "bad progress for large chunk");
+        require(read_file(hasSize ? "known.bin" : "unknown.bin") == origin.samples[0].plain,
+                "incorrect large chunk output");
+        origin.expect({1, 0, 0, 0});
+    }
+}
+
+static void exercise_markers() {
+    require(!write_install_marker(L"missing", 7, true), "succeeded writing marker into absent folder");
+    require(CreateDirectoryW(L"markers", nullptr) != 0, "cannot create marker folder");
+    require(write_install_marker(L"markers", 7, false) && !completed_install(L"markers", 7),
+            "could not record incomplete install");
+    // Deny delete sharing, so atomic promotion must fail and preserve the incomplete marker.
+    HANDLE lock = CreateFileW(L"markers\\gh_install.txt", GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    require(lock != INVALID_HANDLE_VALUE, "cannot lock install marker");
+    bool replaced = write_install_marker(L"markers", 7, true);
+    CloseHandle(lock);
+    require(!replaced && !completed_install(L"markers", 7), "failed promotion lost incomplete state");
+    require(write_install_marker(L"markers", 7, true) && completed_install(L"markers", 7),
+            "completed install marker unreadable");
+    require(!completed_install(L"markers", 8), "marker accepted another app ID");
+    lock = CreateFileW(L"markers\\gh_install.txt", GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    require(lock != INVALID_HANDLE_VALUE, "cannot lock completed marker");
+    bool readLocked = completed_install(L"markers", 7);
+    CloseHandle(lock);
+    require(!readLocked, "unreadable marker considered complete");
+}
+
+static void exercise_duplicates() {
+    FileEntry first, distinct, more, bigger, tie;
+    first.name = "A/b"; first.size = 7; first.chunks.resize(1);
+    distinct.name = "a/c";
+    more.name = "a\\B"; more.size = 1; more.chunks.resize(2);
+    bigger = more; bigger.size = 3; bigger.linktarget = "winner";
+    tie = bigger; tie.linktarget = "later";
+    std::vector<FileEntry> entries{first, distinct, more, bigger, tie};
+    merge_file_entries(entries);
+    require(entries.size() == 2 && entries[0].linktarget == "winner" && entries[1].name == "a/c",
+            "duplicate path precedence or order changed");
+    entries.clear();
+    for (unsigned i = 0; i < 4096; ++i) {
+        first.name = "Data/" + std::to_string(i);
+        more.name = "data\\" + std::to_string(i);
+        entries.push_back(first);
+        entries.push_back(more);
+    }
+    merge_file_entries(entries);
+    require(entries.size() == 4096, "lost unique paths in large manifest");
+    for (unsigned i = 0; i < entries.size(); ++i)
+        require(entries[i].name == "data\\" + std::to_string(i), "large manifest reordered or selected wrong entry");
+}
+
+int main(int argc, char** argv) {
+    try {
+        require(argc == 2, "expected loopback port");
+        const int port = std::stoi(argv[1]);
+        require(port > 0 && port <= 65535, "invalid loopback port");
+        Origin origin(static_cast<INTERNET_PORT>(port));
+        exercise_duplicates();
+        exercise_file(origin);
+        exercise_small_files(origin);
+        exercise_large_chunks(origin);
+        exercise_markers();
+        std::puts("PASS: Windows Steam parallel download, integrity, resume, cancel, ZIP/large chunks, small files, install markers and path merging");
+        return 0;
+    } catch (const std::exception& ex) {
+        std::fprintf(stderr, "Transfer fixture failed: %s\n", ex.what());
+        return 1;
+    }
+}

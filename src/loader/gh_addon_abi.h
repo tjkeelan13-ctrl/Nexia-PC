@@ -88,6 +88,12 @@ typedef struct GhHostApi {
     /* Nexia optional acquire setting. Read once on the acquire thread.
      * A missing callback or zero selects the stock transfer behavior. */
     int (*steamFastDownloads)(void);
+
+    /* Optional acquire measurements. Publish before progressFiles() on the
+     * acquire thread. networkBytes is received CDN chunk body bytes, including
+     * retry bodies. installedBytes is newly written validated output bytes.
+     * elapsedMs is wall time since the acquire's transfer attempt began. */
+    void (*downloadMetrics)(uint64_t networkBytes, uint64_t installedBytes, uint64_t elapsedMs);
 } GhHostApi;
 
 /* True when the host's struct carries field f (an older host leaves it out). */
@@ -189,6 +195,11 @@ typedef struct GhAddonApi {
      * the next file, leaving the install resumable (§66: B on the TV, or Cancel from
      * a paired phone). The host offers cancelling an acquire only when this is set. */
     uint32_t acquireCancels;
+    uint32_t reservedAcquire;       /* occupies this x64 struct's previous trailing padding */
+
+    /* Nonzero = supports Nexia's parallel game download path when the host
+     * exposes and enables steamFastDownloads. Old providers omit this field. */
+    uint32_t parallelGameDownloads;
 } GhAddonApi;
 
 enum { GH_WS_SORT_POPULAR = 0, GH_WS_SORT_NEWEST = 1, GH_WS_SORT_TRENDING = 3, GH_WS_SORT_SUBSCRIBED = 9 };

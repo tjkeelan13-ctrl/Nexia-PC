@@ -110,10 +110,10 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           tar -xf "$env:RUNNER_TEMP/launcher-stage.tar.gz" -C $env:RUNNER_TEMP
           python toolchain/nexia/check-payload.py "$env:RUNNER_TEMP/stage" $env:MSIX_VERSION --profile $env:STAGE_PROFILE --verify-sha256 "$env:RUNNER_TEMP/PAYLOAD-SHA256SUMS.txt"
-      - name: Test staged Steam add-on startup
+      - name: Test Steam add-on startup and loopback downloads
         if: env.STAGE_PROFILE == 'steam-library'
         shell: pwsh
-        run: ./toolchain/nexia/test-steam-startup.ps1 -Stage "$env:RUNNER_TEMP/stage"
+        run: ./toolchain/nexia/test-steam-startup.ps1 -Stage "$env:RUNNER_TEMP/stage" -TransferZlibArchive "$env:RUNNER_TEMP/steam-addon/zlib-1.3.1.tar.gz"
       - name: Generate resources, pack and verify signature
         timeout-minutes: 15
         shell: pwsh

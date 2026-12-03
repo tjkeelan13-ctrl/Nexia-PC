@@ -63,17 +63,13 @@ sent. Rules:
 
 `Acquire` in the add-on calls `ghdl::DownloadApp`. One CM connection handles metadata for the whole download.
 
-### Using an existing PC install
+### Direct downloads in Nexia
 
-In Steam on the PC, open the game's **Manage → Browse local files**. Use Xbox Developer Mode file transfer to copy the contents of that folder into `D:\DevelopmentFiles\gh_games\app_<id>\`, preserving subfolders. For Half-Life 2 the folder is `app_220`. Use the Windows build and the Steam branch required by the title. Reopen the Greenhouse library after the transfer. On supported titles, **View → Verify files** checks the copy against the selected branch and repairs differences. [Library discovery](../launcher/library.md#the-installed-source)
+Choose a game in the Steam library and select **Install**. New integration installs start with **Fast downloads** enabled. The launcher remembers an explicit choice. Use **Menu → Packages → LB** to change it before the next install. An older compatible Greenhouse Steam provider can use the packaged downloader with the same signed-in account while keeping its own library, sign-in, Workshop and in-game runtime.
 
-### Experimental Fast downloads
+The downloader can keep up to four content requests active and reuse each connection across files. It also groups new single-chunk files so a game with many small assets can use those requests. The install thread validates decoded chunks and writes them in order. **B** cancels the install and leaves it resumable. An outstanding network operation may take time to finish. A resumed transfer checks existing data before counting it as complete.
 
-In the Nexia experimental launcher, open **Menu → Packages** from the library and press **LB** to switch **Fast downloads** on or off. The setting defaults to off. With the existing Steam add-on, this reduces how often the launcher waits for a display refresh during installation. Input and cancellation still run between updates.
-
-The Steam library add-on bundled in Nexia integration builds also reuses the WinHTTP session and host connection across successive game chunks. Each request is still checked, decoded and written in order. When an existing repository-installed Steam provider is active, connection reuse requires a version of that provider with the change. [Package publication](runtime-fetch.md)
-
-For a Series X comparison, time the same game and branch on the same drive and network, starting from an empty install folder for each run. Compare elapsed time and completed game bytes. The launcher's MB/s measures install progress, and resuming also counts matching data already on disk. The host transport test measures session and connection counts. Xbox throughput remains unmeasured.
+The progress screen shows **Avg net** in decimal MB/s and Mbps. It divides the compressed game data received from Steam, including retried chunk bodies, by elapsed acquisition time. **Avg write** uses newly written game bytes over the same interval. Metadata, decompression, file verification and storage waits can affect both averages. A fresh install provides the clearest Series X comparison; record game, branch, storage device, total bytes and elapsed time. Hardware throughput remains unmeasured.
 
 ### Steps
 
@@ -113,7 +109,7 @@ For a Series X comparison, time the same game and branch on the same drive and n
 | `PK\x03\x04` | zip / deflate | zlib inflate |
 | none | stored | — |
 
-3. `fetch_decode_chunk` checks the result against the manifest (SHA-1, or the chunk's Adler-32 checksum).
+3. Fast downloads require the decoded size and SHA-1 to match the manifest. The legacy path also supports the chunk's Adler-32 checksum.
    A chunk that does not match is discarded and counted as a failure; it is never written.
 
 All decoding happens in-process on the console. `toolchain/steam_chunk_decode.py` is a small host-side
@@ -124,12 +120,10 @@ reference decoder for one chunk file, useful when debugging a format change:
 
 `write_or_repair_file` handles all three:
 
-- **Resume.** A file whose size already matches is skipped. For a partial file, every chunk already on
-  disk is hashed; good chunks are kept and only the rest are fetched. Existing files are never truncated.
+- **Resume.** Fast downloads and incomplete installs check existing files against the manifest. Valid chunks stay on disk and only missing or damaged chunks are fetched.
 - **Verify** (`GH_ACQ_VERIFY`). Each file is hashed whole against the manifest's content hash. A file
   that differs is repaired in place, chunk by chunk.
-- **Cancel.** The host's `cancelRequested` is polled before every network request (`g_cancelFn`). A
-  cancelled download leaves `complete=0` and can be resumed.
+- **Cancel.** The install thread polls the controller while waiting for content requests. Workers stop starting new requests on cancellation. An interrupted download keeps its incomplete marker for Resume.
 
 HTTP requests retry: two tries per host, eight in total across content servers (`http_fetch_retry`).
 
@@ -165,10 +159,7 @@ Log lines start with `GHDL` and are rate-limited (`g_logBudget`).
 
 ### Transport note
 
-Manifests and chunks travel over HTTP(S) from Steam's content servers, and `http_fetch` does not treat a
-certificate problem as fatal. Integrity of game data rests on the per-chunk SHA-1 from a manifest whose
-request code came over the encrypted CM channel. Keep that in mind before reusing `http_fetch` for
-anything that is not hash-checked.
+Parallel chunk requests use HTTPS with Windows certificate validation and verify decoded size and SHA-1 against the manifest. Ordinary requests share a 16 MiB buffer reservation budget. Unusually large chunks run one at a time with a 64 MiB limit per decoded chunk or response body. These bounds apply to memory, independent of bytes per second. Metadata and the legacy downloader retain the upstream certificate policy in `http_fetch`.
 
 ## Workshop
 

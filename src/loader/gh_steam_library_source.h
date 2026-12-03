@@ -1,6 +1,8 @@
 #pragma once
 #include "gh_addon_abi.h"
+#include "gh_nexia_config.h"
 #include <cstring>
+#include <cwchar>
 
 namespace ghsteamlib {
 
@@ -15,6 +17,31 @@ inline bool IsLibraryProvider(const GhAddonApi& api)
 inline bool ShouldLoadBundled(const GhAddonApi* installedSteam)
 {
     return !installedSteam || !IsLibraryProvider(*installedSteam);
+}
+
+inline bool FastDownloadsEnabled(bool integrationProfile, bool missing, std::string_view saved)
+{
+    return missing ? integrationProfile : ghnexia::OptedIn(saved);
+}
+
+// Existing authenticated installations retain their own account, engine, Workshop and library.
+// Use the packaged transfer path only for upstream providers using the same saved account.
+inline const GhAddonApi& GameTransfer(const GhAddonApi& source, std::string_view package,
+                                      bool fast, const GhAddonApi* (*loadPackaged)())
+{
+    if (!fast || (package != "steam-runtime" && package != "steam") || !IsLibraryProvider(source) ||
+        !source.service || std::strcmp(source.service, "steam-runtime") != 0 ||
+        GH_ADDON_HAS(&source, parallelGameDownloads) || !GH_ADDON_HAS(&source, account))
+        return source;
+    const GhAddonApi* transfer = loadPackaged();
+    if (!transfer || !GH_ADDON_HAS(transfer, parallelGameDownloads) ||
+        !GH_ADDON_HAS(transfer, acquireCancels) || !GH_ADDON_HAS(transfer, account))
+        return source;
+    wchar_t signedIn[128]{}, saved[128]{};
+    const uint32_t size = source.account(signedIn, 128);
+    if (!size || size >= 128 || transfer->account(saved, 128) != size ||
+        std::wmemcmp(signedIn, saved, size) != 0) return source;
+    return *transfer;
 }
 
 inline bool ConfigureBundledApi(GhAddonApi& api)

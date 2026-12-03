@@ -1097,10 +1097,19 @@ static bool& LuiSteamFastDownloadsSetting()
 {
     static bool enabled = [] {
         std::vector<uint8_t> bytes;
-        const bool read = ghrepo::ReadFileAll(std::wstring(kLocalState) + kSteamFastDownloadsFile, bytes, 32);
-        const bool value = read && !bytes.empty() &&
-            ghnexia::OptedIn(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
-        GhCfgTrace(kSteamFastDownloadsFile, read ? "file" : "default", value, 0, nullptr);
+        const std::wstring path = std::wstring(kLocalState) + kSteamFastDownloadsFile;
+        const bool read = ghrepo::ReadFileAll(path, bytes, 32);
+        const bool missing = !read && GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES &&
+                             GetLastError() == ERROR_FILE_NOT_FOUND;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        constexpr bool integrationProfile = true;
+#else
+        constexpr bool integrationProfile = false;
+#endif
+        const auto saved = read && !bytes.empty()
+            ? std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()) : std::string_view{};
+        const bool value = ghsteamlib::FastDownloadsEnabled(integrationProfile, missing, saved);
+        GhCfgTrace(kSteamFastDownloadsFile, missing ? "default" : "file", value, 0, nullptr);
         return value;
     }();
     return enabled;
@@ -1296,6 +1305,8 @@ struct LauncherDlProg {
     bool fastSteamAcquire = false;
     GhDownloadRedraw redraw;
     uint64_t progressCallbacks = 0, progressPresents = 0;
+    bool hasTransferMetrics = false;
+    uint64_t networkBytes = 0, installedBytes = 0, transferElapsedMs = 0;
 };
 static LauncherDlProg g_dlProg;
 
@@ -1365,18 +1376,39 @@ static void LuiDrawProgress()
     vm.frac = GhClampF(g_dlProg.percent / 100.f, 0.f, 1.f);
 
     wchar_t buf[64];
-    swprintf(buf, 64, L"%d%%   %.1f MB", g_dlProg.percent, g_dlProg.bytes / (1024.0 * 1024.0));
+    if (g_dlProg.hasTransferMetrics)
+        swprintf(buf, 64, L"%d%%   %.1f MB written", g_dlProg.percent, g_dlProg.installedBytes / 1e6);
+    else
+        swprintf(buf, 64, L"%d%%   %.1f MB", g_dlProg.percent, g_dlProg.bytes / (1024.0 * 1024.0));
     vm.amount.set(buf);
     // Each piece in its own field: `rate` and `eta` are 32-character tags, so the
     // file count, speed and time left joined into `rate` were cut to "files 166 /
     // 228 \u00B7 4.6 MB/s..." and the time left never showed (R5). The file count is
     // the stage detail under the heading; every layout draws that.
-    if (g_dlProg.ftot > 0) {                 // add-on progress has no file count
+    if (g_dlProg.ftot > 0) {
         swprintf(buf, 64, L"files %d / %d", g_dlProg.fdone, g_dlProg.ftot);
         vm.detail.set(buf);
     }
+    if (g_dlProg.hasTransferMetrics) {
+        wchar_t line[96];
+        const double received = g_dlProg.networkBytes / 1e6;
+        const double seconds = g_dlProg.transferElapsedMs / 1000.0;
+        if (g_dlProg.transferElapsedMs >= 1000) {
+            const double networkRate = received / seconds;
+            swprintf(buf, 64, L"Avg net %.3g MB/s", networkRate);
+            vm.rate.set(buf);
+            swprintf(line, 96, L"CDN %.1f MB in %.1f s  \u00B7  Avg net %.1f Mbps",
+                     received, seconds, networkRate * 8);
+            vm.addLine(line);
+            swprintf(line, 96, L"Avg write %.1f MB/s", (g_dlProg.installedBytes / 1e6) / seconds);
+            vm.addLine(line);
+        } else {
+            swprintf(line, 96, L"CDN %.1f MB received", received);
+            vm.addLine(line);
+        }
+    }
     if (g_dlProg.app && g_dlProg.tStart && GetTickCount64() - g_dlProg.tStart >= 3000) {   // §66
-        if (g_dlProg.rate >= 1024) {
+        if (!g_dlProg.hasTransferMetrics && g_dlProg.rate >= 1024) {
             swprintf(buf, 64, L"%.1f MB/s", g_dlProg.rate / (1024.0 * 1024.0));
             vm.rate.set(buf);
         }
@@ -1791,6 +1823,14 @@ static int LuiAddonCancelRequested()
         LuiPresentAcquireProgress(true);
     return g_luiAddonCancel ? 1 : 0;
 }
+static void LuiAddonDownloadMetrics(uint64_t networkBytes, uint64_t installedBytes, uint64_t elapsedMs)
+{
+    if (!LuiAddonUiLive("downloadMetrics") || !g_dlProg.app) return;
+    g_dlProg.hasTransferMetrics = true;
+    g_dlProg.networkBytes = networkBytes;
+    g_dlProg.installedBytes = installedBytes;
+    g_dlProg.transferElapsedMs = elapsedMs;
+}
 static void LuiAddonProgressFiles(const wchar_t* phase, int percent, int fdone, int ftot, uint64_t bytes)
 {
     if (!LuiAddonUiLive("progressFiles")) return;
@@ -1876,16 +1916,27 @@ static void LuiKeepAwake(bool on)
     }
 }
 static bool g_luiLastAcqCancelled = false;   // UI thread: the last acquire ended by a cancel
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+static const GhAddonApi* LuiPackagedTransfer();
+#endif
 template <int K> static bool LuiAddonAcquire(const LauncherItem& it, int mode)
 {
     if (!g_luiAddons[K].api.acquire) return false;
     GhAddonRow r = LuiItemToAddonRow(it);
     const int m = mode == kAcqVerify ? GH_ACQ_VERIFY : mode == kAcqResume ? GH_ACQ_RESUME : GH_ACQ_NEW;
-    const bool cancels = GH_ADDON_HAS(&g_luiAddons[K].api, acquireCancels);
+    const LuiAddon& source = g_luiAddons[K];
+    const bool fast = !strcmp(source.api.id, "steam") && LuiSteamFastDownloadsSetting();
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    const GhAddonApi& transfer = ghsteamlib::GameTransfer(source.api, source.pkg, fast, LuiPackagedTransfer);
+    if (&transfer != &source.api) Diag("LAUNCHER Steam acquire uses the packaged downloader");
+#else
+    const GhAddonApi& transfer = source.api;
+#endif
+    const bool cancels = GH_ADDON_HAS(&transfer, acquireCancels);
     g_dlProg = LauncherDlProg{};
     g_dlProg.name = it.display; g_dlProg.verify = (m == GH_ACQ_VERIFY);
     g_dlProg.app = it.app;
-    g_dlProg.fastSteamAcquire = !strcmp(g_luiAddons[K].api.id, "steam") && LuiSteamFastDownloadsSetting();
+    g_dlProg.fastSteamAcquire = fast;
     const std::wstring by = g_remActBy.empty() ? std::wstring() : L"Started from " + g_remActBy;
     if (cancels) {
         g_dlProg.hint = (by.empty() ? std::wstring() : by + L"   \u00B7   ") +
@@ -1909,13 +1960,14 @@ template <int K> static bool LuiAddonAcquire(const LauncherItem& it, int mode)
     LuiKeepAwake(true);
     g_luiAddonAcqTid = GetCurrentThreadId();
     g_luiAddonAcquiring = true;
-    const bool ok = g_luiAddons[K].api.acquire(&r, m) != 0;
+    const bool ok = transfer.acquire(&r, m) != 0;
     if (g_dlProg.fastSteamAcquire) {
         Diag("LAUNCHER fast Steam download callbacks=" + std::to_string(g_dlProg.progressCallbacks) +
              " presents=" + std::to_string(g_dlProg.progressPresents));
         g_dlProg.fastSteamAcquire = false;
     }
     g_luiAddonAcquiring = false;
+    g_dlProg.hasTransferMetrics = false;
     LuiKeepAwake(false);
     g_luiLastAcqCancelled = cancels && g_luiAddonCancel;
     if (g_luiLastAcqCancelled) Diag("LAUNCHER acquire app=" + std::to_string(it.app) + " cancelled; the folder stays resumable");
@@ -2157,7 +2209,7 @@ static std::wstring GhSteamRuntimeFor(const std::wstring& base)
 }
 
 // The add-on retains its host table and directory pointers, so initialise its final slot in place.
-static bool LuiRegisterAddon(LuiAddon& a, const std::vector<std::string>& taken, const std::string& label)
+static bool LuiInitAddon(LuiAddon& a, const std::string& label)
 {
     auto refuse = [&](const std::string& why) {
         Diag("ADDON " + label + " REFUSED " + why);
@@ -2182,6 +2234,7 @@ static bool LuiRegisterAddon(LuiAddon& a, const std::vector<std::string>& taken,
     a.host.cancelRequested = LuiAddonCancelRequested;
     a.host.steamSkipDepots = LuiAddonSteamSkipDepots;
     a.host.steamFastDownloads = []() -> int { return g_dlProg.fastSteamAcquire; };
+    a.host.downloadMetrics = LuiAddonDownloadMetrics;
     a.api.size = sizeof(GhAddonApi);
     const int rc = LuiAddonCallInit(init, &a.host, &a.api);
     if (rc != 0 || a.api.abi != GH_ADDON_ABI || !a.api.id || !*a.api.id)
@@ -2193,17 +2246,21 @@ static bool LuiRegisterAddon(LuiAddon& a, const std::vector<std::string>& taken,
         return refuse("incomplete Steam library provider");
     }
 #endif
+    return true;
+}
+
+static void LuiRegisterAddon(LuiAddon& a, const std::vector<std::string>& taken, const std::string& label)
+{
     bool duplicate = std::find(taken.begin(), taken.end(), a.api.id) != taken.end();
     for (int k = 0; k < g_luiAddonN; ++k)
         if (!strcmp(g_luiAddons[k].api.id, a.api.id)) duplicate = true;
     if (duplicate) {
         // An already initialised duplicate remains resident, as in the upstream loader.
         Diag("ADDON " + label + " REFUSED duplicate source id " + a.api.id);
-        return false;
+        return;
     }
     ++g_luiAddonN;
     Diag("ADDON " + label + " loaded source=" + a.api.id + " service=" + (a.api.service ? a.api.service : "-"));
-    return true;
 }
 
 static const GhAddonApi* LuiSteamSource()
@@ -2214,19 +2271,17 @@ static const GhAddonApi* LuiSteamSource()
 }
 
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-static void LuiLoadBundledSteam(const std::vector<std::string>& taken)
+static bool LuiInitPackagedSteam(LuiAddon& a)
 {
-    if (!ghsteamlib::ShouldLoadBundled(LuiSteamSource())) return;
     // Get the registered MSIX root, independent of the guest's directory or any writable setting.
     UINT32 len = 0;
     if (GetCurrentPackagePath(&len, nullptr) != ERROR_INSUFFICIENT_BUFFER || len < 2 || len > 32768) {
-        Diag("ADDON packaged Steam library unavailable: no package path"); return;
+        Diag("ADDON packaged Steam library unavailable: no package path"); return false;
     }
     std::vector<wchar_t> root(len);
     if (GetCurrentPackagePath(&len, root.data()) != ERROR_SUCCESS) {
-        Diag("ADDON packaged Steam library unavailable: package path lookup failed"); return;
+        Diag("ADDON packaged Steam library unavailable: package path lookup failed"); return false;
     }
-    LuiAddon& a = g_luiAddons[g_luiAddonN];
     a = LuiAddon{};
     a.bundled = true;
     a.pkg = "packaged Steam library";
@@ -2237,9 +2292,31 @@ static void LuiLoadBundledSteam(const std::vector<std::string>& taken)
     a.mod = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!a.mod) {
         Diag("ADDON packaged Steam library unavailable: LoadLibrary error " + std::to_string(GetLastError()));
-        return;
+        return false;
     }
-    LuiRegisterAddon(a, taken, a.pkg);
+    // Do not initialise an already active DLL a second time and replace its host table.
+    for (int k = 0; k < g_luiAddonN; ++k) {
+        if (a.mod == g_luiAddons[k].mod) {
+            FreeLibrary(a.mod);
+            return false;
+        }
+    }
+    return LuiInitAddon(a, a.pkg);
+}
+
+static void LuiLoadBundledSteam(const std::vector<std::string>& taken)
+{
+    if (!ghsteamlib::ShouldLoadBundled(LuiSteamSource())) return;
+    LuiAddon& a = g_luiAddons[g_luiAddonN];
+    if (LuiInitPackagedSteam(a)) LuiRegisterAddon(a, taken, a.pkg);
+}
+
+static const GhAddonApi* LuiPackagedTransfer()
+{
+    // A private transfer delegate is never registered as a second sign-in or library source.
+    static LuiAddon addon;
+    static const bool ready = LuiInitPackagedSteam(addon);
+    return ready ? &addon.api : nullptr;
 }
 #endif
 
@@ -2269,7 +2346,8 @@ static void LuiAddonsLoad(const std::vector<std::string>& taken)
         if (h != p.entrySha256) { refuse("addon.dll sha256 " + h.substr(0, 16) + " is not the installed " + p.entrySha256.substr(0, 16)); continue; }
         a.mod = LoadLibraryExW(dll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (!a.mod) { refuse("LoadLibrary error " + std::to_string(GetLastError())); continue; }
-        LuiRegisterAddon(a, taken, p.id + " " + p.version + " sha256=" + h.substr(0, 16));
+        const std::string label = p.id + " " + p.version + " sha256=" + h.substr(0, 16);
+        if (LuiInitAddon(a, label)) LuiRegisterAddon(a, taken, label);
     }
 }
 
