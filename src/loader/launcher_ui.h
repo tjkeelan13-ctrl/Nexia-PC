@@ -1021,25 +1021,9 @@ static void LuiDrawPrompt(int kind, const wchar_t* name)
     GhUiPageModal(mv);
 }
 
-// THE TITLE SCREEN -- what A opens on the wall.
-//
-// The archetype is MODAL because everything a modal has is what this page
-// needs: a heading, a line of facts, a state, and a short list of choices over
-// a page the user came from and returns to with B. A layout with no title page
-// of its own draws it as the detail modal it already draws, and the page still
-// works -- which is what keeps `list` and `blades` usable while `cabinet` is
-// the default.
-//
-// Everything that used to be a panel beside the library lives here now, and
-// almost nothing that used to be in that panel survived: no "on this console"
-// section, no notes on what works, no size, no engine. One state, one line of
-// play record, one sentence when there is something to say, one button.
-static void LuiDrawTitlePage(const LauncherItem& it, int promptKind, const wchar_t* promptName)
+// Build one action model for the experimental scrollable page and baseline modal.
+static GhUiModalVM LuiTitleModel(const LauncherItem& it)
 {
-    auto* dc = g_lui.dc.get();
-    dc->BeginDraw();
-    ghart::BeginFrame();
-
     GhUiModalVM mv;
     mv.overPage  = false;       // this page owns the screen; B goes back to the wall
     mv.titlePage = true;
@@ -1084,7 +1068,7 @@ static void LuiDrawTitlePage(const LauncherItem& it, int promptKind, const wchar
     // The rest of what this title can do: controls in the footer, where a pad
     // user looks for them, rather than a row of four buttons.
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-    if (strcmp(it.source, "custom") && ghstore::Owned(it.app)) mv.addHint(GH_GLYPH_UPDOWN, L"Game details");
+    mv.addHint(GH_GLYPH_UPDOWN, L"Scroll");
 #endif
     if (LuiCanVerify(it))    mv.addHint(GH_GLYPH_VIEW, L"Verify files");
     if (LuiCanUninstall(it)) mv.addHint(GH_GLYPH_X,    L"Uninstall");
@@ -1092,9 +1076,7 @@ static void LuiDrawTitlePage(const LauncherItem& it, int promptKind, const wchar
     else if (LuiWorkshopTitle(it))      mv.addHint(GH_GLYPH_RB, L"Workshop");
     mv.addHint(GH_GLYPH_B, L"Back");
 
-    GhUiPageModal(mv);
-    LuiDrawPrompt(promptKind, promptName);
-    dc->EndDraw();
+    return mv;
 }
 
 static bool LuiFeatureOptIn(const wchar_t* setting, const char* envName, bool defaultWhenMissing = false)
@@ -4834,6 +4816,24 @@ static WORD LuiPadPressed(WORD& prev)
 #ifdef GH_PACKAGED_STEAM_LIBRARY
 #include "gh_store_page.h"
 #endif
+
+#ifndef GH_PACKAGED_STEAM_LIBRARY
+struct LuiTitleView {};
+#endif
+
+static void LuiDrawTitlePage(const LauncherItem& it, LuiTitleView& view, int prompt, const wchar_t* name)
+{
+    auto vm = LuiTitleModel(it);
+    g_lui.dc->BeginDraw();
+    ghart::BeginFrame();
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    view.Draw(it, vm);
+#else
+    GhUiPageModal(vm);
+#endif
+    LuiDrawPrompt(prompt, name);
+    g_lui.dc->EndDraw();
+}
 
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
 // A new opt-in invalidates older workers. The lock protects the single
@@ -9079,6 +9079,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     // A again acts, B goes back.
     LuiWallState ws;
     bool titleOpen = false;
+    LuiTitleView titleView;
     bool titleFromDashboard = false;
     bool uninstallAsk = false;
     LauncherItem uninstallIt;
@@ -9087,6 +9088,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
 
     auto closeTitle = [&]() {
         titleOpen = false;
+        titleView = {};
         if (!titleFromDashboard) return;
         titleFromDashboard = false;
         showDashboard = true;
@@ -9594,7 +9596,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 const int      pk = uninstallAsk ? 1 : 2;
                 const wchar_t* pn = uninstallAsk ? uninstallIt.display.c_str()
                                                  : verifyIt.display.c_str();
-                if (titleOpen) LuiDrawTitlePage(items[sel], pk, pn);
+                if (titleOpen) LuiDrawTitlePage(items[sel], titleView, pk, pn);
                 else LuiDrawMenu(items, sel, status, g_pickQuery, pk, pn, ws);
             }
             LuiPresent();
@@ -9613,11 +9615,16 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         const bool navRight = (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) || (lx_hi && navGate);
         if (titleOpen) {
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-            if ((navDown || navUp) && !g_pickOskOpen && ghstore::Owned(items[sel].app) && strcmp(items[sel].source, "custom")) {
-                LuiBrowseStore(items[sel]);
-                prev = 0xffff;
-                lastNav = GetTickCount();
-                continue;
+            if (!g_pickOskOpen) {
+                const bool down = navDown || ((b & XINPUT_GAMEPAD_DPAD_DOWN) && navGate);
+                const bool up = navUp || ((b & XINPUT_GAMEPAD_DPAD_UP) && navGate);
+                if (up != down) {
+                    titleView.Move(down ? 1 : -1);
+                    lastNav = now;
+                }
+                // A on prose or a trailer must never launch the game underneath.
+                if ((pressed & XINPUT_GAMEPAD_A) && titleView.Activate()) continue;
+                if ((pressed & XINPUT_GAMEPAD_B) && titleView.Back()) continue;
             }
 #endif
         } else if (ws.inDrawers) {
@@ -9798,7 +9805,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             return it.guest;
         }
 
-        if (titleOpen) LuiDrawTitlePage(items[sel], 0, nullptr);
+        if (titleOpen) LuiDrawTitlePage(items[sel], titleView, 0, nullptr);
         else LuiDrawMenu(items, sel, status, g_pickQuery, 0, nullptr, ws);
         LuiPresent();
         Sleep(16);

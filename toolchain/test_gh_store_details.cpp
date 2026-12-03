@@ -1,4 +1,5 @@
 #include "gh_store_details.h"
+#include "gh_title_scroll.h"
 #include <cassert>
 #include <iostream>
 
@@ -28,6 +29,33 @@ int main(int argc, char** argv) {
     assert(Plain("A\xE2\x82\xAC", 3) == "A");
     const std::string basic = R"({"17":{"success":true,"data":{"steam_appid":17,"short_description":"Owned title"}}})";
     assert(BasicDescription(17, basic) == "Owned title" && BasicDescription(18, basic).empty());
+    ghtitle::Scroll page;
+    // A long description is reachable without skipping text. Every trailer
+    // is actionable, including the last two that share a viewport at the end.
+    page.Build(3000, 800, 2440, 180, 3);
+    float lastOffset = 0;
+    int trailer = 0;
+    while (page.index + 1 < static_cast<int>(page.stops.size())) {
+        page.Move(1);
+        auto stop = page.Current();
+        assert(stop.offset >= lastOffset && stop.offset - lastOffset <= 465);
+        if (stop.trailer >= 0) assert(stop.trailer == trailer++);
+        lastOffset = stop.offset;
+    }
+    assert(lastOffset == 2200 && trailer == 3);
+    assert(page.Offset(1000, true) == 0.f);
+    assert(page.Offset(1050, true) > 0.f && page.Offset(1050, true) < lastOffset);
+    assert(page.Offset(1150, true) == lastOffset);
+    page.Move(1);
+    assert(page.Current().trailer == 2);
+    while (page.index > 0) page.Move(-1);
+    assert(page.Current().offset == 0 && page.Current().trailer == -1);
+    page.Build(550, 900, 180, 90, 2);
+    assert(page.stops.size() == 3 && page.Current().offset == 0);
+    page.Move(1); assert(page.Current().trailer == 0 && page.Current().offset == 0);
+    page.Move(1); assert(page.Current().trailer == 1);
+    page.Build(240, 900, 0, 0, 0);
+    assert(page.index == 0 && page.stops.size() == 1);
     if (argc > 1) {
         std::string packet((std::istreambuf_iterator<char>(std::cin)), {});
         assert(Parse(static_cast<uint32_t>(std::stoul(argv[1])),packet,d));

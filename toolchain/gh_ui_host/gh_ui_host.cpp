@@ -457,7 +457,7 @@ static GhUiModalVM MakeTitleFixture()
     // string in the same field; the dataset's prose note stays on the website).
     vm.note.setElided(ghcompat::LineFor(vm.appId).c_str());
     vm.addChoice(L"Play");
-    vm.addHint(GH_GLYPH_UPDOWN, L"Game details");
+    vm.addHint(GH_GLYPH_UPDOWN, L"Scroll");
     vm.addHint(GH_GLYPH_VIEW, L"Verify files");
     vm.addHint(GH_GLYPH_X,    L"Uninstall");
     vm.addHint(GH_GLYPH_RB,   L"Mods");
@@ -482,7 +482,7 @@ static GhUiModalVM MakeTitleOwnedFixture()
     if (!cl.empty()) vm.note.setElided(cl.c_str());
     else             vm.note.set(L"On your Steam account. Installing copies it to this console.");
     vm.addChoice(L"Install");
-    vm.addHint(GH_GLYPH_UPDOWN, L"Game details");
+    vm.addHint(GH_GLYPH_UPDOWN, L"Scroll");
     vm.addHint(GH_GLYPH_B, L"Back");
     return vm;
 }
@@ -507,7 +507,7 @@ static GhUiModalVM MakeTitleWallFixture()
     if (!cl.empty()) vm.note.setElided(cl.c_str());
     else             vm.note.set(L"On your Steam account. Installing copies it to this console.");
     vm.addChoice(L"Install");
-    vm.addHint(GH_GLYPH_UPDOWN, L"Game details");
+    vm.addHint(GH_GLYPH_UPDOWN, L"Scroll");
     vm.addHint(GH_GLYPH_B, L"Back");
     return vm;
 }
@@ -1133,7 +1133,7 @@ static void PaintTokenSheet(const GhTheme& t)
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
     "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-library", "title", "title-owned", "title-wall",
-    "title-about", "title-about-scrolled", "title-reviews", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
+    "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "entry", "crash", "report", "report-fail", "themes", "themes-big",
     "onboard1", "onboard4",
@@ -1197,29 +1197,36 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
         return true;
     }
     // The title screen, which is a MODAL with `titlePage` -- see MakeTitleFixture.
-    if (page == "title")       { GhUiPageModal(MakeTitleFixture()); return true; }
-    if (page == "title-owned") { GhUiPageModal(MakeTitleOwnedFixture()); return true; }
-    if (page == "title-about" || page == "title-about-scrolled" || page == "title-reviews") {
-        const bool about = page != "title-reviews";
-        GhUiChrome chrome;
-        chrome.title.set(L"Orbital Relay");
-        chrome.status.set(about ? L"Steam  /  About" : L"Steam  /  Player reviews");
-        chrome.counter.set(about ? L"1 / 2" : L"2 / 2");
-        chrome.addHint(GH_GLYPH_LEFTRIGHT, L"Section");
-        const wchar_t* copy = about ?
-            L"Pilot a service ship through quiet orbital stations. Dock at each outpost, repair its relay, and uncover the route home. "
+    if (page == "title" || page == "title-owned" || page == "title-wall" ||
+        page == "title-about" || page == "title-about-scrolled" || page == "title-reviews" || page == "title-trailer") {
+        auto vm = page == "title-owned" ? MakeTitleOwnedFixture() :
+                  page == "title-wall" ? MakeTitleWallFixture() : MakeTitleFixture();
+        GhTitleListing listing;
+        ghtitle::Scroll scroll;
+        if (page == "title-wall") { GhUiGamePage(vm, listing, scroll); return true; }
+        if (page != "title-owned") vm.heading.set(L"Orbital Relay");
+        listing.description = L"Pilot a service ship through quiet orbital stations. Dock at each outpost, repair its relay, and uncover the route home. "
             L"Choose the next stop from the flight deck and track the last transmission from each station. "
             L"Low on fuel? Land on the maintenance ring to trade spare parts for the return trip. "
             L"Friends can join your shift and steer while you repair the communications array. "
-            L"Between missions, return to the ship to read the intercepted signals and plan your next landing.\n\n"
-            L"Developer  ·  Fixture Studio\nPublisher  ·  Fixture Studio" :
-            L"82% positive across 1,234 Steam user reviews.\n\nSource  ·  Steam store review summary";
-        float scroll = page == "title-about-scrolled" ? 100000.f : 0.f;
-        bool scrollHint = false;
-        GhUiStoreTextPage(chrome, 1, about ? L"About" : L"Very Positive", copy, scroll, scrollHint, true);
+            L"Between missions, return to the ship to read the intercepted signals and plan your next landing.";
+        listing.credits = L"Developer  ·  Fixture Studio\nPublisher  ·  Fixture Studio";
+        listing.rating = L"Very Positive  ·  82% positive";
+        listing.ratingCount = L"1234 player reviews";
+        listing.trailers = {L"Gameplay trailer", L"Return to the relay"};
+        GhUiGamePage(vm, listing, scroll);
+        if (page == "title-about") scroll.Move(1);
+        if (page == "title-about-scrolled" || page == "title-reviews") {
+            while (scroll.index + 1 < static_cast<int>(scroll.stops.size()) &&
+                   scroll.stops[scroll.index + 1].trailer < 0) scroll.Move(1);
+        }
+        if (page == "title-trailer") {
+            while (scroll.Current().trailer < 0 && scroll.index + 1 < static_cast<int>(scroll.stops.size()))
+                scroll.Move(1);
+        }
+        if (scroll.index) GhUiGamePage(vm, listing, scroll);
         return true;
     }
-    if (page == "title-wall")  { GhUiPageModal(MakeTitleWallFixture()); return true; }
     if (page == "installed-empty" || page == "installed-transfers") {
         const bool transfers = page == "installed-transfers";
         GhUiListVM vm = MakePickerFixture(1);
