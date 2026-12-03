@@ -1,5 +1,6 @@
 // Exercise Windows first-chance dispatch with source-built guest callbacks.
 #include "gh_x64_entry.h"
+#include "gh_guest_quiescence.h"
 #include "gh_read_fault.h"
 #include <cassert>
 #include <cstdio>
@@ -91,8 +92,65 @@ static void CheckMappedCookie()
     assert(!ghentry::ImageCookie(image, sizeof(image), nt));
 }
 
+static DWORD WINAPI AwaitExit(void* gate)
+{
+    return WaitForSingleObject(static_cast<HANDLE>(gate), INFINITE) == WAIT_OBJECT_0 ? 17 : 1;
+}
+
+static void CheckRetirement()
+{
+    ghthread::GuestStarts ledger;
+    {
+        ghthread::GuestStarts::Start running(ledger);
+        assert(running && !ledger.CloseStarts());
+        ghthread::GuestStarts::Start late(ledger);
+        assert(!late);
+    }
+    ledger.Reset();
+    HANDLE release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    DWORD id = 0;
+    HANDLE original = CreateThread(nullptr, 0, AwaitExit, release, 0, &id);
+    assert(original);
+    ledger.Note(original, id);
+    CloseHandle(original); // the game owns this handle and may immediately close it
+    assert(ledger.OwnsLive(id) && ledger.CloseStarts());
+    assert(SetEvent(release));
+    const auto until = GetTickCount64() + 5000;
+    while (ledger.OwnsLive(id) && GetTickCount64() < until) Sleep(1);
+    assert(!ledger.OwnsLive(id) && !ledger.OwnsLive(0));
+    ledger.Reset();
+    CloseHandle(release);
+    for (int mode = 0; mode < 4; ++mode) {
+        HANDLE gate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        assert(gate);
+        DWORD tid = 0;
+        HANDLE worker = CreateThread(nullptr, 0, AwaitExit, gate, 0, &tid);
+        assert(worker);
+        ghthread::ExitCandidate threads[] = {{tid, worker, mode != 3}, {0, nullptr, false}};
+        unsigned probes = 0;
+        auto result = ghthread::FreezeForUnmap({threads, mode == 2 ? 2u : 1u},
+            [](HANDLE) { return ghthread::Inspection{}; },
+            [&] { ++probes; return mode == 0; }, [](unsigned) {});
+        assert(result.safe == (mode == 0));
+        assert(probes == (mode == 0 ? 1u : mode == 1 ? 12u : 0u));
+        assert(SetEvent(gate));
+        if (result.safe) {
+            assert(result.held == 1 && WaitForSingleObject(worker, 10) == WAIT_TIMEOUT);
+            assert(ResumeThread(worker) == 1);
+        } else {
+            assert(result.held == 0 && !threads[0].held);
+        }
+        assert(WaitForSingleObject(worker, 5000) == WAIT_OBJECT_0);
+        DWORD exit = 0;
+        assert(GetExitCodeThread(worker, &exit) && exit == 17);
+        CloseHandle(gate);
+        CloseHandle(worker);
+    }
+}
+
 int wmain(int argc, wchar_t** argv)
 {
+    CheckRetirement();
     CheckDiagnosticReads();
     CheckMappedCookie();
     if (argc > 1) {
