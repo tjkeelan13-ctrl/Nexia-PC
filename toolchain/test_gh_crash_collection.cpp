@@ -90,6 +90,61 @@ int main()
     auto write = [&](const std::string& record){ disk = record; return true; };
     auto noDisk = [](const std::string&){ return false; };
 
+    // Simulate process loss between a confirmed launcher fault and journaling the
+    // private request. Replay has no worker trace. Keep the site without turning
+    // it into an exit code, and keep the receipt/body stable across another restart.
+    {
+        auto crash = report;
+        crash.outcome = ghsession::Outcome::Crash;
+        crash.architecture = ghsession::Architecture::X64;
+        crash.reason = ghsession::Reason::ReadLauncherStartup;
+        crash.exceptionCode = 0xc0000005u;
+        crash.hasExitCode = false;
+        crash.exitCode = 0;
+        crash.launcherSite = 341;
+        const auto checkpoint = ghsession::Checkpoint(crash);
+        ghsession::Result restored;
+        assert(checkpoint.size() == ghsession::CheckpointBytes);
+        assert(ghsession::Restore(bytes(checkpoint), restored) && restored.launcherSite == 341 && !restored.exitCode);
+        auto old = restored;
+        old.launcherSite = 0;
+        assert(ghcollect::SameIncident(old, restored));
+        CrashOutbox replay;
+        replay.Observe(restored, {}, id, true);
+        std::string journal;
+        assert(replay.Queue(0, now, true, [&](const auto& data) { journal = data; return true; }));
+        CrashOutbox reopened;
+        assert(reopened.Restore(bytes(journal), 0, now));
+        reopened.Observe(old, {}, second, true);
+        const auto request = reopened.Begin(0, now);
+        assert(request && request->id == id && request->trace.LauncherSite() == 341);
+        const auto body = ghcollect::WithTrace(ghsession::ToJson(request->report), request->trace);
+        assert(body.find("\"exitCode\":null") != body.npos &&
+               body.find("\"events\":[{\"launcherSite\":341}]") != body.npos);
+
+        // Full process loss with only an in-progress phase stays an interruption.
+        crash.outcome = ghsession::Outcome::InProgress;
+        crash.reason = ghsession::Reason::None;
+        crash.exceptionCode = 0;
+        assert(ghsession::Restore(bytes(ghsession::Checkpoint(crash)), restored));
+        assert(restored.outcome == ghsession::Outcome::Interrupted && restored.launcherSite == 0);
+        ghcollect::Trace stale;
+        stale.SetLauncherSite(341);
+        CrashOutbox interrupted;
+        interrupted.Observe(restored, stale, id, true);
+        assert(interrupted.Queue(0, now, true, [](const auto&) { return true; }));
+        const auto partial = interrupted.Begin(0, now);
+        assert(partial && !partial->trace.LauncherSite());
+
+        // All real 32-bit game exit codes, including the private tag prefix,
+        // retain their original meaning on pre-existing and new checkpoints.
+        crash.outcome = ghsession::Outcome::ErrorExit;
+        crash.hasExitCode = true;
+        crash.exitCode = ghsession::CheckpointSiteTag | 55;
+        assert(ghsession::Restore(bytes(ghsession::Checkpoint(crash)), restored));
+        assert(restored.exitCode == crash.exitCode && !restored.launcherSite);
+    }
+
     CrashOutbox slot;
     assert(slot.View(now).state == DeliveryState::Empty);
     report.shareArmed = false;
