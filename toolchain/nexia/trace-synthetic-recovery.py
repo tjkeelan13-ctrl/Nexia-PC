@@ -11,4 +11,9 @@ s = s.replace('return ok;\n}', 'std::fprintf(stderr,"fixture transform complete=
 s = s.replace('            remove(temp);', '            std::fprintf(stderr, "fixture publication native=%lu file-attribute=%lu\\n", GetLastError(), GetFileAttributesW(saved.c_str()));\n            remove(temp);')
 # Capture errno before any diagnostic Win32 operation can change it.
 s = s.replace('std::fprintf(stderr, "fixture publication native=%lu file-attribute=%lu\\n", GetLastError(), GetFileAttributesW(saved.c_str()));', 'const DWORD publishError = GetLastError(); std::fprintf(stderr, "fixture publication native=%lu\\n", publishError);')
+for step in ('auto source =', 'auto op =', 'Wipe original', 'Wipe result', 'const size_t length = result.', 'output.assign(', 'ok = true;', 'if (!Mark(receipt) || !access.'):
+    i = s.find(step)
+    if i >= 0:
+        s = s[:i] + 'std::fputs("synthetic WinRT step=' + step.replace('"', '') + '\\n",stderr); ' + s[i:]
+s = s.replace('try { if (buffer && buffer.Length()) SecureZeroMemory(buffer.data(), buffer.Length()); }', 'try { std::fputs("synthetic WinRT releasing buffer\\n",stderr); if (buffer && buffer.Length()) SecureZeroMemory(buffer.data(), buffer.Length()); std::fputs("synthetic WinRT buffer released\\n",stderr); }')
 p.write_text(s)
