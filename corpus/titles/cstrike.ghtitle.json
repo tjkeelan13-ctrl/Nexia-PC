@@ -1,0 +1,24 @@
+{
+  "schema": "greenhouse.title/1",
+  "id": "cstrike",
+  "name": "Counter-Strike",
+  "match": {
+    "exe": "hl.exe",
+    "launch": "hl.exe",
+    "steamAppId": 10,
+    "requireSteamAppId": true
+  },
+  "requires": {
+    "loader": "0.1.2.32",
+    "services": [
+      "steam-runtime"
+    ]
+  },
+  "args": "-steam -game cstrike -soft -novid -condebug",
+  "input": "builtin-source",
+  "knobs": {
+    "gh_dsound": 1,
+    "gh_x86_native": 1
+  },
+  "seed": "cstrike"
+}

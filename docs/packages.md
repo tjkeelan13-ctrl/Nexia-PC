@@ -214,6 +214,8 @@ It is data, not code. The parser is `GhTitleFromJson`; the shipped examples are 
 | `match.installProbe` | A relative path whose presence proves the game is installed |
 | `match.launch` | Relative path of the executable to start, ending in `match.exe` |
 | `match.steamBranch`, `match.steamSkipDepots`, `match.workshop` | Download options for the Steam add-on |
+| `match.previousSteamBranch` | Superseded branch. Existing managed installs must verify the selected branch before launch. An older installed title config using the superseded branch inherits the new launch entry and arguments. |
+| `match.requireSteamAppId` | Match this profile only when the launcher knows its Steam app ID. Use for games sharing a base game executable. |
 | `requires.loader` | Lowest loader version the config is valid for |
 | `requires.services` | Add-on services that must be present |
 | `knobs` | `{ "gh_<name>": <unsigned integer> }`. Defaults for runtime knobs |

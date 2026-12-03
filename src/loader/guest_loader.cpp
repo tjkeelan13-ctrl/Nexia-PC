@@ -1024,6 +1024,8 @@ struct GhTitle {
     std::string psoDeny;          // 32-hex keys, one per line
     unsigned steamAppId = 0;
     std::string steamBranch;      // Steam branch the download takes ("" = public), e.g. "x86-64"
+    std::string previousSteamBranch; // superseded managed install route, if any
+    bool requireSteamAppId = false;  // mod shares the base game executable
     std::vector<unsigned> steamSkipDepots;   // depots the download leaves out (space)
     std::vector<std::string> services;   // runtime services the title needs ("steam-runtime")
     bool workshop = false;        // Steam Workshop: sync the account's subscriptions before launch
@@ -40024,7 +40026,7 @@ static bool GhTitleFromJson(const ghjson::Value& j, GhTitle& t, std::string& why
             v->s[0] == '\\' || v->s[0] == '/'){ why = "match.installProbe is not a relative path"; return false; }
         t.installProbe = GhUtf8ToW(v->s);
     }
-    // Garry's Mod's root holds the 32-bit hl2.exe; the x64 game is bin\win64\gmod.exe.
+    // Publisher's launch entry, relative to the root of the managed install.
     if ((v = m->get("launch"))){
         if (!v->isStr() || v->s.empty() || v->s.find("..") != std::string::npos || v->s.find(':') != std::string::npos ||
             v->s[0] == '\\' || v->s[0] == '/'){ why = "match.launch is not a relative path"; return false; }
@@ -40039,14 +40041,24 @@ static bool GhTitleFromJson(const ghjson::Value& j, GhTitle& t, std::string& why
         if (!v->isNum() || !v->isInt || v->i < 0 || v->i > 0xFFFFFFFFLL){ why = "match.steamAppId is not a uint32"; return false; }
         t.steamAppId = (unsigned)v->i;
     }
-    // A public beta the title must run from -- Garry's Mod's default branch is
-    // 32-bit, and only its "x86-64" branch has bin\win64. Password branches are
-    // not supported: the name goes to GetManifestRequestCode as-is.
-    if ((v = m->get("steamBranch"))){
+    if ((v = m->get("requireSteamAppId"))){
+        if (!v->isBool() || !t.steamAppId){ why = "requireSteamAppId needs a boolean and a Steam app id"; return false; }
+        t.requireSteamAppId = v->b;
+    }
+    // A named Steam branch can also supersede the one selected by an older
+    // title package. Copy only the launch route when reading such an override.
+    for (const char* field : {"steamBranch", "previousSteamBranch"}){
+        v = m->get(field);
+        if (!v) continue;
         bool ok = v->isStr() && !v->s.empty() && v->s.size() <= 64;
         if (ok) for (char c : v->s) if (!isalnum((unsigned char)c) && c != '-' && c != '_' && c != '.') ok = false;
-        if (!ok){ why = "match.steamBranch is not a branch name"; return false; }
-        t.steamBranch = v->s;
+        if (!ok){ why = std::string("match.") + field + " is not a branch name"; return false; }
+        if (strcmp(field, "steamBranch") == 0) t.steamBranch = v->s;
+        else t.previousSteamBranch = v->s;
+    }
+    if (!t.previousSteamBranch.empty() &&
+        (!t.steamAppId || t.launch.empty() || t.steamBranch.empty() || t.steamBranch == t.previousSteamBranch)){
+        why = "previousSteamBranch requires an app, launch entry and distinct target branch"; return false;
     }
     // Depots to leave out of the download. Half-Life 2's app pulls in the two
     // Episodes' depots (380/389 from app 380, 420 from app 420) for its
@@ -40149,6 +40161,22 @@ static bool GhTitleFromJson(const ghjson::Value& j, GhTitle& t, std::string& why
     return true;
 }
 
+// Apply the current branch and its validation requirement to a matching
+// installed override. Other branch choices and unrelated settings survive.
+static void GhTitleApplySteamRoute(const GhTitle& current, GhTitle& local)
+{
+    if (current.previousSteamBranch.empty() || current.steamAppId != local.steamAppId) return;
+    if (local.steamBranch == current.previousSteamBranch) {
+        local.args = current.args;
+        if (local.seed.empty()) local.seed = current.seed;
+        local.exe = current.exe;
+        local.launch = current.launch;
+        local.steamBranch = current.steamBranch;
+    }
+    if (local.steamBranch == current.steamBranch && local.launch == current.launch)
+        local.previousSteamBranch = current.previousSteamBranch;
+}
+
 static void GhTitlesLoadDir(const std::wstring& dir, const char* where, std::vector<GhTitle>& out)
 {
     WIN32_FIND_DATAW fd;
@@ -40176,6 +40204,7 @@ static void GhTitlesLoadDir(const std::wstring& dir, const char* where, std::vec
         size_t nEarly = 0; for (const GhTitleKnob& k : t.knobs) if (k.early) ++nEarly;
         GhTitle* same = nullptr;
         for (GhTitle& e : out) if (e.id == t.id){ same = &e; break; }
+        if (same) GhTitleApplySteamRoute(*same, t);
         if (!same){
             // Two configs may share an exe only when each names its own Steam app
             // (Portal and Half-Life 2 are both hl2.exe): GhTitleMatch tells them
@@ -40291,6 +40320,7 @@ static const GhTitle* GhTitleMatch(const std::wstring& exe, uint32_t app)
     const GhTitle* first = nullptr;     // exe matches at all
     for (const GhTitle& t : GhTitles()){
         if (_wcsicmp(t.exe.c_str(), exe.c_str()) != 0) continue;
+        if (!app && t.requireSteamAppId) continue;
         if (app && t.steamAppId == app) return &t;
         if (!t.steamAppId && !loose) loose = &t;
         if (!first) first = &t;

@@ -3,21 +3,23 @@
   "id": "garrysmod",
   "name": "Garry's Mod",
   "match": {
-    "exe": "gmod.exe",
-    "launch": "bin/win64/gmod.exe",
+    "exe": "gmod_win64.exe",
+    "launch": "gmod_win64.exe",
     "steamAppId": 4000,
-    "steamBranch": "x86-64",
-    "workshop": true
+    "steamBranch": "public",
+    "workshop": true,
+    "previousSteamBranch": "x86-64"
   },
   "requires": {
-    "loader": "0.0.779.0",
+    "loader": "0.1.2.32",
     "services": [
       "steam-runtime"
     ]
   },
-  "args": "-condebug --single-process --no-sandbox",
+  "args": "-steam -condebug --single-process --no-sandbox",
   "input": "builtin-gmod",
   "knobs": {
     "gh_dsound": 1
-  }
+  },
+  "seed": "gmod"
 }
