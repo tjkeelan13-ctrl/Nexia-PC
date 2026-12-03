@@ -1,5 +1,7 @@
 // Uses only synthetic bytes in two private temporary directories. The desktop
 // token supplies the owner and a synthetic SID stands in for the package SID.
+static const char* fixtureStep = "initialization";
+#define GH_RECOVERY_FIXTURE_STEP(name) (fixtureStep = name)
 #include "gh_console_signin.h"
 #include <cassert>
 #include <filesystem>
@@ -26,7 +28,12 @@ int wmain(int argc, wchar_t** argv)
     assert(AllocateAndInitializeSid(&authority, 2, SECURITY_APP_PACKAGE_BASE_RID, 8451, 0, 0, 0, 0, 0, 0, &sid));
     PrivateAccess access;
     assert(access.Bind(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid, sid));
-    const auto perform = [&](Action a) { return RunBound(a, local.wstring(), dev.wstring(), access); };
+    const auto perform = [&](Action a) {
+        fixtureStep = "begin";
+        const Result r = RunBound(a, local.wstring(), dev.wstring(), access);
+        if (r == Result::Unavailable) std::fprintf(stderr, "Synthetic session action %d stopped at %s\n", int(a), fixtureStep);
+        return r;
+    };
     const fs::path working = local / L"gh_cred.txt", slot = dev / access.slot / L"session.bin";
     assert(perform(Action::Restore) == Result::Absent && !HasReceipt(local.wstring()));
     assert(RunBound(Action::Restore, local.wstring(), (base / L"unmounted").wstring(), access) == Result::Unavailable);
