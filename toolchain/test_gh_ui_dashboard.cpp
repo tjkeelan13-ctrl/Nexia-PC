@@ -73,7 +73,7 @@ static void CheckMosaic()
             assert(reached==unique);
             for (auto size : {GhMetroRect{35,25,1245,695},GhMetroRect{80,55,1840,1025}}) {
                 for (float text : {1.f,1.4f}) {
-                    const auto frame=GhMetroArrange(size,text);
+                    const auto frame=GhMetroArrange(size,text,hub);
                     assert(frame.header.b < frame.board.t && frame.board.b < frame.footer.t);
                     assert(frame.tabs.back().r < size.r);
                     for (int i=0;i<b.count;++i) {
@@ -107,9 +107,12 @@ static void CheckMosaic()
     m.Apply(ghinput::Right); assert(m.Hub()==GhMetroHub::System && m.OnTabs());
     m.Apply(ghinput::Down); assert(!m.OnTabs() && m.Focus()==Settings);
     m.Apply(ghinput::Right); m.Apply(ghinput::Down); assert(m.Focus()==Manage);
-    m.StepHub(1); assert(m.Focus()==Library && m.Hub()==GhMetroHub::Home);
+    const auto systemRevision=m.Revision();
+    assert(!m.StepHub(1) && m.Revision()==systemRevision && m.Focus()==Manage);
+    assert(m.StepHub(-1) && m.Focus()==Library && m.Hub()==GhMetroHub::Home);
+    assert(!m.StepHub(-1) && m.Focus()==Library);
     m.Apply(ghinput::Right); assert(m.Focus()==Recent);
-    m.StepHub(-1); assert(m.Focus()==Manage && m.SelectionDirection()==-1);
+    m.StepHub(1); assert(m.Focus()==Manage && m.SelectionDirection()==1);
     m.Apply(ghinput::Back); assert(m.Focus()==Recent && m.Hub()==GhMetroHub::Home);
     assert(m.Apply(ghinput::Back)==Library);
     m.SetRecent(false); assert(m.Focus()==Available);
@@ -117,8 +120,8 @@ static void CheckMosaic()
     m.Apply(ghinput::Right);
     assert(m.Focus()==Settings && m.SelectionDirection()==1); // entered System at the bottom left
     m.Apply(ghinput::Right); assert(m.Focus()==Diagnostics);
-    m.Apply(ghinput::Right); assert(m.Focus()==Installed);
-    m.Apply(ghinput::Left); assert(m.Focus()==Diagnostics);
+    const auto edgeRevision=m.Revision();
+    m.Apply(ghinput::Right); assert(m.Focus()==Diagnostics && edgeRevision==m.Revision());
     m.Apply(ghinput::Left); assert(m.Focus()==Settings);
     m.Apply(ghinput::Left); assert(m.Focus()==Available);
     m.Apply(ghinput::Up); assert(m.Focus()==Recent);
@@ -136,18 +139,47 @@ static void CheckMosaic()
     assert(stick.Hub()==GhMetroHub::Home);
     stick.Apply(controller.Poll({0,24000,0,true},{},321));
     assert(stick.Hub()==GhMetroHub::System && stick.Focus()==Settings);
+    for (bool analog : {false,true}) {
+        auto goBack = stick;
+        ghinput::MenuController nav;
+        const uint16_t left = analog ? 0 : ghinput::DpadLeft;
+        const int16_t x = analog ? -24000 : 0;
+        nav.Poll({0,0,0,true},{},0);
+        for (uint32_t t : {1u,30u,60u}) {
+            goBack.Apply(nav.Poll({left,x,0,true},{},t));
+            assert(goBack.Hub()==GhMetroHub::Home && goBack.Focus()==(t==1 ? Available : Library));
+            goBack.Apply(nav.Poll({0,0,0,true},{},t+1));
+        }
+    }
     stick.Apply(controller.Poll({0,0,0,false},{},410));
     assert(stick.Apply(controller.Poll({ghinput::A,0,0,true},{},411))==None); // neutral until released
 
-    const auto frame=GhMetroArrange({80,55,1840,1025},1.f);
+    for (auto hub : {GhMetroHub::Home,GhMetroHub::System}) {
+        GhMetroMenu tab;
+        tab.SelectHub(hub,true);
+        const auto rev=tab.Revision();
+        tab.Apply(hub==GhMetroHub::Home ? ghinput::Left : ghinput::Right);
+        assert(tab.OnTabs() && tab.Hub()==hub && tab.Revision()==rev);
+    }
+    const GhMetroRect safe{80,55,1840,1025};
+    const auto frame=GhMetroArrange(safe,1.f,GhMetroHub::Home);
+    const auto systemFrame=GhMetroArrange(safe,1.f,GhMetroHub::System);
     assert(frame.peek.l>frame.board.r && frame.peek.r<=1840.f);
     const auto peekX=(frame.peek.l+frame.peek.r)*.5f, peekY=(frame.peek.t+frame.peek.b)*.5f;
     assert(GhMetroTarget(m,frame,peekX,peekY).kind==GhMetroHit::Peek);
     assert(GhMetroClick(m,frame,peekX,peekY)==None && m.Hub()==GhMetroHub::System);
-    auto sliding=frame;
-    const float shift=300.f;
-    sliding.board.l+=shift;
-    sliding.board.r+=shift;
+    const auto leftX=(systemFrame.peek.l+systemFrame.peek.r)*.5f;
+    assert(systemFrame.peek.r < systemFrame.board.l && systemFrame.peek.l==safe.l);
+    assert(GhMetroTarget(m,systemFrame,peekX,peekY).kind==GhMetroHit::None);
+    assert(GhMetroTarget(m,systemFrame,leftX,peekY).index==-1);
+    assert(GhMetroClick(m,systemFrame,leftX,peekY)==None && m.Hub()==GhMetroHub::Home);
+    assert(GhMetroTarget(m,frame,leftX,peekY).kind==GhMetroHit::None);
+    GhMetroClick(m,frame,peekX,peekY);
+    auto sliding=systemFrame;
+    sliding.Slide(.25f);
+    assert(!sliding.atRest && GhMetroTarget(m,sliding,leftX,peekY).kind==GhMetroHit::None);
+    assert(GhMetroTarget(m,sliding,sliding.board.r-5,peekY).kind==GhMetroHit::None);
+    assert(GhMetroTarget(m,sliding,peekX,peekY).kind==GhMetroHit::Tile);
     const auto settings=sliding.Tile(m.Board().tiles[0]);
     assert(GhMetroClick(m,sliding,settings.l+8,settings.b-8)==Settings);
     m.Apply(ghinput::Right); assert(m.Focus()==Diagnostics); // pointer selected the bottom row

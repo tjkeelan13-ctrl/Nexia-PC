@@ -3,9 +3,13 @@
 #pragma once
 #include "gh_ui_dashboard.h"
 #include <array>
+#include <cmath>
 
 enum class GhMetroHub { Home, System };
 inline constexpr int GhMetroHubCount = 2;
+inline constexpr int GhMetroNeighborDirection(GhMetroHub hub) {
+    return hub == GhMetroHub::Home ? 1 : -1;
+}
 
 struct GhMetroTile {
     GhDashboardAction action{};
@@ -90,9 +94,10 @@ public:
         Switch(hub,int(hub)>int(hub_) ? 1 : -1);
         tabs_=tabs;
     }
-    void StepHub(int direction) {
-        if (direction) Switch(hub_==GhMetroHub::Home ? GhMetroHub::System : GhMetroHub::Home,
-                              direction>0 ? 1 : -1);
+    bool StepHub(int direction) {
+        if (direction != GhMetroNeighborDirection(hub_)) return false;
+        Switch(static_cast<GhMetroHub>(int(hub_)+direction), direction);
+        return true;
     }
     void SelectTile(const GhMetroTile& tile, int column=0, int row=0) {
         CellHere()={tile.x+std::clamp(column,0,tile.w-1), tile.y+std::clamp(row,0,tile.h-1)};
@@ -137,9 +142,8 @@ public:
             x+=dx; y+=dy;
             const auto* next=board.At(x,y);
             if (!next) {
-                if (dx) {
-                    StepHub(dx);
-                    // Enter the near edge on the same visual row.
+                if (dx && StepHub(dx)) {
+                    // Enter on the same row. At an outside edge the focus stays put.
                     CellHere()={dx>0 ? 0 : 4,y};
                 } else if (y<0) tabs_=true;
                 break;
@@ -156,9 +160,17 @@ struct GhMetroRect {
 };
 
 struct GhMetroFrame {
-    GhMetroRect board{}, header{}, footer{}, brand{}, peek{};
+    GhMetroRect board{}, header{}, footer{}, brand{}, peek{}, clip{};
+    int peekDirection = 1;
+    bool atRest = true;
     std::array<GhMetroRect,GhMetroHubCount> tabs{};
     float gap{}, unit{};
+    float Stride() const { return board.r - board.l + 2.f*gap; }
+    void Slide(float offset) {
+        const float dx = offset*Stride();
+        board.l += dx; board.r += dx;
+        atRest = std::abs(dx) < 1.f;
+    }
     GhMetroRect Tile(const GhMetroTile& tile) const {
         const float dx = (board.r - board.l + gap) / 5.f;
         const float dy = (board.b - board.t + gap) / 3.f;
@@ -168,7 +180,7 @@ struct GhMetroFrame {
     }
 };
 
-inline GhMetroFrame GhMetroArrange(const GhMetroRect& safe, float textScale)
+inline GhMetroFrame GhMetroArrange(const GhMetroRect& safe, float textScale, GhMetroHub hub)
 {
     const float w = safe.r-safe.l, h = safe.b-safe.t;
     GhMetroFrame f{};
@@ -176,7 +188,10 @@ inline GhMetroFrame GhMetroArrange(const GhMetroRect& safe, float textScale)
     f.gap = 7.f * f.unit;
     const float left = safe.l + w*.072f, right = safe.r - w*.072f;
     f.board = {left,safe.t+h*.275f,right,safe.t+h*.814f};
-    f.peek = {right + 2.f*f.gap, f.board.t, safe.r, f.board.b};
+    f.peekDirection = GhMetroNeighborDirection(hub);
+    f.peek = f.peekDirection > 0 ? GhMetroRect{right+2.f*f.gap, f.board.t, safe.r, f.board.b}
+                                 : GhMetroRect{safe.l, f.board.t, left-2.f*f.gap, f.board.b};
+    f.clip = {safe.l, f.board.t-8.f*f.unit, safe.r, f.board.b+6.f*f.unit};
     f.header = {left,safe.t+h*.164f,right,f.board.t-14.f*f.unit};
     f.footer = {left,safe.t+h*.875f,right,safe.b-h*.04f};
     f.brand = {safe.l+w*.60f,safe.t+h*.027f,right,safe.t+h*.115f};
@@ -200,7 +215,8 @@ inline GhMetroHit GhMetroTarget(const GhMetroMenu& menu, const GhMetroFrame& fra
 {
     for (int i=0; i<GhMetroHubCount; ++i)
         if (frame.tabs[i].Contains(x,y)) return {GhMetroHit::Tab,i};
-    if (frame.peek.Contains(x,y)) return {GhMetroHit::Peek};
+    if (!frame.clip.Contains(x,y)) return {};
+    if (frame.atRest && frame.peek.Contains(x,y)) return {GhMetroHit::Peek,frame.peekDirection};
     const auto board=menu.Board();
     for (int i=0; i<board.count; ++i)
         if (frame.Tile(board.tiles[i]).Contains(x,y)) return {GhMetroHit::Tile,i};
@@ -219,7 +235,7 @@ inline GhDashboardAction GhMetroClick(GhMetroMenu& menu, const GhMetroFrame& fra
 {
     const auto hit=GhMetroTarget(menu,frame,x,y);
     if (hit.kind==GhMetroHit::Tab) menu.SelectHub(static_cast<GhMetroHub>(hit.index),false);
-    else if (hit.kind==GhMetroHit::Peek) menu.StepHub(1);
+    else if (hit.kind==GhMetroHit::Peek) menu.StepHub(hit.index);
     else if (hit.kind==GhMetroHit::Tile) {
         const auto tile=menu.Board().tiles[hit.index];
         const auto r=frame.Tile(tile);

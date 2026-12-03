@@ -47,10 +47,17 @@ int main()
     assert(slide.Offset(1,1,140,true) == 1.f);
     const auto remaining = slide.Offset(1,1,180,true);
     assert(remaining > 0.f && remaining < 1.f);
-    assert(std::abs(slide.Offset(2,-1,180,true)-(remaining-1.f)) < .0001f);
-    assert(slide.Offset(2,-1,340,true) == 0.f);
+    assert(std::abs(slide.Offset(2,0,180,true)-(remaining-1.f)) < .0001f);
+    assert(slide.Offset(2,0,340,true) == 0.f);
     assert(slide.Offset(3,1,341,false) == 0.f);
     assert(slide.Offset(3,1,342,true) == 0.f);
+    // Start Home from the left, then go back to System while Home is travelling.
+    assert(slide.Offset(4,0,400,true) == -1.f);
+    const auto homeOffset = slide.Offset(4,0,435,true);
+    assert(homeOffset > -1.f && homeOffset < 0.f);
+    assert(slide.Offset(6,0,435,true) == homeOffset); // two switches before this paint
+    assert(std::abs(slide.Offset(7,1,435,true)-(homeOffset+1.f)) < .0001f);
+    assert(slide.Offset(7,1,465,false)==0.f);
     MenuEntrance menu;
     assert(menu.Progress(MenuPage::Settings, 0, 100, true) == 0.f);
     const float entering = menu.Progress(MenuPage::Settings, 0, 140, true);
