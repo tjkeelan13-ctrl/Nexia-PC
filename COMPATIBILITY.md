@@ -85,6 +85,8 @@ On December 3 the player reported that Garry's Mod entered gameplay and ran smoo
 
 A separate private 0.1.2.21 summary reached a presented frame and ended without a recorded exit. It does not establish why the session ended or which controls, add-ons or menu the player used. [Garry's Mod issues](KNOWN_ISSUES.md#nxp-gmod-001)
 
+A private report from Nexia PC 0.1.2.28 reached a frame and then recorded an interrupted session. It includes no exit code or menu action. The player also reported vibration or judder when moving and looking simultaneously in FPS games. Record the title, active profile, direction of each stick, and whether the game was showing a menu when checking this again.
+
 ## Hardware baseline test #003
 
 | Field | Reported result |
@@ -166,6 +168,8 @@ The player liked the updated cursor but reported unexpected directional speed wh
 
 Two 0.1.2.24 Half-Life setup reports stopped before guest entry with `steam_setup_cache_contents`. Both managed runtime folders failed the directory-content check. Those records describe a different failure from the 0.1.2.21 guest exit and do not identify the files or folders that triggered the check. [Steam setup issue](KNOWN_ISSUES.md#nxp-steam-setup-001--steam-runtime-asks-to-retry-setup)
 
+On 0.1.2.28, the private inbox received two native x86 Half-Life reports after a presented frame. One recorded an access violation (`0xC0000005`), and the other recorded exit code `3`. The player reported a crash opening **Settings → Keyboard**, a crash after **Quit**, and a separate quit attempt that froze and required an app reset. The reports contain no menu action or separate host exception, so individual reports cannot be assigned to those triggers. Keep the quit hang, quit crash and keyboard-settings crash as separate retest steps.
+
 [HL-004](KNOWN_ISSUES.md#hl-004--half-life-session-ended)
 
 ## Geometry Dash launch report
@@ -188,6 +192,8 @@ On 0.1.2.21, the x64 launch reached the call to the game's entry point and recor
 Two 0.1.2.24 Geometry Dash reports reached the x64 guest's entry point before recording `0xC0000005` at an instruction in a game-engine module. Neither recorded a presented frame. The private reports identify a component category only. They contain no precise function or evidence identifying a graphics, input or installation cause.
 
 The player subsequently reported a startup crash and a second attempt that stopped on saved-account sign-in after runtime repair. The installed build is unknown. At review, the newest Geometry Dash reports were the two from 0.1.2.24. The only identifiable Geometry Dash launch checkpoint was from 0.1.2.21. None can be matched to the two later attempts.
+
+On 0.1.2.28, the player reported that pressing Play closed both Geometry Dash and Nexia. The private report recorded the game registering a window class and receiving a window handle before an x64 read access violation (`0xC0000005`) in game-engine code. It recorded no first frame. The report does not identify the failing instruction or explain the launcher closure.
 
 [NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
 

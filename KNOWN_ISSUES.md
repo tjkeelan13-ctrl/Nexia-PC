@@ -175,6 +175,8 @@ navigation. This does not provide a console-native control experience.
 - Confirm that cursor visibility changes correctly between menus and gameplay.
 - Verify that two player profiles can use separate mappings without shared state.
 
+The player also observed jitter when strafing and looking with the right stick at the same time. Test aligned and opposing stick directions separately, with menus closed and with a menu focused. Record which game and profile exhibit it.
+
 ## HL-002 — Crash on opening keyboard settings
 
 **Source:** Hardware baseline test #001
@@ -197,6 +199,8 @@ A later Series X report confirms that the game starts and runs well but still cr
 - Re-test from a clean configuration to distinguish a persistent bad setting from
   a settings-menu or renderer failure.
 - Verify that restarting after the crash restores a usable configuration.
+
+The player again reported a crash **opening** the Keyboard settings page. Two 0.1.2.28 reports confirm failures after a presented frame on the x86 path. Neither identifies the page being opened. [Hardware evidence](COMPATIBILITY.md#half-life-session-end-report)
 
 ## HL-003 — Frame-rate validation
 
@@ -240,6 +244,10 @@ It carried no exit or exception code and did not flag a missing API. Later code 
 
 Private 0.1.2.18 and 0.1.2.21 reports recorded native x86 exit code 3 after a frame. Neither captured the menu action or a separate host crash.
 
+### HL-005 — Crash or freeze on in-game Quit
+
+The player reported that in-game Quit could either crash Half-Life or leave it frozen until Nexia was reset. The 0.1.2.28 reports recorded a post-frame access violation and a separate exit code 3. The triggering actions and whether Nexia completed teardown are unknown. Verify a return to the original game selection from the in-game Quit button separately from a quit initiated from the Nexia guide.
+
 ## NXP-STEAM-SETUP-001 — Steam runtime asks to retry setup
 
 **Open on hardware.** A Series X player reported a startup installation retry and failure. The installed version and failing step were not confirmed. The private 0.1.2.21 Geometry Dash and Half-Life reports both reached game execution. Neither captured the separate setup retry. The loader can now replace read-only partial files and distinguish a provisioning failure from an account change that requires a fresh process. Runtime download, storage and validation failures still need a console retest.
@@ -259,6 +267,8 @@ The observer's checked diagnostic reads shipped in 0.1.2.24. Two reports from th
 The next diagnostic build preserves a caught Geometry Dash engine read in the local checkpoint before guest cleanup. If a full report completes, its event list can also show whether the main guest worker registered a window class or received a window handle through Nexia after entering the executable. These markers carry no class names or handle values. A missing marker leaves that operation unconfirmed.
 
 Source review found that the x64 first-chance observer could terminate the main guest thread before native DLL exception handlers ran. Guest-handled access violations now continue inside guarded startup and entry. The remaining terminal report distinguishes read, write and execute faults, including whether the faulting instruction was inside the mapped game executable. Two 0.1.2.13 runs now show repeated reads outside the known main image, and a third ended without exit evidence. On 0.1.2.14 a read fault was attributed to an instruction in the launcher. Another session ended without an exit record. The revised crash observer bounds its instruction reads. If guest threads cannot be confirmed stopped, Nexia keeps their image mapped and offers recovery in a fresh launcher process. Windows fixtures cover both paths. The game and host failure remain open on Series X. [Compatibility report](COMPATIBILITY.md#geometry-dash-launch-report)
+
+A 0.1.2.28 Series X report confirms the x64 guest obtained a window handle before the game-engine read fault and before its first recorded frame. The player observed that Nexia closed as well. The inbox has no separate host exception for this session. Keep host recovery and game startup open independently.
 
 ## Hardware baseline test #001 follow-ups
 

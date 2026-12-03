@@ -64,3 +64,14 @@ Output compares logical bytes with transfer bytes, including LZ4 padding. Timing
 The repository exercises user-space file-backed memory and spill files. `GetDiskFreeSpaceExW` queries volume quota, `CreateFileW` opens the file, and `ReadFile` and `WriteFile` transfer spill records. The arena uses `CreateFileMappingW` and `MapViewOfFile`. The opt-in `gh_memprobe` compares file-backed and private commit and reports free space. That probe touches a 1 GiB file-backed view and attempts a separate 1 GiB private allocation, so it belongs in a dedicated diagnostic session with the required disk space. [Probe source](../../src/loader/guest_loader.cpp) · [Knob reference](../reference/knobs.md#instruments)
 
 Upstream observed that the Developer Mode app container has a commit ceiling and no OS pagefile. `TrySetAppMemoryUsageLimit` did not raise the ceiling. User-space spill on DevelopmentFiles is therefore the feasible memory interpretation of Xbox swap evidenced in the repository. OS swap, privileged storage access, and a distinct product or API named Xbox-swap have no established integration in this code. [Container measurements](memory.md#1-the-commit-ceiling)
+
+## Series X experiment receipts for 0.1.2.28
+
+The private inbox received both results on December 3. Each test restored and verified its entire logical data set. Both recorded a 4 MiB peak test arena and an app memory limit of 5 GiB.
+
+| Synthetic workload | Bytes written to the spill file | Bytes read back | Eviction time | Restore time | Slowest verified window |
+|---|---:|---:|---:|---:|---:|
+| 128 MiB | 9.875 MiB | 9.875 MiB | 147 ms | 109 ms | 10.273 ms |
+| 6 GiB | 474 MiB | 474 MiB | 6.318 s | 7.196 s | 28.653 ms |
+
+The results establish that the console could restore this deliberately compressible test data from disk. The worst observed full-test window takes longer than a 60 Hz frame budget. Real game data, frame times under load and usable guest working-set size still need measurement. [Experiment implementation](../../src/loader/gh_memory_experiment.h)
