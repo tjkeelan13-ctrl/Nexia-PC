@@ -64,13 +64,13 @@ The wall also runs maintenance jobs dropped as a text file, `LocalState\gh_cmd.t
 
 ## Nexia PC home
 
-Experimental console-theme builds open the dashboard by default. The Library card shows complete local installs and the number of available library titles when there are any. Last Played opens the normal title screen for the newest playable local title with a play record. It draws from the same owned cover-art cache as the Library. The fallback uses the dashboard’s original console artwork.
+Nexia Console opens a tile dashboard with Home, Games and System hubs. Use LB/RB to change hubs, or move up to their headings with the D-pad. The D-pad and left stick follow the physical tile grid. A opens the focused tile. A pointer can also select a tile or a hub heading. B returns to Home from the other hubs and opens the library from Home.
 
-Move between the Library area and the console actions with the D-pad or left stick. A opens the focused card. B opens Library from home and returns to home from the Library root. Packages and Themes return to home after use. Diagnostics appears when export is enabled. A on its export screen saves the local ZIP.
+My games opens the owned and local library. Search opens its search field. Installed and Ready to install open the corresponding library drawers. Last played opens the newest playable local game's title page and uses its cached artwork when available. Home shows Ready to install in the second feature tile until there is an eligible play record. Manage opens the existing console management page. Packages, Themes and Diagnostics open their respective tools. Diagnostics appears when reporting or local export is available.
 
 Set `LocalState/gh_nexia_dashboard.txt` to `0` and relaunch to start in the legacy library. Set it to `1` to enable the dashboard on other builds. The experimental package shows Nexia PC in the Xbox app list and uses the blue and lime N tile. It retains the Greenhouse package family for updates. [Knob reference](../reference/knobs.md#launcher-dashboard)
 
-Render the empty home off-console with `GH_UI_PAGE=dashboard toolchain/gh_ui_host/build.sh nexia-console`. The `dashboard-recent` fixture exercises the Last Played fallback, and `dashboard-cover` checks the cover frame with a generated texture. Run `toolchain/test_gh_ui_dashboard.sh` for the host navigation and status checks.
+Render the empty home off-console with `GH_UI_PAGE=dashboard toolchain/gh_ui_host/build.sh nexia-console`. The `dashboard-recent` fixture exercises the Last Played fallback, and `dashboard-cover` checks the owned-art frame with a generated texture. The `dashboard-games` and `dashboard-system` fixtures render the other hubs. Run `toolchain/test_gh_ui_dashboard.sh` for the host navigation and status checks.
 
 ## Files in this directory
 

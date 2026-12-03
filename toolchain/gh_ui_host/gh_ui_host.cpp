@@ -1132,7 +1132,7 @@ static void PaintTokenSheet(const GhTheme& t)
 // review before a deploy: every page the launcher draws, in one theme, in one
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
-    "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-library", "title", "title-owned", "title-wall",
+    "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-games", "dashboard-system", "dashboard-library", "title", "title-owned", "title-wall",
     "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "entry", "crash", "report", "report-fail", "themes", "themes-big",
@@ -1181,18 +1181,23 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     // and `blades`, which have no tile view, so one call covers all three.
     if (page == "picker" || page == "wall") { GhUiPageGrid(MakePickerFixture()); return true; }
     if (page == "dashboard-library") { GhUiPageGrid(MakePickerFixture(1)); return true; }
-    if (page == "dashboard" || page == "dashboard-recent" || page == "dashboard-cover") {
+    if (page == "dashboard" || page == "dashboard-recent" || page == "dashboard-cover" ||
+        page == "dashboard-games" || page == "dashboard-system") {
         const bool cover = page == "dashboard-cover";
-        const bool recent = cover || page == "dashboard-recent";
-        GhDashboardMenu menu(recent);
+        const bool recent = cover || page == "dashboard-recent" || page == "dashboard-games";
+        GhDashboardMenu menu(true);
+        GhMetroMenu metro(true);
+        metro.SetRecent(recent);
+        if (page == "dashboard-games") metro.SelectHub(GhMetroHub::Games,false);
+        if (page == "dashboard-system") metro.SelectHub(GhMetroHub::System,false);
         menu.SetRecent(recent);
         if (recent) menu.Apply(ghinput::Up);
         // The cover preview uses the same source-generated texture provider as
         // the picker fixtures. It exercises cropping without real game assets.
-        GhDashboardPageContext data{menu, recent ? 1 : 0, 0, -2,
-                                    cover ? L"Cover fixture" : recent ? L"Half-Life 2" : nullptr,
+        GhDashboardPageContext data{menu, recent ? 3 : 0, recent ? 5 : 0, recent ? 0 : -2,
+                                    cover ? L"Orbital Relay" : recent ? L"Half-Life 2" : nullptr,
                                     recent ? L"Played today" : nullptr,
-                                    cover ? 1u : 0u, cover, true};
+                                    cover ? 1u : 0u, true, true, &metro};
         GhUiPageDashboard(data);
         return true;
     }

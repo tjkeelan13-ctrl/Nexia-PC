@@ -55528,7 +55528,23 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 }
 #endif
             });
-            window.PointerPressed     ([](CoreWindow const&, PointerEventArgs const& e){ KM_OnPointer(e); });
+            window.PointerPressed([](CoreWindow const& w, PointerEventArgs const& e) {
+                KM_OnPointer(e);
+#ifdef GH_LAUNCHER
+                if (!g_guestRunning && g_ghUiInteractive) {
+                    try {
+                        const auto point = e.CurrentPoint();
+                        const auto bounds = w.Bounds();
+                        if (point.Properties().IsLeftButtonPressed() && bounds.Width > 0 && bounds.Height > 0) {
+                            const auto pos = point.Position();
+                            g_ghUiClickX = g_ghUiPointerX = pos.X / bounds.Width;
+                            g_ghUiClickY = g_ghUiPointerY = pos.Y / bounds.Height;
+                            ++g_ghUiClickSerial;
+                        }
+                    } catch (...) {}
+                }
+#endif
+            });
             window.PointerReleased    ([](CoreWindow const&, PointerEventArgs const& e){ KM_OnPointer(e); });
             window.PointerWheelChanged([](CoreWindow const&, PointerEventArgs const& e){ KM_OnPointer(e); });
 #ifdef GH_LAUNCHER

@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <string>
 
-enum class GhDashboardAction { None, Library, Recent, Packages, Themes, Diagnostics };
+enum class GhDashboardAction { None, Library, Recent, Packages, Themes, Diagnostics, Installed, Available, Search, Manage };
 
 class GhDashboardMenu {
 public:
