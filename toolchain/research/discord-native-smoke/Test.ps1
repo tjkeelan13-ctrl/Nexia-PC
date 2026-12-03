@@ -95,13 +95,28 @@ try {
     $open = Wait-For 'the native Headset action' { Find-ByProperty $window $desc $id 'Headset' }
     Invoke-Button $open
 
-    # Two controls exposed by the actual packaged HTML page. The native app
-    # itself has neither ID. This verifies WebView2 loaded and composed content.
-    foreach ($key in 'start','stop') {
-        $control = Wait-For "HTML control '$key' from the local headset page" {
-            Find-ByProperty $window $desc $id $key
+    # Chromium accessibility providers can differ in how they map DOM IDs.
+    # Read the actual accessible button names, present only in packaged HTML.
+    try {
+        foreach ($label in 'Start','Stop') {
+            $control = Wait-For "HTML button '$label' from the local headset page" {
+                Find-ByProperty $window $desc $name $label
+            }
+            if ($control.Current.ControlType -ne [Windows.Automation.ControlType]::Button) { throw "Unexpected HTML control type for '$label'." }
         }
-        if ($control.Current.ControlType -ne [Windows.Automation.ControlType]::Button) { throw "Unexpected HTML control type for '$key'." }
+    } catch {
+        $notice = Find-ByProperty $window $desc $id 'Notice'
+        if ($notice) {
+            # Native status messages contain the test stage; never print a web page.
+            Write-Host "Native status: $($notice.Current.Name)"
+        }
+        $all = $window.FindAll($desc,[Windows.Automation.Condition]::TrueCondition)
+        $types = @($all | ForEach-Object { $_.Current.ControlType.ProgrammaticName } | Sort-Object -Unique)
+        $known = @($all | ForEach-Object { $_.Current.Name } | Where-Object { $_ -in 'Headset check','Start','Stop','Browser capabilities','Ready.' } | Sort-Object -Unique)
+        Write-Host "Accessible tree: $($all.Count) elements; types=$($types -join ','); local fixture labels=$($known -join ',')"
+        $webProcesses = @(Get-Process msedgewebview2 -ErrorAction SilentlyContinue)
+        Write-Host "WebView2 processes in this test session: $(@($webProcesses | Where-Object SessionId -eq $session).Count)"
+        throw
     }
     $back = Wait-For 'the native return action' { Find-ByProperty $window $desc $id 'Back' }
     Invoke-Button $back
