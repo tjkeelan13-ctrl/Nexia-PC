@@ -79,6 +79,12 @@ unknown.
 No loader version, diagnostic log, controller mapping, or input trace was supplied
 with this report. The existing **v0.1** milestone remains unchanged.
 
+### Series X follow-up with Workshop add-ons disabled
+
+On December 3 the player reported that Garry's Mod entered gameplay and ran smoothly with zero add-ons. They opened the Keyboard settings tab and rebound controls using the controller. Their setup used A to shoot, confirm or click, and RT to jump. They reported reversed bumper scrolling and limited results in **Find Multiplayer Game**. Gameplay with add-ons, public server discovery, joining a server and measured FPS remain unverified. The player did not provide an exact package version for this session.
+
+A separate private 0.1.2.21 summary reached a presented frame and ended without a recorded exit. It does not establish why the session ended or which controls, add-ons or menu the player used. [Garry's Mod issues](KNOWN_ISSUES.md#nxp-gmod-001)
+
 ## Hardware baseline test #003
 
 | Field | Reported result |
@@ -155,6 +161,8 @@ The private inbox later received a 0.1.2.18 native x86 Half-Life report with exi
 After the 0.1.2.18 release, the player reported that Half-Life started on Series X and ran smoothly. Overwriting controller or keyboard bindings in the game still caused a crash. The player also confirmed trailer playback on game pages. They supplied no measured FPS or exact installed package number for this follow-up. Garry’s Mod is joining the next hardware test cycle.
 
 A private 0.1.2.21 report recorded a presented frame and a native x86 exit with code 3. The report does not record which menu was open or whether Nexia itself closed. The controls overwrite remains a separate player-reported trigger.
+
+The player liked the updated cursor but reported unexpected directional speed when jumping with RT and said the selected Half-Life profile appeared ineffective. The active game binds and the input sequence at the exit are unknown.
 
 [HL-004](KNOWN_ISSUES.md#hl-004--half-life-session-ended)
 

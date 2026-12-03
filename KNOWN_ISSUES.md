@@ -20,6 +20,12 @@ Garry's Mod launches, renders its title screen, plays audio, and loads subscribe
 Workshop addons, but controller input is unusable. The tester cannot progress
 beyond the title screen, so gameplay and frame rate remain untested.
 
+**December 3 follow-up.** The original P0 describes baseline test #002. On a later Nexia PC build, one Series X player entered gameplay with zero add-ons and rebound controls in the game's Keyboard tab using the controller. Track bumper directions and aiming sensitivity separately from the original title-screen blocker. Add-on-enabled gameplay and independent reproduction remain open. [Hardware follow-up](COMPATIBILITY.md#series-x-follow-up-with-workshop-add-ons-disabled)
+
+### NXP-GMOD-NET-001 — Find Multiplayer Game
+
+The same player reported limited server browsing. The actual server count, selected filters and join outcome are unknown. The x64 bridge previously returned empty answers for flat server-list requests and could select the lobby interface when a game asked for the server directory. Test discovery and joining separately on hardware using an owned game and a signed-in session.
+
 ### Investigation targets
 
 The following are investigation targets, not confirmed causes:
