@@ -2,6 +2,7 @@
 // only publish flags. The UI thread owns the D2D bitmap and copies at most one
 // latest video frame before each draw. No media bytes are written by the app.
 #pragma once
+#include "gh_trailer_playback.h"
 #include <winrt/windows.media.core.h>
 #include <winrt/windows.media.playback.h>
 #include <winrt/windows.graphics.directx.direct3d11.h>
@@ -16,6 +17,24 @@ class Movie {
     uint32_t sourceW = 0, sourceH = 0;
     ULONGLONG opened = GetTickCount64();
     bool painted = false;
+    ghtrailer::Clock clock;
+    ULONGLONG nextClockRead = 0;
+    bool finalClockRead = false;
+
+    void UpdateClock(ULONGLONG now) {
+        const bool ended = Ended();
+        if (finalClockRead || (!ended && now < nextClockRead)) return;
+        nextClockRead = now + 250;
+        int64_t position = -1, duration = 0;
+        try {
+            const auto session = player.PlaybackSession();
+            // Some streams provide a position before they publish a duration.
+            try { position = session.Position().count(); } catch (...) {}
+            try { duration = session.NaturalDuration().count(); } catch (...) {}
+        } catch (...) {}
+        clock.Observe(position, duration, ended);
+        finalClockRead = ended;
+    }
     void Close() {
         if (player) try { player.Close(); } catch (...) {}
         player = nullptr;
@@ -51,8 +70,10 @@ public:
     }
     void Update()
     {
-        if (!painted && !paused && GetTickCount64() - opened > 25000) events->failed = true;
+        const auto now = GetTickCount64();
+        if (!painted && !paused && now - opened > 25000) events->failed = true;
         if (Failed()) { Close(); return; }
+        UpdateClock(now);
         if (Ended()) return;
         if (!events->frame.exchange(false)) return;
         try {
@@ -98,5 +119,7 @@ public:
         g_lui.dc->DrawBitmap(bitmap.get(), D2D1::RectF(x, y, x + w, y + h));
     }
     bool HasFrame() const { return painted; }
+    bool FramePending() const { return events->frame && !Ended() && !Failed(); }
+    const std::wstring& ClockLabel() const { return clock.Label(); }
 };
 }

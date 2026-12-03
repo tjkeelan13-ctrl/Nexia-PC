@@ -1,9 +1,27 @@
 #include "gh_store_details.h"
 #include "gh_title_scroll.h"
+#include "gh_trailer_playback.h"
 #include <cassert>
 #include <iostream>
 
 int main(int argc, char** argv) {
+    using ghtrailer::Action;
+    assert(ghtrailer::Select(false,false,false,false)==Action::Start);
+    assert(ghtrailer::Select(true,false,false,false)==Action::Fullscreen);
+    assert(ghtrailer::Select(true,false,false,true)==Action::Toggle);
+    assert(ghtrailer::Select(true,false,true,true)==Action::Start);
+    assert(ghtrailer::Select(true,true,false,true)==Action::Store);
+    ghtrailer::Clock clock;
+    constexpr int64_t sec = 10000000;
+    assert(clock.Label()==L"--:-- / --:--");
+    clock.Observe(3*sec+125,0,false); assert(clock.Label()==L"0:03 / --:--");
+    clock.Observe(4*sec,INT64_MAX,false); assert(clock.Label()==L"0:04 / --:--");
+    clock.Observe(71*sec,3725*sec,false); assert(clock.Label()==L"1:11 / 1:02:05");
+    clock.Observe(72*sec,-1,false); assert(clock.Label()==L"1:12 / 1:02:05");
+    clock.Observe(0,0,true); assert(clock.Label()==L"1:02:05 / 1:02:05");
+    ghtrailer::Clock stream;
+    stream.Observe(74*sec,0,false);
+    stream.Observe(0,0,true); assert(stream.Label()==L"1:14 / --:--");
     using namespace ghstore;
     const std::string sample = R"({"response":{"store_items":[{"success":1,"appid":17,"visible":true,
         "basic_info":{"short_description":"A &amp; B<br>   hardware test","developers":[{"name":"Test Studio"}]},

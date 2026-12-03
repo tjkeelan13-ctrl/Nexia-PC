@@ -19,6 +19,8 @@ struct LuiTitleView {
     std::shared_ptr<const ghstore::Page> page;
     GhTitleListing listing;
     std::unique_ptr<ghstore::Movie> movie;
+    bool fullscreen = false;
+    ULONGLONG nextFullscreenPaint = 0;
     std::shared_ptr<std::atomic<int>> browser;
 
     std::shared_ptr<LuiTransferJob> transfer;
@@ -120,13 +122,20 @@ struct LuiTitleView {
         for (const auto& trailer : data.trailers) listing.trailers.push_back(GhUtf8ToW(trailer.name));
     }
 
+    bool NeedsFullscreenPaint() const {
+        // Decode callbacks wake the next normal UI tick; a quiet/paused movie
+        // only needs periodic status updates. Pad input is still sampled normally.
+        return GetTickCount64() >= nextFullscreenPaint || (movie && movie->FramePending());
+    }
     bool Back() {
         if (!movie) return false;
+        if (fullscreen) { fullscreen = false; return true; }
         movie.reset();
         browser.reset();
         return true;
     }
     void Move(int direction) {
+        if (fullscreen) return;
         const int previous = scroll.index;
         scroll.Move(direction);
         if (scroll.index != previous) Back();
@@ -135,12 +144,20 @@ struct LuiTitleView {
         if (scroll.index == 0) return false; // Normal Play / Install / Resume handler.
         const int i = scroll.Current().trailer;
         if (!page || i < 0 || i >= static_cast<int>(page->details.trailers.size())) return true;
-        if (movie && movie->Failed()) {
+        switch (ghtrailer::Select(bool(movie), movie && movie->Failed(), movie && movie->Ended(), fullscreen)) {
+        case ghtrailer::Action::Store:
             if (browser->exchange(2) != 2) LuiOpenStorePage(app, browser);
-        } else if (!movie || movie->Ended()) {
+            break;
+        case ghtrailer::Action::Start:
             browser = std::make_shared<std::atomic<int>>(0);
             movie = std::make_unique<ghstore::Movie>(page->details.trailers[i].url);
-        } else movie->Toggle();
+            break;
+        case ghtrailer::Action::Fullscreen:
+            fullscreen = true;
+            nextFullscreenPaint = 0;
+            break;
+        case ghtrailer::Action::Toggle: movie->Toggle(); break;
+        }
         return true;
     }
     void Draw(const LauncherItem& it, GhUiModalVM& vm) {
@@ -149,17 +166,23 @@ struct LuiTitleView {
         if (movie) {
             movie->Update();
             video.trailer = scroll.Current().trailer;
+            video.time = movie->ClockLabel().c_str();
             if (movie->Failed()) {
                 video.action = L"Open Steam store";
                 video.status = browser->load() < 0 ? L"Browser unavailable" : L"Playback unavailable";
             } else {
                 video.status = L"Opening trailer…";
-                video.action = movie->Ended() ? L"Replay" : movie->paused ? L"Resume" : L"Pause";
+                video.action = movie->Ended() ? L"Replay" : !fullscreen ? L"Fullscreen" : movie->paused ? L"Resume" : L"Pause";
                 if (movie->HasFrame()) {
                     video.context = movie.get();
                     video.draw = [](void* m, const D2D1_RECT_F& box) { static_cast<ghstore::Movie*>(m)->Draw(box); };
                 }
             }
+        }
+        if (fullscreen) {
+            nextFullscreenPaint = GetTickCount64() + 250;
+            GhUiFullscreenTrailer(video);
+            return;
         }
         if (transfer) UpdateTransfer(vm);
         GhUiGamePage(vm, listing, scroll, video, true, transfer ? &tray : nullptr);
