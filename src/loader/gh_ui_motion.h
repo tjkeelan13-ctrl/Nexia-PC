@@ -48,22 +48,24 @@ inline float FocusGrowth(float width, float height, float scale, float progress)
 class HubSlide {
     uint64_t revision_ = 0, since_ = 0;
     float from_ = 0;
+    int hub_ = 0;
     bool initialized_ = false;
     float At(uint64_t now) const {
         return from_*(1.f-Ease(now >= since_ ? now-since_ : 0));
     }
 public:
-    float Offset(uint64_t revision, int direction, uint64_t now, bool animate) {
-        if (!initialized_ || !animate || !direction || revision < revision_ || now < since_) {
-            revision_ = revision;
+    float Offset(uint64_t revision, int hub, uint64_t now, bool animate) {
+        if (!initialized_ || !animate || revision < revision_ || now < since_) {
             since_ = now;
             from_ = 0;
             initialized_ = true;
-        } else if (revision_ != revision) {
-            from_ = std::clamp(At(now)+float(direction),-1.f,1.f);
+        } else if (hub != hub_) {
+            // Two switches between paints leave the destination unchanged.
+            from_ = std::clamp(At(now)+float(hub-hub_),-1.f,1.f);
             since_ = now;
-            revision_ = revision;
         }
+        revision_ = revision;
+        hub_ = hub;
         return At(now);
     }
 };

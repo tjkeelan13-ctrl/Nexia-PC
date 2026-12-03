@@ -15,10 +15,10 @@ inline unsigned Mix(unsigned a, unsigned b, unsigned percent)
 }
 
 inline D2D1_RECT_F Rect(GhMetroRect r) { return D2D1::RectF(r.l,r.t,r.r,r.b); }
-inline GhMetroFrame Frame()
+inline GhMetroFrame Frame(GhMetroHub hub = GhMetroHub::Home)
 {
     const auto r = GhUiSafe();
-    return GhMetroArrange({r.left,r.top,r.right,r.bottom}, g_ghUi.textScale);
+    return GhMetroArrange({r.left,r.top,r.right,r.bottom}, g_ghUi.textScale, hub);
 }
 
 inline ID2D1SolidColorBrush* Brush(unsigned rgb, float opacity = 1.f)
@@ -309,12 +309,11 @@ inline void Hint(float& x, const D2D1_RECT_F& bar, float fontScale, const wchar_
 inline GhMetroFrame PointerFrame(const GhMetroMenu& menu)
 {
     static ghuimotion::HubSlide slide;
-    auto f = Frame();
+    auto f = Frame(menu.Hub());
     const uint64_t now = g_ghUiMotionClockPin >= 0 ? uint64_t(g_ghUiMotionClockPin) : GetTickCount64();
-    const float offset = slide.Offset(menu.Revision(),menu.SelectionDirection(),now,
+    const float offset = slide.Offset(menu.Revision(),int(menu.Hub()),now,
                                       g_ghUiInteractive && g_ghUiMotionEnabled);
-    const float dx = offset*(f.peek.l-f.board.l);
-    f.board.l += dx; f.board.r += dx;
+    f.Slide(offset);
     return f;
 }
 
@@ -332,7 +331,7 @@ inline void PaintBoard(const GhDashboardPageContext& vm, const GhMetroBoard& til
 
 inline void Page(const GhDashboardPageContext& vm)
 {
-    const auto f = Frame();
+    const auto f = Frame(vm.metro->Hub());
     const float s = f.unit, fs = s*g_ghUi.textScale;
     if (s<=0.f || !g_ghUi.dc || !g_ghUi.dw) return;
     constexpr const wchar_t* pages[GhMetroHubCount] = {L"Home",L"System"};
@@ -363,32 +362,30 @@ inline void Page(const GhDashboardPageContext& vm)
             Fill(D2D1::RectF(r.left,r.bottom-6.f*s,r.left+45.f*s,r.bottom-2.f*s),Color(GH_ROLE_ACCENT));
     }
     const auto active = PointerFrame(*vm.metro);
-    const float stride = f.peek.l - f.board.l;
-    const auto clip = D2D1::RectF(f.board.l-6.f*s,f.board.t-8.f*s,f.peek.r,f.board.b+6.f*s);
+    const auto clip = Rect(f.clip);
     auto neighbor = *vm.metro;
-    neighbor.StepHub(1);
-    const auto adjacent = neighbor.Board();
-    for (float side : {-1.f,1.f}) {
-        auto frame = active;
-        frame.board.l += side*stride; frame.board.r += side*stride;
-        if (frame.board.r <= clip.left || frame.board.l >= clip.right) continue;
+    neighbor.StepHub(f.peekDirection);
+    auto frame = active;
+    frame.Slide(float(f.peekDirection));
+    if (frame.board.r > clip.left && frame.board.l < clip.right) {
         // Dim the neighboring page as it leaves focus, without requesting
         // store metadata, game art or any network work for the preview.
-        PaintBoard(vm,adjacent,frame,clip,false);
+        PaintBoard(vm,neighbor.Board(),frame,clip,false);
         const auto dim = D2D1::RectF((std::max)(clip.left,frame.board.l),f.board.t,
                                     (std::min)(clip.right,frame.board.r),f.board.b);
         Fill(dim,Color(GH_ROLE_BG),.44f);
     }
     PaintBoard(vm,vm.metro->Board(),active,clip,true);
-    if (std::abs(active.board.l-f.board.l) < 1.f) {
+    if (active.atRest) {
         const auto peek = Rect(f.peek);
         const float cx = (peek.left+peek.right)*.5f, cy=(peek.top+peek.bottom)*.5f;
         GhUiFocusPaint hover(ghuimotion::Part::Tab,120,peek,false);
         if (auto* b = Brush(Color(GH_ROLE_BG),.83f))
             g_ghUi.dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx,cy),20.f*s,20.f*s),b);
         if (auto* b = Brush(Color(GH_ROLE_TEXT_ON_BG),.94f)) {
-            g_ghUi.dc->DrawLine(D2D1::Point2F(cx-5*s,cy-10*s),D2D1::Point2F(cx+5*s,cy),b,2.4f*s);
-            g_ghUi.dc->DrawLine(D2D1::Point2F(cx+5*s,cy),D2D1::Point2F(cx-5*s,cy+10*s),b,2.4f*s);
+            const float tip = f.peekDirection*5.f*s;
+            g_ghUi.dc->DrawLine(D2D1::Point2F(cx-tip,cy-10*s),D2D1::Point2F(cx+tip,cy),b,2.4f*s);
+            g_ghUi.dc->DrawLine(D2D1::Point2F(cx+tip,cy),D2D1::Point2F(cx-tip,cy+10*s),b,2.4f*s);
         }
     }
 
@@ -396,7 +393,8 @@ inline void Page(const GhDashboardPageContext& vm)
     float x = bar.left;
     Hint(x, bar, fs, L"A", L"Select", 0x197342, 85.f);
     Hint(x, bar, fs, L"B", vm.metro->Hub() == GhMetroHub::Home ? L"Library" : L"Home", 0x8E3F3E, 110.f);
-    Hint(x, bar, fs, L"◀ ▶", L"Switch at edge", 0x395B70, 235.f);
+    Hint(x, bar, fs, f.peekDirection>0 ? L"▶" : L"◀", L"Switch at edge", 0x395B70, 210.f);
+    Hint(x, bar, fs, f.peekDirection>0 ? L"RB" : L"LB", f.peekDirection>0 ? L"System" : L"Home", 0x395B70, 105.f);
 }
 } // namespace ghmetro
 

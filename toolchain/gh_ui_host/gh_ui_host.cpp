@@ -1136,7 +1136,7 @@ static void PaintTokenSheet(const GhTheme& t)
 // review before a deploy: every page the launcher draws, in one theme, in one
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
-    "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-transition", "dashboard-system", "dashboard-library", "settings", "settings-dropdown", "settings-diagnostics", "bindings", "bindings-player", "bindings-local", "title", "title-owned", "title-wall",
+    "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-transition", "dashboard-transition-home", "dashboard-system", "dashboard-library", "settings", "settings-dropdown", "settings-diagnostics", "bindings", "bindings-player", "bindings-local", "title", "title-owned", "title-wall",
     "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "trailer-fullscreen", "trailer-fullscreen-unknown", "title-install", "title-install-trailer", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "workshop-item", "entry", "crash", "report", "report-fail", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
@@ -1232,28 +1232,29 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
         return true;
     }
     if (page == "dashboard" || page == "dashboard-recent" || page == "dashboard-cover" ||
-        page == "dashboard-transition" || page == "dashboard-games" || page == "dashboard-system") {
+        page == "dashboard-transition" || page == "dashboard-transition-home" || page == "dashboard-games" || page == "dashboard-system") {
         const bool cover = page == "dashboard-cover";
+        const bool system = page == "dashboard-system" || page == "dashboard-transition";
         const bool recent = cover || page == "dashboard-recent" || page == "dashboard-games";
         GhDashboardMenu menu(true);
         GhMetroMenu metro(true);
         metro.SetRecent(recent);
         // Keep the old dashboard-games fixture as an alias for the merged Home.
-        if (page == "dashboard-system") metro.SelectHub(GhMetroHub::System,false);
+        if (page == "dashboard-system" || page == "dashboard-transition-home") metro.SelectHub(GhMetroHub::System,false);
         menu.SetRecent(recent);
         if (recent) menu.Apply(ghinput::Up);
         // The cover preview uses the same source-generated texture provider as
         // the picker fixtures. It exercises cropping without real game assets.
-        GhDashboardPageContext data{menu, recent ? 3 : 0, recent ? 5 : 0, recent || page == "dashboard-system" ? 0 : -2,
+        GhDashboardPageContext data{menu, recent ? 3 : 0, recent ? 5 : 0, recent || system ? 0 : -2,
                                     cover ? L"Orbital Relay" : recent ? L"Half-Life 2" : nullptr,
                                     cover ? L"Find your way through the abandoned relay, restore its power and bring the missing survey crew home." : recent ? L"Played today" : nullptr,
                                     cover ? 1u : 0u, &metro};
-        if (page == "dashboard-transition") {
+        if (page == "dashboard-transition" || page == "dashboard-transition-home") {
             // Pause a real hub transition partway through for a reviewable frame.
             const auto clock = g_ghUiMotionClockPin;
             g_ghUiMotionClockPin = 0;
             ghmetro::PointerFrame(metro);
-            metro.StepHub(1);
+            metro.StepHub(GhMetroNeighborDirection(metro.Hub()));
             ghmetro::PointerFrame(metro);
             g_ghUiMotionClockPin = 50;
             GhUiPageDashboard(data);
