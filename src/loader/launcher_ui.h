@@ -5572,16 +5572,45 @@ static bool LauncherPackages(bool forSteamPlay = false)
 
 static void LuiRestartForSteam(const std::wstring& guest)
 {
-    if (!GhLaunchMarkerWrite(guest, GhTitleAppFor(guest))) return;
+    if (g_luiTransfer.Active()) return;
+    if (!GhLaunchMarkerWrite(guest, GhTitleAppFor(guest), true)) return;
+    LuiDiagnosticsCheckpoint();
     try {
-        CoreApplication::RequestRestartAsync(L"");
+        auto restart = CoreApplication::RequestRestartAsync(L"");
         const auto start = GetTickCount64();
-        while (GetTickCount64() - start < 8000) {
+        while (restart.Status() == AsyncStatus::Started && GetTickCount64() - start < 8000) {
             if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
             Sleep(30);
         }
+        if (restart.Status() == AsyncStatus::Started) restart.Cancel();
     } catch (...) {}
     DeleteFileW(GhLaunchMarkerPath().c_str());
+}
+
+// Return to the library on B. On the first attempt, wait for active and
+// queued installs and then re-enter Play with the same title. A successful
+// RequestRestartAsync terminates this process; any returning call needs UI.
+static bool LuiRecoverSteamForPlay(const std::wstring& guest, bool alreadyTried)
+{
+    WORD previous = 0xffff;
+    for (;;) {
+        const auto action = ghsteamlib::RestartForPlay(alreadyTried, g_luiTransfer.Active());
+        const WORD key = LuiPadPressed(previous);
+        if (key & XINPUT_GAMEPAD_B) return false;
+        if (action == ghsteamlib::RestartAction::WaitForDownloads) {
+            LuiDrawStatus(L"Steam will refresh after your installs finish.   B  Back");
+        } else if (action == ghsteamlib::RestartAction::Automatic || (key & XINPUT_GAMEPAD_A)) {
+            alreadyTried = true;
+            LuiDrawStatus(L"Refreshing Steam. Your game will open again automatically.");
+            LuiPresent();
+            LuiRestartForSteam(guest);
+            previous = 0xffff;
+        } else {
+            LuiDrawStatus(L"Steam recovery needs another try.   A  Retry    B  Back");
+        }
+        LuiPresent();
+        Sleep(30);
+    }
 }
 
 static ghsteamlogin::Phase LuiRunGameLogin(HMODULE mod, ghsteamlogin::Attempt& attempt)
@@ -5601,7 +5630,7 @@ static ghsteamlogin::Phase LuiRunGameLogin(HMODULE mod, ghsteamlogin::Attempt& a
     return sid && sid() ? Phase::Ready : Phase::UpdateBridge;
 }
 
-static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool required)
+static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool required, bool steamRestarted)
 {
     using ghsteamlogin::Phase;
     auto attempt = g_luiGameLogin.load();
@@ -5609,7 +5638,6 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
                                        == INVALID_FILE_ATTRIBUTES)) return true;
     WORD previous = 0xffff;
     Phase last = Phase::Cancelled;
-    bool restartReturned = false;
     for (;;) {
         if (!attempt || attempt->phase == Phase::Cancelled) {
             // The engine reads these at load, before the selected guest's CRT
@@ -5667,17 +5695,23 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
             vm.overPage = false;
             vm.heading.set(L"Steam sign-in");
             vm.body.set(text);
-            vm.note.set(restartReturned ? L"Close and reopen Nexia PC, then choose Play." : busy ?
-                L"Return to the library or check again." : update ? L"Update the Steam runtime in Packages, then restart Nexia PC." : L"Restarting closes this session and interrupts active downloads.");
-            if (!update) vm.addChoice(busy ? L"A  Check again" : L"A  Restart and retry sign-in");
+            if (!busy && !update && !offline) {
+                if (g_luiTransfer.Active()) {
+                    // A timed-out login can still complete while an active transfer finishes.
+                    LuiDrawStatus(L"Waiting for Steam or active installs.   B  Back");
+                    LuiPresent(); Sleep(30); continue;
+                }
+                return LuiRecoverSteamForPlay(guest, steamRestarted);
+            }
+            vm.note.set(busy ? L"Return to the library or check again." : update ?
+                L"Update the Steam bridge in Updates." : L"You can retry Steam or continue offline.");
+            if (!update) vm.addChoice(busy ? L"A  Check again" : L"A  Retry Steam");
             if (offline) vm.addChoice(L"X  Play offline");
             vm.addChoice(L"B  Back");
             g_lui.dc->BeginDraw(); GhUiPageModal(vm); g_lui.dc->EndDraw();
             if (!update && (key & XINPUT_GAMEPAD_A)) {
                 if (busy) { attempt.reset(); continue; }
-                LuiRestartForSteam(guest);
-                restartReturned = true;
-                previous = 0xffff;
+                return LuiRecoverSteamForPlay(guest, false);
             }
             if ((key & XINPUT_GAMEPAD_X) && offline) return true;
         }
@@ -5730,7 +5764,7 @@ static bool LuiCheckOrPrepareSteamRuntime(LuiSteamRuntime& runtime)
 
 // A guest can enter from Home, the library, a saved launch marker, or recovery.
 // All routes reach this check immediately before handing the game to the loader.
-static bool LuiSteamBeforePlay(const std::wstring& guest)
+static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
 {
     if (g_customRun) return true;
     const GhTitle* title = GhTitleForGuest(guest);
@@ -5761,38 +5795,36 @@ static bool LuiSteamBeforePlay(const std::wstring& guest)
 #endif
         // Module identity is process-wide. An update or removal cannot replace
         // an already mapped engine safely. Re-enter through the same Play gate.
+        const auto shimKey = ghsteamlib::RuntimePathKey(shim);
+        const auto dirKey = ghsteamlib::RuntimePathKey(runtime.dir);
         bool changed = !activeShim.empty() &&
-                       (_wcsicmp(activeShim.c_str(), shim.c_str()) || activeDir != runtime.dir ||
+                       (_wcsicmp(activeShim.c_str(), shimKey.c_str()) || _wcsicmp(activeDir.c_str(), dirKey.c_str()) ||
                         activeAccountGeneration != g_luiSteamAccountGeneration);
         if (activeShim.empty()) {
             if (HMODULE mapped = GetModuleHandleW(L"steam_api64.dll")) {
                 wchar_t previous[32768];
                 const DWORD n = GetModuleFileNameW(mapped, previous, 32768);
-                changed = !n || n >= 32768 || _wcsicmp(previous, shim.c_str());
+                changed = !n || n >= 32768 || _wcsicmp(ghsteamlib::RuntimePathKey(previous).c_str(), shimKey.c_str());
             }
         }
         const auto route = ghsteamlib::CheckPlay(steam, required, !runtime.shim.empty(), changed);
+        if (route == RuntimeRoute::Restart) return LuiRecoverSteamForPlay(guest, steamRestarted);
         if (route != RuntimeRoute::Play) {
             GhUiModalVM vm;
             vm.overPage = false;
-            const bool restart = route == RuntimeRoute::Restart;
             const bool offline = ghsteamlib::CanPlayOffline(route, required);
             vm.heading.set(L"Steam game runtime");
-            vm.body.set(restart ? L"Restart Nexia PC to apply the current Steam runtime and account."
-                        : runtime.installed ? L"The installed Steam runtime needs repair."
+            vm.body.set(runtime.installed ? L"The installed Steam runtime needs repair."
                         : required ? L"This game needs the Steam runtime."
                                    : L"The Steam runtime is unavailable. This game may support offline play.");
-            vm.note.set(restart ? L"Restarting closes this session and interrupts active downloads."
-                        : runtime.installed ? L"Choose Repair runtime on the Steam package."
+            vm.note.set(runtime.installed ? L"Choose Repair runtime on the Steam package."
                                             : L"Open Steam in Packages to install the runtime.");
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-            if (!restart) {
-                vm.body.set(L"Steam runtime setup could not finish.");
-                vm.note.set(L"Check your connection to Valve and available development storage.");
-            }
-            vm.addChoice(restart ? L"A  Restart Nexia PC" : L"A  Retry setup");
+            vm.body.set(L"Steam runtime setup could not finish.");
+            vm.note.set(L"Check your connection to Valve and available development storage.");
+            vm.addChoice(L"A  Retry setup");
 #else
-            vm.addChoice(restart ? L"A  Restart Nexia PC" : L"A  Open Steam package");
+            vm.addChoice(L"A  Open Steam package");
 #endif
             if (offline) vm.addChoice(L"X  Play without runtime");
             vm.addChoice(L"B  Back");
@@ -5803,12 +5835,6 @@ static bool LuiSteamBeforePlay(const std::wstring& guest)
                 const WORD key = LuiPadPressed(prev);
                 if (key & XINPUT_GAMEPAD_B) return false;
                 if (key & XINPUT_GAMEPAD_A) {
-                    if (restart) {
-                        LuiRestartForSteam(guest);
-                        vm.note.set(L"Close and reopen Nexia PC, then select Play.");
-                        prev = 0xffff;
-                        continue;
-                    }
 #ifndef GH_PACKAGED_STEAM_LIBRARY
                     if (!LauncherPackages(true)) return false;
 #endif
@@ -5820,7 +5846,7 @@ static bool LuiSteamBeforePlay(const std::wstring& guest)
             }
             if (recheck) continue;
         }
-        if (activeModule) return runtime.shim.empty() || LuiSteamGameSignIn(activeModule, guest, required);
+        if (activeModule) return runtime.shim.empty() || LuiSteamGameSignIn(activeModule, guest, required, steamRestarted);
         // Publish before loading so the engine's dependency lookups use this
         // attempt's verified files. Failed loading leaves no runtime capability.
         {
@@ -5846,11 +5872,11 @@ static bool LuiSteamBeforePlay(const std::wstring& guest)
             } while (!(LuiPadPressed(prev) & XINPUT_GAMEPAD_B));
             return false;
         }
-        activeShim = shim; activeDir = runtime.dir; activeAccountGeneration = g_luiSteamAccountGeneration;
+        activeShim = shimKey; activeDir = dirKey; activeAccountGeneration = g_luiSteamAccountGeneration;
         PatchModuleForGuest(mod, "steam_api64.dll");
         GhResolveOverlayExports(mod);
         activeModule = mod;
-        return runtime.shim.empty() || LuiSteamGameSignIn(activeModule, guest, required);
+        return runtime.shim.empty() || LuiSteamGameSignIn(activeModule, guest, required, steamRestarted);
     }
 }
 
