@@ -243,6 +243,7 @@ inline void Tile(const GhDashboardPageContext& vm, const GhMetroFrame& f, const 
         Caption(r,textTop,art);
         const std::wstring detail = recent ? L"" :
             tile.action==Library ? GhDashboardLibraryStatus(vm.installed) :
+            vm.libraryStatus ? std::wstring(vm.libraryStatus) :
             (vm.available > 0 ? std::to_wstring(vm.available) + (vm.available==1 ? L" game available" : L" games available")
                               : L"Owned games");
         Text(recent ? vm.recentName : face.label,Type::Feature,

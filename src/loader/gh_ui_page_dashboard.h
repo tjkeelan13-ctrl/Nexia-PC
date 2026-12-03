@@ -14,6 +14,7 @@ struct GhDashboardPageContext {
     const wchar_t* recentDetail = nullptr;
     uint32_t recentApp = 0;
     const GhMetroMenu* metro = nullptr;
+    const wchar_t* libraryStatus = nullptr;
 };
 
 #include "gh_ui_page_metro.h"

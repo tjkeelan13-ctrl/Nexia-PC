@@ -218,6 +218,38 @@ static void checkLibraryMembership() {
     assert(ghdl::cached_library_rows(12, ghdl::owned_library_header(12)).empty());
 }
 
+static void checkBackgroundLibraryRefresh()
+{
+    assert(ghdl::library_refresh_result(0) == 0 && ghdl::library_refresh_result(-2) == -2);
+    for (int transient : {-1, -3, -10}) assert(ghdl::library_refresh_result(transient) == -1);
+    auto api = makeProvider();
+    assert(!ghsteamlib::CanRefreshLibrary(api));
+    api.beginLibrarySession = [](wchar_t*, uint32_t, int) { return 1; };
+    api.refreshLibrary = [] { return 0; };
+    assert(ghsteamlib::CanRefreshLibrary(api));
+    api.size = offsetof(GhAddonApi, refreshLibrary);
+    assert(!ghsteamlib::CanRefreshLibrary(api));
+
+    std::timed_mutex metadata;
+    std::atomic<unsigned> generation{1};
+    ghsteamlib::LibraryRefresh stale;
+    stale.generation = 1;
+    std::unique_lock occupied(metadata);
+    std::thread worker([&] {
+        stale.Run(metadata, generation, [] { assert(false); return 0; });
+    });
+    assert(!stale.done);
+    ++generation;
+    occupied.unlock();
+    worker.join();
+    assert(stale.done && stale.result == -1);
+    ghsteamlib::LibraryRefresh fresh;
+    fresh.generation = 2;
+    std::thread update([&] { fresh.Run(metadata, generation, [] { return -2; }); });
+    update.join();
+    assert(fresh.done && fresh.result == -2);
+}
+
 static void checkGameLoginWait() {
     using namespace std::chrono_literals;
     using namespace ghsteamlogin;
@@ -294,6 +326,7 @@ int wmain(int argc, wchar_t** argv) {
     checkGameTransfers();
     checkSavedLoginResults();
     checkGameLoginWait();
+    checkBackgroundLibraryRefresh();
     assert(argc == 3);
     // Never read an existing user's desktop or console data.
     assert(CreateDirectoryW(argv[2], nullptr));
@@ -307,6 +340,14 @@ int wmain(int argc, wchar_t** argv) {
         DWORD written = 0;
         assert(WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &written, nullptr));
         assert(written == data.size() && CloseHandle(file));
+    };
+    auto contents = [](const std::wstring& path) {
+        HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        assert(file != INVALID_HANDLE_VALUE);
+        char buffer[128]{};
+        DWORD read = 0;
+        assert(ReadFile(file, buffer, sizeof(buffer), &read, nullptr) && CloseHandle(file));
+        return std::string(buffer, read);
     };
     seed(legacy, "42\tOld library\n");
     seed(scoped, ghdl::owned_library_header(12) + "43\tOther account\n");
@@ -337,9 +378,25 @@ int wmain(int argc, wchar_t** argv) {
     int rows = 0;
     api.enumerate(&rows, [](void* n, const GhAddonRow*) { ++*static_cast<int*>(n); });
     assert(rows == 0);
+    assert(ghsteamlib::CanRefreshLibrary(api));
+    const auto synthetic = std::wstring(argv[2]) + L"\\gh_cred.txt";
+    seed(synthetic, "fixture\n12\nnot-a-valid-credential\n");
+    host.status = [](const wchar_t*) { assert(false); }; // local startup must never display a network wait screen
+    assert(api.beginLibrarySession(label, 128, 0) == 1 && frames == 1);
+    uint32_t app = 0;
+    api.enumerate(&app, [](void* p, const GhAddonRow* row) { assert(!*static_cast<uint32_t*>(p)); *static_cast<uint32_t*>(p) = row->app; });
+    assert(contents(legacy) == "43\tOther account\n");
+    assert(app == 43); // the test session's local snapshot, no network lookup
+    assert(DeleteFileW(synthetic.c_str()));
+    seed(synthetic, "second-fixture\n13\nnot-a-valid-credential\n");
+    assert(api.beginLibrarySession(label, 128, 0) == 1 && frames == 1);
+    assert(contents(legacy).empty());
+    api.enumerate(nullptr, [](void*, const GhAddonRow*) { assert(false); }); // former account's rows cannot leak
+    assert(DeleteFileW(synthetic.c_str()));
+    assert(api.refreshLibrary() == -2); // network-free when signed out
     if (api.shutdown) api.shutdown();
     assert(FreeLibrary(dll));
-    // B-skip preserves the existing user files without inventing new ones.
+    // The signed-out background refresh did not create any account files.
     assert(DeleteFileW(legacy.c_str()) && DeleteFileW(scoped.c_str()));
     assert(RemoveDirectoryW(argv[2]));
     std::puts("Staged Steam DLL passed initialization, first-run sign-in screen and B-skip.");
@@ -353,6 +410,7 @@ int main() {
     checkGameTransfers();
     checkSavedLoginResults();
     checkGameLoginWait();
+    checkBackgroundLibraryRefresh();
     std::puts("Steam source selection and saved-session result tests passed.");
 }
 #endif

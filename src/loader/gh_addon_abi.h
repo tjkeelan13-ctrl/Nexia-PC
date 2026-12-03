@@ -221,6 +221,12 @@ typedef struct GhAddonApi {
     /* One CM logon, per-ID results; stop returns nonzero to leave untouched IDs alone. */
     int (*workshopBatch)(uint32_t app, const uint64_t* ids, uint32_t count, int subscribe,
                          void* ctx, int (*stop)(void*), void (*result)(void*, uint64_t, int));
+    /* Opens the saved account and its local library, or offers QR on the UI
+     * thread. renew requests a fresh QR. No owned-library network request. */
+    int (*beginLibrarySession)(wchar_t* label, uint32_t cap, int renew);
+    /* Worker-safe. No status/QR UI. 0 = refreshed, -1 = temporarily offline,
+     * -2 = sign-in refused, -3 = account changed before publication. */
+    int (*refreshLibrary)(void);
 } GhAddonApi;
 
 enum { GH_WS_SORT_POPULAR = 0, GH_WS_SORT_NEWEST = 1, GH_WS_SORT_TRENDING = 3, GH_WS_SORT_SUBSCRIBED = 9 };
