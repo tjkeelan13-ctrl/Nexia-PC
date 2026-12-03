@@ -6,36 +6,57 @@
 #include <algorithm>
 #include <string>
 
-enum class GhDashboardAction { None, Library, Packages, Diagnostics };
+enum class GhDashboardAction { None, Library, Recent, Packages, Themes, Diagnostics };
 
 class GhDashboardMenu {
 public:
     explicit GhDashboardMenu(bool diagnostics) : diagnostics_(diagnostics) {}
 
-    int Count() const { return diagnostics_ ? 3 : 2; }
-    int Selection() const { return selection_; }
-
-    GhDashboardAction Row(int index) const
+    void SetRecent(bool available)
     {
-        if (index < 0 || index >= Count()) return GhDashboardAction::None;
+        hasRecent_ = available;
+        if (!hasRecent_ && left_ == GhDashboardAction::Recent)
+            left_ = GhDashboardAction::Library;
+    }
+
+    int ConsoleCount() const { return diagnostics_ ? 3 : 2; }
+
+    GhDashboardAction ConsoleAction(int index) const
+    {
+        if (index < 0 || index >= ConsoleCount()) return GhDashboardAction::None;
         constexpr GhDashboardAction rows[] = {
-            GhDashboardAction::Library, GhDashboardAction::Packages, GhDashboardAction::Diagnostics,
+            GhDashboardAction::Packages, GhDashboardAction::Themes, GhDashboardAction::Diagnostics,
         };
         return rows[index];
     }
 
+    GhDashboardAction Focus() const { return onConsole_ ? ConsoleAction(consoleRow_) : left_; }
+
     GhDashboardAction Apply(uint8_t actions)
     {
         if (actions & ghinput::Back) return GhDashboardAction::Library;
-        if (actions & ghinput::Open) return Row(selection_);
+        if (actions & ghinput::Open) return Focus();
+        if (bool(actions & ghinput::Right) != bool(actions & ghinput::Left)) {
+            onConsole_ = (actions & ghinput::Right) != 0;
+            return GhDashboardAction::None;
+        }
         const int step = bool(actions & ghinput::Down) - bool(actions & ghinput::Up);
-        selection_ = std::clamp(selection_ + step, 0, Count() - 1);
+        if (onConsole_) {
+            consoleRow_ = std::clamp(consoleRow_ + step, 0, ConsoleCount() - 1);
+        } else if (step < 0 && hasRecent_) {
+            left_ = GhDashboardAction::Recent;
+        } else if (step > 0) {
+            left_ = GhDashboardAction::Library;
+        }
         return GhDashboardAction::None;
     }
 
 private:
     bool diagnostics_;
-    int selection_ = 0;
+    bool hasRecent_ = false;
+    bool onConsole_ = false;
+    int consoleRow_ = 0;
+    GhDashboardAction left_ = GhDashboardAction::Library;
 };
 
 inline std::wstring GhDashboardLibraryStatus(int installed)
@@ -50,6 +71,12 @@ inline std::wstring GhDashboardPackagesStatus(int updates)
     if (updates < 0) return L"Package update check unavailable";
     if (updates == 0) return L"No package updates";
     return std::to_wstring(updates) + (updates == 1 ? L" update available" : L" updates available");
+}
+
+inline bool GhDashboardRecentEligible(bool launch, bool incomplete, bool blocked,
+                                       bool resolvedGuest, uint32_t lastPlayed)
+{
+    return launch && !incomplete && !blocked && resolvedGuest && lastPlayed != 0;
 }
 
 struct GhDashboardLabels {

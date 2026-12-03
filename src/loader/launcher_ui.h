@@ -1077,7 +1077,7 @@ static void LuiDrawTitlePage(const LauncherItem& it, int promptKind, const wchar
     dc->EndDraw();
 }
 
-static bool LuiFeatureOptIn(const wchar_t* setting, const char* envName)
+static bool LuiFeatureOptIn(const wchar_t* setting, const char* envName, bool defaultWhenMissing = false)
 {
     // Only launcher-local settings or an explicit environment value may
     // enable experiments. Title configs have no say in these switches.
@@ -1090,9 +1090,12 @@ static bool LuiFeatureOptIn(const wchar_t* setting, const char* envName)
     }
 
     std::vector<uint8_t> bytes;
-    const bool read = ghrepo::ReadFileAll(std::wstring(kLocalState) + setting, bytes, 32);
-    const bool enabled = read && !bytes.empty() &&
-        ghnexia::OptedIn(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    const std::wstring path = std::wstring(kLocalState) + setting;
+    const bool read = ghrepo::ReadFileAll(path, bytes, 32);
+    const bool missing = defaultWhenMissing && !read && GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES &&
+                         GetLastError() == ERROR_FILE_NOT_FOUND;
+    const bool enabled = missing || (read && !bytes.empty() &&
+        ghnexia::OptedIn(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())));
     GhCfgTrace(setting, read ? "file" : "default", enabled, 0, nullptr);
     return enabled;
 }
@@ -1123,7 +1126,12 @@ static bool& LuiSteamFastDownloadsSetting()
 
 static bool LuiDashboardEnabled()
 {
-    static const bool enabled = LuiFeatureOptIn(L"gh_nexia_dashboard.txt", "GH_NEXIA_DASHBOARD");
+#ifdef GH_NEXIA_CONSOLE_THEME
+    constexpr bool experimentalDefault = true;
+#else
+    constexpr bool experimentalDefault = false;
+#endif
+    static const bool enabled = LuiFeatureOptIn(L"gh_nexia_dashboard.txt", "GH_NEXIA_DASHBOARD", experimentalDefault);
     return enabled;
 }
 
@@ -8172,6 +8180,8 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     bool showDashboard = LuiDashboardEnabled();
     GhDashboardMenu dashboard(GhDiagnosticsEnabled());
     ghinput::MenuController dashboardInput;
+    int dashboardRecent = -1, dashboardInstalled = 0;
+    std::wstring dashboardRecentDetail;
     g_pickQuery.clear();
     g_pickQueryChanged = false;
     g_pickSelStart = g_pickSelEnd = 0;
@@ -8181,10 +8191,19 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     // A again acts, B goes back.
     LuiWallState ws;
     bool titleOpen = false;
+    bool titleFromDashboard = false;
     bool uninstallAsk = false;
     LauncherItem uninstallIt;
     bool verifyAsk = false;
     LauncherItem verifyIt;
+
+    auto closeTitle = [&]() {
+        titleOpen = false;
+        if (!titleFromDashboard) return;
+        titleFromDashboard = false;
+        showDashboard = true;
+        dashboardInput.Reset();
+    };
 
     auto applyFilter = [&]() {
         items.clear();
@@ -8220,6 +8239,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     // instead of running the default guest and exiting. Resets selection + the edge
     // detector. Used at entry and after a download completes so the new game appears.
     auto rebuild = [&]() {
+        if (titleFromDashboard) closeTitle();
         all = LuiEnumerate();
         if (all.empty()) {
             LauncherItem it; it.display = L"No games installed";
@@ -8227,6 +8247,21 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             it.guest = L"@@none";
             it.sub = LuiSteamSource() ? L"download or add a game on USB" : L"add a game on USB";
             all.push_back(it);
+        }
+        if (LuiDashboardEnabled()) {
+            dashboardRecent = -1;
+            dashboardInstalled = 0;
+            for (int i = 0; i < (int)all.size(); ++i) {
+                const auto& item = all[i];
+                const bool launch = item.kind == LauncherItem::kLaunch;
+                if (launch && !item.incomplete && !item.guest.empty()) ++dashboardInstalled;
+                if (GhDashboardRecentEligible(launch, item.incomplete, !item.blocked.empty(),
+                                               !item.guest.empty(), item.lastPlayed) &&
+                    (dashboardRecent < 0 || item.lastPlayed > all[dashboardRecent].lastPlayed))
+                    dashboardRecent = i;
+            }
+            dashboard.SetRecent(dashboardRecent >= 0);
+            dashboardRecentDetail = dashboardRecent >= 0 ? LuiPlayLine(all[dashboardRecent]) : std::wstring{};
         }
         sel = 0; prev = 0xFFFF;
         applyFilter();
@@ -8361,7 +8396,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             LuiRemoteSaveQueueLocked();
         }
         PickerOskHide();
-        titleOpen = false;
+        closeTitle();
         const std::wstring by = GhUtf8ToW(q.by), name = GhUtf8ToW(q.name);
         Diag("REMOTE running " + q.op + " " + q.arg);
         if (q.op == "uninstall") {
@@ -8514,7 +8549,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             const GhDashboardAction action = dashboard.Apply(
                 dashboardInput.Poll(pad, ghinput::MenuBindings{}, GetTickCount()));
             if (action != GhDashboardAction::None) {
-                if (action == GhDashboardAction::Library) {
+                if (action == GhDashboardAction::Library || action == GhDashboardAction::Recent) {
                     // The dashboard has no search field. Drop physical keys
                     // typed here so they cannot land in Library search.
                     {
@@ -8526,17 +8561,35 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                     showDashboard = false;
                     prev = 0xFFFF;
                     lastNav = GetTickCount();
+                    if (action == GhDashboardAction::Recent && dashboardRecent >= 0) {
+                        const auto& recent = all[dashboardRecent];
+                        ws.drawer = 0;
+                        ws.inDrawers = false;
+                        applyFilter();
+                        for (int i = 0; i < (int)items.size(); ++i) {
+                            if (items[i].guest != recent.guest || items[i].app != recent.app) continue;
+                            sel = i;
+                            titleOpen = titleFromDashboard = true;
+                            break;
+                        }
+                    }
                 } else if (action == GhDashboardAction::Packages) {
                     openPackages();
+                } else if (action == GhDashboardAction::Themes) {
+                    LauncherThemes();
                 } else {
                     LauncherDiagnostics();
                 }
                 dashboardInput.Reset();
                 continue;
             }
-            GhDashboardPageContext data{dashboard, ws.count[1], g_repoUpdates.load()};
+            const LauncherItem* recent = dashboardRecent >= 0 ? &all[dashboardRecent] : nullptr;
+            GhDashboardPageContext data{dashboard, dashboardInstalled, ws.count[2], g_repoUpdates.load(),
+                                        recent ? recent->display.c_str() : nullptr,
+                                        dashboardRecentDetail.c_str(), recent ? recent->app : 0};
             g_lui.dc->BeginDraw();
-            GhUiPageList(GhDashboardPageVM(data));
+            ghart::BeginFrame();
+            GhUiPageDashboard(data);
             g_lui.dc->EndDraw();
             LuiPresent();
             Sleep(16);
@@ -8610,7 +8663,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                     if (LuiCanUninstall(uninstallIt)) ok = LuiDeleteTree(folder);
                     Diag(std::string("LAUNCHER uninstall ") + (ok ? "ok" : "FAIL"));
                     uninstallAsk = false;
-                    titleOpen = false;          // the title it was about is gone
+                    closeTitle();                // the title it was about is gone
                     rebuild();
                 } else {
                     Diag("LAUNCHER verify '" + LuiNarrow(verifyIt.display) +
@@ -8666,7 +8719,10 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         }
         if (pressed & XINPUT_GAMEPAD_B) {
             if (g_pickOskOpen) PickerOskHide();
-            else if (titleOpen) titleOpen = false;          // back to the wall
+            else if (titleOpen) {
+                closeTitle();
+                if (showDashboard) continue;
+            }
             else if (ws.inDrawers) ws.inDrawers = false;
             else if (!g_pickQuery.empty()) {
                 g_pickQuery.clear();
@@ -8754,7 +8810,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 // owned title, or a staged gh_download.txt request). Acquire it, then
                 // refresh so it shows as installed and launchable.
                 if (it.acq && it.acq->acquire) { it.acq->acquire(it, kAcqNew); rebuild(); }
-                titleOpen = false;      // the row this screen was about has moved
+                closeTitle();           // the row this screen was about has moved
                 continue;
             }
             if (!it.blocked.empty()) {
@@ -8782,7 +8838,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                     if (it.acq && it.acq->acquire) {
                         it.acq->acquire(it, kAcqResume);
                         rebuild();
-                        titleOpen = false;
+                        closeTitle();
                     } else {
                         // No library source can repair this tree (a USB copy, or a build
                         // with no Steam): say so instead of silently doing nothing.

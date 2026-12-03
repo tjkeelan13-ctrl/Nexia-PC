@@ -62,13 +62,15 @@ Wall controls: d-pad or left stick moves, A opens, Y searches, B backs out (sear
 
 The wall also runs maintenance jobs dropped as a text file, `LocalState\gh_cmd.txt` (ops: `list`, `install <appid>`, `resume`, `verify`, `uninstall <appid> --confirm <appid>`, `theme [id]`, `help`). The result is written to `gh_cmd_out.txt`. This is how the launcher is scripted without a controller; see [../deploying.md](../deploying.md).
 
-## Nexia PC dashboard preview
+## Nexia PC home
 
-Set `LocalState/gh_nexia_dashboard.txt` to `1` and relaunch. The dashboard shows the number of installed games and package update status. Move with the D-pad or left stick, open the selected row with A, or press B to open Library directly. Press B at the Library root to return to the dashboard. The Packages page returns to the dashboard when opened from there.
+Experimental console-theme builds open the dashboard by default. The Library card shows complete local installs and the number of available library titles when there are any. Last Played opens the normal title screen for the newest playable local title with a play record. Artwork appears when the library art provider has it.
 
-Export All Diagnostics appears when the separate diagnostics opt-in is enabled. Opening the row shows the export screen, where A saves the ZIP. The installed Xbox app retains its Greenhouse package identity and artwork. Delete the dashboard knob file and relaunch to open the Greenhouse library directly. [Knob reference](../reference/knobs.md#launcher-dashboard)
+Move between the Library area and the console actions with the D-pad or left stick. A opens the focused card. B opens Library from home and returns to home from the Library root. Packages and Themes return to home after use. Diagnostics appears when export is enabled. A on its export screen saves the local ZIP.
 
-Render the landing view off-console with `GH_UI_PAGE=dashboard toolchain/gh_ui_host/build.sh`, or use `GH_UI_PAGE=dashboard-library` to preview the branded library. Run `toolchain/test_gh_ui_dashboard.sh` for the host navigation and status tests.
+Set `LocalState/gh_nexia_dashboard.txt` to `0` and relaunch to start in the legacy library. Set it to `1` to enable the dashboard on other builds. The installed Xbox app retains its Greenhouse package identity and artwork. [Knob reference](../reference/knobs.md#launcher-dashboard)
+
+Render the empty home off-console with `GH_UI_PAGE=dashboard toolchain/gh_ui_host/build.sh nexia-console`. The `dashboard-recent` fixture exercises the layout with a Last Played card. Run `toolchain/test_gh_ui_dashboard.sh` for the host navigation and status checks.
 
 ## Files in this directory
 

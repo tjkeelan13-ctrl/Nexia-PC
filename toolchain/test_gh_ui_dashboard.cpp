@@ -22,18 +22,28 @@ int main()
     using enum GhDashboardAction;
 
     GhDashboardMenu basic(false);
-    assert(basic.Count() == 2);
-    assert(basic.Row(-1) == None && basic.Row(2) == None);
+    assert(basic.ConsoleCount() == 2);
+    assert(basic.ConsoleAction(-1) == None && basic.ConsoleAction(2) == None);
     assert(basic.Apply(ghinput::Open) == Library);
-    assert(basic.Apply(ghinput::Up) == None && basic.Selection() == 0);
-    assert(basic.Apply(ghinput::Down) == None && basic.Selection() == 1);
-    assert(basic.Apply(ghinput::Down) == None && basic.Selection() == 1);
-    assert(basic.Apply(ghinput::Up | ghinput::Down) == None && basic.Selection() == 1);
+    assert(basic.Apply(ghinput::Up) == None && basic.Focus() == Library);
+    assert(basic.Apply(ghinput::Right) == None && basic.Focus() == Packages);
     assert(basic.Apply(ghinput::Open) == Packages);
+    assert(basic.Apply(ghinput::Down) == None && basic.Focus() == Themes);
+    assert(basic.Apply(ghinput::Down) == None && basic.Focus() == Themes);
+    assert(basic.Apply(ghinput::Up | ghinput::Down) == None && basic.Focus() == Themes);
+    assert(basic.Apply(ghinput::Open) == Themes);
     assert(basic.Apply(ghinput::Back | ghinput::Open) == Library);
+    assert(basic.Apply(ghinput::Left) == None && basic.Focus() == Library);
+    basic.SetRecent(true);
+    assert(basic.Apply(ghinput::Up) == None && basic.Focus() == Recent);
+    assert(basic.Apply(ghinput::Open) == Recent);
+    assert(basic.Apply(ghinput::Down) == None && basic.Focus() == Library);
+    assert(basic.Apply(ghinput::Up) == None && basic.Focus() == Recent);
+    basic.SetRecent(false);
+    assert(basic.Focus() == Library);
 
     GhDashboardMenu full(true);
-    assert(full.Count() == 3 && full.Row(2) == Diagnostics);
+    assert(full.ConsoleCount() == 3 && full.ConsoleAction(2) == Diagnostics);
     ghinput::MenuController controller;
     const ghinput::MenuBindings bindings;
     auto update = [&](ghinput::PadSample sample, uint32_t now) {
@@ -41,16 +51,25 @@ int main()
     };
     assert(update({ghinput::A, 0, 0, true}, 0) == None);
     assert(update({0, 0, 0, true}, 1) == None);
-    assert(update({ghinput::DpadDown, 0, 0, true}, 2) == None && full.Selection() == 1);
+    assert(update({ghinput::DpadRight, 0, 0, true}, 2) == None && full.Focus() == Packages);
     assert(update({ghinput::A, 0, 0, true}, 3) == Packages);
     controller.Reset(); // a subpage returned while its confirm button was held
     assert(update({ghinput::A, 0, 0, true}, 4) == None);
-    assert(update({0, 0, -20000, true}, 5) == None && full.Selection() == 2);
-    assert(update({ghinput::A, 0, 0, true}, 6) == Diagnostics);
-    assert(update({0, 0, 0, false}, 7) == None);
-    assert(update({ghinput::B, 0, 0, true}, 8) == None);
-    assert(update({0, 0, 0, true}, 9) == None);
-    assert(update({ghinput::B, 0, 0, true}, 10) == Library);
+    assert(update({0, 0, -20000, true}, 5) == None && full.Focus() == Themes);
+    assert(update({0, 0, 0, true}, 6) == None);
+    assert(update({ghinput::DpadDown, 0, 0, true}, 7) == None && full.Focus() == Diagnostics);
+    assert(update({ghinput::A, 0, 0, true}, 8) == Diagnostics);
+    assert(update({0, 0, 0, false}, 9) == None);
+    assert(update({ghinput::B, 0, 0, true}, 10) == None);
+    assert(update({0, 0, 0, true}, 11) == None);
+    assert(update({ghinput::B, 0, 0, true}, 12) == Library);
+
+    assert(GhDashboardRecentEligible(true, false, false, true, 1));
+    assert(!GhDashboardRecentEligible(true, false, false, true, 0));
+    assert(!GhDashboardRecentEligible(false, false, false, true, 1));
+    assert(!GhDashboardRecentEligible(true, true, false, true, 1));
+    assert(!GhDashboardRecentEligible(true, false, true, true, 1));
+    assert(!GhDashboardRecentEligible(true, false, false, false, 1));
 
     assert(GhDashboardLibraryStatus(0) == L"No games installed");
     assert(GhDashboardLibraryStatus(1) == L"1 game installed");
