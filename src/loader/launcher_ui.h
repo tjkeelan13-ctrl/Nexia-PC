@@ -1277,7 +1277,7 @@ static void LuiDrawLogin(const wchar_t* title, const uint8_t* m, int n,
                          const wchar_t* status, const wchar_t* hint)
 {
     GhUiQrVM vm;
-    vm.chrome.title.set(L"GREENHOUSE");
+    vm.chrome.title.set(LuiDashboardLabels().title);
     vm.chrome.footer.set(hint ? hint : L"");
     vm.heading.set(title ? title : L"Sign in");
     // 177 is QR version 40: anything larger is not a code this ABI can carry,
@@ -1376,7 +1376,7 @@ static void LuiDrawProgress()
 {
     GhUiProgressVM vm;
     vm.transferMetricsLayout = g_dlProg.steamAcquire;
-    vm.chrome.title.set(L"GREENHOUSE");
+    vm.chrome.title.set(LuiDashboardLabels().title);
     // The status line is what is being fetched. The literal bullet the launcher
     // used to put at the front of the string is a chrome indicator now, so a
     // theme that wants a bar, a ring or nothing at all can say so.
@@ -4406,7 +4406,7 @@ static void LuiDrawQr(const wchar_t* title, const uint8_t* m, int n,
                        const std::wstring& line1, const std::wstring& line2, const wchar_t* hint)
 {
     GhUiQrVM vm;
-    vm.chrome.title.set(L"GREENHOUSE");
+    vm.chrome.title.set(LuiDashboardLabels().title);
     vm.chrome.footer.set(hint ? hint : L"");
     vm.heading.set(title ? title : L"");
     if (m && n > 0 && n <= 177) { vm.modules = m; vm.size = n; }
@@ -7899,7 +7899,7 @@ static void LauncherRemote()
         }
 
         GhUiQrVM vm;
-        vm.chrome.title.set(L"GREENHOUSE");
+        vm.chrome.title.set(LuiDashboardLabels().title);
         vm.heading.set(L"Manage from anywhere");
         std::wstring cap, sub, foot;
         if (pairing) {
@@ -7996,7 +7996,7 @@ static void LauncherFromPc()
 
         const size_t nb = LuiWebApi().BrowserLabels().size();
         GhUiQrVM vm;
-        vm.chrome.title.set(L"GREENHOUSE");
+        vm.chrome.title.set(LuiDashboardLabels().title);
         vm.heading.set(L"Manage from a browser");
         std::wstring cap, sub, foot;
         if (on && !url.empty()) {

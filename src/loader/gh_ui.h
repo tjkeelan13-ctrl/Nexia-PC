@@ -898,7 +898,10 @@ inline float GhUiBadgeDraw(const GhUiBadge& bd, float x, float cy)
     const float rad = t.radius <= 0.5f ? 0.f : h * 0.5f;
     if (bd.filled) {
         GhUiFill(r, bd.role, rad);
-        GhUiTextDraw(bd.label.c_str(), GH_TYPE_KEY, r, GH_ROLE_TEXT_ON_SEL, DWRITE_TEXT_ALIGNMENT_CENTER);
+        const bool consoleLightFill = std::strcmp(t.layout, "nexia-console") == 0 &&
+                                     (bd.role == GH_ROLE_ACCENT || bd.role == GH_ROLE_WARN);
+        GhUiTextDraw(bd.label.c_str(), GH_TYPE_KEY, r,
+                     consoleLightFill ? GH_ROLE_BG : GH_ROLE_TEXT_ON_SEL, DWRITE_TEXT_ALIGNMENT_CENTER);
     } else {
         GhUiStroke(GhUiInset(r, 0.5f, 0.5f), bd.role, rad, t.stroke);
         GhUiTextDraw(bd.label.c_str(), GH_TYPE_KEY, r, bd.role, DWRITE_TEXT_ALIGNMENT_CENTER);

@@ -20,7 +20,7 @@ Top level:
 | `id` | string | Required. 1 to 31 chars of `a-z 0-9 - _`. Must equal the directory name. Built-in ids are refused. | none |
 | `name` | string | Display name | the id |
 | `desc` | string | Up to 111 chars, shown on the Themes page | empty |
-| `layout` | string | `list`, `blades`, `grid` or `cabinet` (up to 15 chars). Unknown falls back to `list`. | `list` |
+| `layout` | string | `list`, `blades`, `grid`, `cabinet` or `nexia-console` (up to 15 chars). Unknown falls back to `list`. | `list` |
 | `colors` | object | See below | dark theme |
 | `font` | object | See below | Segoe UI |
 | `metrics` | object | See below | see table |
@@ -97,7 +97,7 @@ Minimal example:
 | Source | Location | Notes |
 |---|---|---|
 | Built-in | Compiled into `gh_theme.h` | `greenhouse` (the default), `dark`, `light`. Always present, so the UI works with no files at all. |
-| Shipped | `corpus/themes/<id>/`, installed to `<install>\themes\` | Copied into every build. Currently `aero`, `bulletin`, `catalogue`, `ios6`, `nge`, `nxe`. |
+| Shipped | `corpus/themes/<id>/`, installed to `<install>\themes\` | Stock themes ship in each build. The experimental Steam Library profile also ships `nexia-console`. |
 | Downloadable | A theme package from the repository | Sources live in `corpus/theme_packages/<id>/` (currently `phosphor`). Not in the app package. |
 | Local | `LocalState\gh_theme\<id>\` | For development; shadows everything else. |
 
@@ -109,7 +109,11 @@ Downloadable themes go through the signed package repository like any other pack
 
 ### The default look
 
-The default is the built-in `greenhouse` theme (display name "Greenhouse"): the `cabinet` layout on a dark green vertical gradient with a light green accent, with gloss, inner edge and keycaps on. It is compiled in rather than shipped as a file so the default cannot be missing or broken. `dark` and `light` are plain `list` themes.
+The stock build defaults to the built-in Greenhouse theme, with a dark green `cabinet` layout. The experimental Steam Library build defaults to Nexia Console, with a deep blue background, steel panels, and a lime controller focus blade. Both builds resolve an installed choice from `active.txt` first. If the experimental theme is unavailable, the renderer uses the built-in Greenhouse theme.
+
+Nexia Console uses one structural frame for Home, Library, Packages, Themes, sign-in, download progress, and the other launcher pages. Its library uses 2:3 covers, a steel drawer marker, and a lime outline on the focused game. The game detail page combines existing cover and banner art with a controller action and play status. Modal and footer geometry stay within the configured safe area. The theme keeps its type, color, and spacing tokens in the shipped JSON. [Nexia Console theme](../../corpus/themes/nexia-console/theme.json)
+
+Render a page review with `GH_UI_PAGE=all toolchain/gh_ui_host/build.sh nexia-console`. Run `toolchain/test_gh_nexia_layout.sh` to check cover geometry and palette contrast.
 
 ## The Themes page
 

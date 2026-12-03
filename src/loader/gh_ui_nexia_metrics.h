@@ -24,9 +24,9 @@ inline WallMetrics Wall(float width, float height, float textScale, int preferre
     const float wide = (width - m.gap * (float)(m.columns - 1)) / (float)m.columns;
     constexpr float aspect = 1.5f;
     const float twoRows = (height - m.gap) * 0.5f;
-    // A wall of two rows is easier to read than a short visible slice of a
-    // third. Only scale covers down when another full row fits comfortably.
-    const float cap = (count > m.columns && twoRows >= 136.f * textScale) ? twoRows : height;
+    // Keep cover captions readable at 720p. If fitting a second row would
+    // narrow every cover below the minimum width, scroll a larger single row.
+    const float cap = (count > m.columns && twoRows >= 132.f * aspect * textScale) ? twoRows : height;
     m.coverH = (std::min)(wide * aspect, cap);
     m.coverW = m.coverH / aspect;
     m.rows = (std::max)(1, (int)((height + m.gap) / (m.coverH + m.gap)));

@@ -163,6 +163,7 @@ inline void GhUiThemePreview(const D2D1_RECT_F& box, const GhTheme& t)
     const bool isGrid    = std::strcmp(t.layout, "grid") == 0;
     const bool isCabinet = std::strcmp(t.layout, "cabinet") == 0;
     const bool isBlades  = std::strcmp(t.layout, "blades") == 0;
+    const bool isNexia   = std::strcmp(t.layout, "nexia-console") == 0;
 
     const float rad   = t.radius * k;
     const float strokeW = (t.stroke * k < 0.7f) ? 0.7f : t.stroke * k;
@@ -211,6 +212,15 @@ inline void GhUiThemePreview(const D2D1_RECT_F& box, const GhTheme& t)
              GH_ROLE_EDGE, 0.f);
         body = D2D1::RectF(page.left + colW + 44.f * k, page.top,
                            page.right, page.bottom);
+    } else if (isNexia) {
+        const auto head = GhUiCutTop(body, 136.f * k);
+        fill(head, GH_ROLE_PANEL, 0.f);
+        const float plate = head.left + GhUiW(head) * 0.67f;
+        fill(D2D1::RectF(head.left, head.top, plate, head.bottom),
+             GH_ROLE_PANEL_ALT, 0.f);
+        bar(head.left + 22.f * k, (head.top + head.bottom) * 0.5f,
+            GhUiW(head) * 0.30f, GH_TYPE_TITLE, GH_ROLE_TEXT_ON_BG);
+        GhUiCutTop(body, 32.f * k);
     } else if (isCabinet) {
         // A title bar across the top of the window, with the app's mark.
         const D2D1_RECT_F titlebar = GhUiCutTop(body, 84.f * k);
@@ -265,11 +275,11 @@ inline void GhUiThemePreview(const D2D1_RECT_F& box, const GhTheme& t)
 
     // --- the body ----------------------------------------------------------
     if (GhUiH(body) > 6.f && GhUiW(body) > 6.f) {
-        if (isGrid || isCabinet) {
+        if (isGrid || isCabinet || isNexia) {
             // A wall of covers. Shape, not pictures: GhUiArtDraw needs a loaded
             // bitmap and a miniature of a cover is a rectangle anyway.
             D2D1_RECT_F field = body;
-            if (isCabinet) {
+            if (isCabinet || isNexia) {
                 // The cabinet's left drawer, then the wall beside it.
                 const float dw = GhUiW(body) * 0.22f;
                 const D2D1_RECT_F dr2 = D2D1::RectF(body.left, body.top,
@@ -289,10 +299,10 @@ inline void GhUiThemePreview(const D2D1_RECT_F& box, const GhTheme& t)
                 field = D2D1::RectF(body.left + dw + 12.f * k, body.top,
                                     body.right, body.bottom);
             }
-            const int cols = isCabinet ? 4 : 3;
+            const int cols = isNexia ? 5 : (isCabinet ? 4 : 3);
             const float gap = 24.f * k < 1.5f ? 1.5f : 24.f * k;
             const float tw = (GhUiW(field) - gap * (float)(cols - 1)) / (float)cols;
-            float th = isCabinet ? tw * 1.5f : tw * 0.62f;    // Steam's capsule is 2:3
+            float th = isCabinet || isNexia ? tw * 1.5f : tw * 0.62f;    // Steam's capsule is 2:3
             if (th < 6.f) th = 6.f;
             int rows2 = (int)((GhUiH(field) + gap) / (th + gap));
             if (rows2 < 1) rows2 = 1;

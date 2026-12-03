@@ -216,6 +216,27 @@ inline void Grid(const GhUiListVM& vm, const D2D1_RECT_F& body)
                                GH_ROLE_ACCENT, 7.f * s);
         }
     }
+    if (wall.rows == 1 && vm.sel >= 0 && vm.sel < vm.count) {
+        const float top = field.top + wall.coverH + wall.gap;
+        const float nameH = GhUiLineHeight(GH_TYPE_ITEM);
+        const float detailH = GhUiLineHeight(GH_TYPE_SMALL);
+        if (field.bottom - top >= nameH + detailH + 12.f * s) {
+            vm.getRow(vm.sel, item);
+            const auto caption = D2D1::RectF(field.left, top, field.right, field.bottom);
+            GhUiFill(caption, GH_ROLE_PANEL, 0.f);
+            GhUiBladeFocus(caption);
+            auto text = GhUiInset(caption, 22.f * s, 6.f * s);
+            GhUiTextDraw(item.title.c_str(), GH_TYPE_ITEM, GhUiCutTop(text, nameH), GH_ROLE_TEXT);
+            const auto meta = GhUiCutTop(text, detailH);
+            std::wstring status = item.right.c_str();
+            if (item.hasBadge && !item.badge.label.empty()) {
+                if (!status.empty()) status += L"  ·  ";
+                status += item.badge.label.c_str();
+            }
+            GhUiTextDraw(status.c_str(), GH_TYPE_SMALL, meta, GH_ROLE_TEXT_DIM);
+        }
+    }
+
     // Keep the existing asynchronous cover provider warm for the next scroll.
     const int warmRows[] = {first - 1, first + wall.rows};
     for (int row : warmRows) {

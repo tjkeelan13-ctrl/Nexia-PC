@@ -19,7 +19,7 @@
     "warn": "#FFAC9C"
   },
   "font": {
-    "families": ["Segoe UI", "Aptos", "Arial"],
+    "families": ["Segoe UI", "Aptos", "Arial", "DejaVu Sans", "Liberation Sans"],
     "sizes": { "title": 54, "item": 30, "small": 22, "log": 19, "key": 18 },
     "weights": { "title": 700, "item": 600, "small": 400, "key": 700 }
   },
