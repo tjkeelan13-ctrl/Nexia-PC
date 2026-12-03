@@ -1,14 +1,16 @@
 #include "gh_pad_roster.h"
+#include "gh_pad_poll.h"
 
 #include <cassert>
 #include <cstdio>
 #include <limits>
+#include <vector>
 
 using namespace ghinput;
 
 int main()
 {
-    PadStartupBackoff retry;
+    PadPollBackoff retry;
     uint64_t now = std::numeric_limits<uint64_t>::max() - 100;
     assert(retry.Ready(now));
     assert(retry.RecordFailure(now));
@@ -18,6 +20,45 @@ int main()
         assert(retry.Ready(now));
         assert(!retry.RecordFailure(now));
     }
+
+    retry.Reset();
+    assert(retry.Ready(now) && retry.RecordFailure(now));
+    assert(retry.Ready(now + 250));
+
+    // Use object instances (not device IDs) and retire the old one at unplug.
+    // Polling an invalid item can throw even after enumeration succeeded.
+    struct Source { int key; PadValues state; bool usable; };
+    Source original{1, {.buttons=0x1000,.leftTrigger=1}, true};
+    Source replacement{1, {.buttons=0x2000,.rightX=.75f}, true};
+    Source other{2, {.buttons=0x4000}, true};
+    std::vector<Source*> live{&original};
+    bool brokerDown = false;
+    unsigned reads = 0;
+    PadValues sample{};
+    const auto poll = [&] {
+        return PollCurrentPad(sample, [&] {
+            if (brokerDown) throw 1;
+            return live.size();
+        }, [&](unsigned index) {
+            ++reads;
+            if (!live[index]->usable) throw 2;
+            return live[index]->state;
+        });
+    };
+    assert(poll() == PadPollResult::Connected && sample.buttons == 0x1000);
+    original.usable = false;
+    assert(poll() == PadPollResult::Unavailable && !sample.buttons && !sample.leftTrigger);
+    live.clear();
+    assert(poll() == PadPollResult::Empty && !sample.buttons);
+    live = {&replacement};
+    brokerDown = true;
+    assert(poll() == PadPollResult::Unavailable && !sample.rightX);
+    brokerDown = false;
+    assert(original.key == replacement.key && poll() == PadPollResult::Connected);
+    assert(sample.buttons == 0x2000 && sample.rightX == .75f && !sample.leftTrigger);
+    live = {&original, &other};
+    assert(poll() == PadPollResult::Connected && sample.buttons == 0x4000 && !sample.rightX);
+    assert(reads == 5);
 
     constexpr ProviderKey padOne = 15, padTwo = 42, extra = 777;
     constexpr auto one = PlayerId::One, two = PlayerId::Two;
