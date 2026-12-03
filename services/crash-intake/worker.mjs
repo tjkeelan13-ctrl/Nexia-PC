@@ -6,7 +6,7 @@ const titles = new Set(['other', 'half-life', 'geometry-dash']);
 const logEvents = new Set(['steam_bridge_loaded', 'steam_engine_begin', 'steam_engine_returned',
   'guest_read', 'x86_begin', 'x86_failed', 'x86_returned', 'image_allocated', 'image_relocated',
   'imports_bound', 'protections_set', 'tls_callbacks', 'entry_called', 'guest_exception',
-  'entry_returned', 'guest_exit']);
+  'entry_returned', 'guest_exit', 'gl_context_declined']);
 const outcomes = new Set(['interrupted', 'error_exit', 'launch_failed', 'runtime_failed', 'crash', 'unknown']);
 const phases = new Set(['starting', 'resolving_executable', 'reading_executable', 'mapping_image', 'guest_execution', 'frame_presented']);
 const architectures = new Set(['unknown', 'x86_interpreter', 'x86_native', 'x64']);
@@ -42,11 +42,26 @@ function validVersion(value) {
     value.split('.').every(s => String(Number(s)) === s && Number(s) <= 65535);
 }
 
+function validEvents(events, report) {
+  if (!Array.isArray(events) || !events.length || events.length > 16) return false;
+  let hasSite = false;
+  for (const event of events) {
+    if (logEvents.has(event)) continue;
+    if (hasSite || !event || typeof event !== 'object' || Array.isArray(event) ||
+        Object.keys(event).length !== 1 || !Object.hasOwn(event, 'launcherSite') ||
+        !Number.isInteger(event.launcherSite) || event.launcherSite < 1 || event.launcherSite > 65535 ||
+        report.architecture !== 'x64' || report.outcome !== 'crash' || typeof report.reason !== 'string' ||
+        !report.reason.startsWith('read_launcher')) return false;
+    hasSite = true;
+  }
+  return true;
+}
+
 export function validReport(r) {
   if (r === null || typeof r !== 'object' || Array.isArray(r)) return false;
   const hasEvents = Object.hasOwn(r, 'events');
   return Object.keys(r).length === fields.length + Number(hasEvents) && fields.every(k => Object.hasOwn(r, k)) &&
-    (!hasEvents || (Array.isArray(r.events) && r.events.length > 0 && r.events.length <= 16 && r.events.every(e => logEvents.has(e)))) &&
+    (!hasEvents || validEvents(r.events, r)) &&
     r.schema === 'nexia.session-outcome/1' && validVersion(r.packageVersion) &&
     titles.has(r.title) && outcomes.has(r.outcome) && phases.has(r.phase) && architectures.has(r.architecture) &&
     reasons.has(r.reason) && matchesReason(r) && code(r.exitCode) && code(r.exceptionCode) && typeof r.missingApi === 'boolean';

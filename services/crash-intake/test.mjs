@@ -75,6 +75,11 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
       body:JSON.stringify(body)
     }), {DB});
     const logged = {...r, events:['steam_engine_begin','guest_read','entry_called','guest_exception']};
+    const moduleFault = {...r,architecture:'x64',reason:'read_launcher',events:['gl_context_declined',{launcherSite:341}]};
+    assert.equal(validReport(moduleFault),true);
+    for (const sample of [{...moduleFault,reason:'access_read'}, {...moduleFault,events:[{launcherSite:0}]},
+      {...moduleFault,events:[{launcherSite:'file-name'}]}, {...moduleFault,events:[{launcherSite:42,path:'unknown'}]},
+      {...moduleFault,events:[{launcherSite:5},{launcherSite:23}]}]) assert.equal(validReport(sample),false);
     const first = await send(logged);
     assert.equal(first.status,201);
     assert.equal(first.headers.get('X-Nexia-Receipt'),id);

@@ -1,4 +1,5 @@
 #include "gh_crash_trace.h"
+#include "gh_launcher_sites.h"
 #include "gh_session_outcome.h"
 #include <cassert>
 #include <cstdio>
@@ -35,12 +36,23 @@ int main()
     }
     assert(DecodeTrace("", decoded) && decoded.Size() == 0);
     Trace full;
-    for (size_t i = 1; i < TraceNames.size(); ++i) full.Add(static_cast<E>(i));
+    for (size_t i = 1; i <= Trace::Capacity; ++i) full.Add(static_cast<E>(i));
     assert(full.Size() == Trace::Capacity && WithTrace(original, full).size() < 1024);
     full.Add(E::X86Begin);
     assert(full.Size() == Trace::Capacity && full[0] == E::SteamEngineBegin &&
            full[Trace::Capacity-1] == E::X86Begin);
     assert(DecodeTrace(EncodeTrace(full), decoded) && decoded == full);
+
+    full.SetLauncherSite(341);
+    assert(DecodeTrace(EncodeTrace(full), decoded) && decoded == full);
+    auto tagged = WithTrace(original, full);
+    assert(tagged.find("{\"launcherSite\":341}") != tagged.npos);
+    assert(tagged.size() < 1024);
+    constexpr std::string_view map = "NexiaLauncherSites/1\n00001234 341 Bed_Input\n00003412 19 GhWindow\n";
+    assert(ghentry::ExactLauncherSite(map, 0x1234).id == 341);
+    assert(!ghentry::ExactLauncherSite(map, 0x1235).id);
+    assert(!ghentry::ExactLauncherSite("NexiaLauncherSites/1\n00001234 10 not/a/path\n", 0x1234).id);
+    assert(!ghentry::ExactLauncherSite("Other/1\n", 0x1234).id);
 
     SessionTrace log;
     const auto first = log.Begin();
