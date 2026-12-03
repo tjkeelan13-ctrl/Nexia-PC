@@ -1134,7 +1134,7 @@ static void PaintTokenSheet(const GhTheme& t)
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
     "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-games", "dashboard-system", "dashboard-library", "title", "title-owned", "title-wall",
-    "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
+    "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "title-install", "title-install-trailer", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "entry", "crash", "report", "report-fail", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
     "onboard1", "onboard4",
@@ -1203,8 +1203,10 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
         return true;
     }
     // The title screen, which is a MODAL with `titlePage` -- see MakeTitleFixture.
-    if (page == "title" || page == "title-owned" || page == "title-wall" ||
-        page == "title-about" || page == "title-about-scrolled" || page == "title-reviews" || page == "title-trailer" || page == "title-trailer-playing") {
+    const bool installingTitle = page == "title-install" || page == "title-install-trailer";
+    const bool playingTrailer = page == "title-trailer-playing" || page == "title-install-trailer";
+    if (installingTitle || page == "title" || page == "title-owned" || page == "title-wall" ||
+        page == "title-about" || page == "title-about-scrolled" || page == "title-reviews" || page == "title-trailer" || playingTrailer) {
         auto vm = page == "title-owned" ? MakeTitleOwnedFixture() :
                   page == "title-wall" ? MakeTitleWallFixture() : MakeTitleFixture();
         GhTitleListing listing;
@@ -1220,7 +1222,18 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
         listing.rating = L"Very Positive  ·  82% positive";
         listing.ratingCount = L"1234 player reviews";
         listing.trailers = {L"Gameplay trailer", L"Return to the relay"};
-        GhUiGamePage(vm, listing, scroll);
+        GhTitleTransfer transfer{L"Installing", L"43%  ·  37/82 files", L"85.2 Mbps",
+                                 L"126.0 kB/s", L"9.6 MB/s", 43};
+        if (installingTitle) {
+            vm.choiceCount = vm.hintCount = 0;
+            vm.hasChip = false;
+            vm.addChoice(L"Continue in background");
+            vm.note.set(L"30.1 MB downloaded  ·  2.0 MB read  ·  29.8 MB written");
+            vm.addHint(GH_GLYPH_UPDOWN, L"Scroll");
+            vm.addHint(GH_GLYPH_X, L"Stop");
+            vm.addHint(GH_GLYPH_B, L"Back");
+        }
+        GhUiGamePage(vm, listing, scroll, {}, false, installingTitle ? &transfer : nullptr);
         if (page == "title-about") scroll.index = scroll.aboutIndex;
         if (page == "title-about-scrolled") {
             scroll.index = scroll.aboutIndex;
@@ -1229,10 +1242,10 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
         if (page == "title-reviews") scroll.index = scroll.reviewIndex;
         GhTitleVideo video;
         bool frameDrawn = false;
-        if (page == "title-trailer" || page == "title-trailer-playing") {
+        if (page == "title-trailer" || playingTrailer) {
             while (scroll.Current().trailer < 0 && scroll.index + 1 < static_cast<int>(scroll.stops.size()))
                 scroll.Move(1);
-            if (page == "title-trailer-playing") {
+            if (playingTrailer) {
                 // Synthetic frame in the exact callback used by the device media player.
                 video.trailer = scroll.Current().trailer;
                 video.action = L"Pause";
@@ -1244,8 +1257,8 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
                 };
             }
         }
-        if (scroll.index) GhUiGamePage(vm, listing, scroll, video);
-        if (page == "title-trailer-playing" && !frameDrawn) return false;
+        if (scroll.index) GhUiGamePage(vm, listing, scroll, video, false, installingTitle ? &transfer : nullptr);
+        if (playingTrailer && !frameDrawn) return false;
         return true;
     }
     if (page == "installed-empty" || page == "installed-transfers") {
