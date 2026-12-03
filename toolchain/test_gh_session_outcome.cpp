@@ -129,6 +129,13 @@ int main()
     gd.outcome = Outcome::Crash;
     gd.reason = Reason::ReadGameEngine;
     gd.exceptionCode = 0xc0000005u;
+    assert(NeedsIsolatedCrashRecovery(gd));
+    auto normal = gd;
+    normal.outcome = Outcome::CleanExit;
+    assert(!NeedsIsolatedCrashRecovery(normal));
+    normal = gd;
+    normal.architecture = Architecture::X86Native;
+    assert(!NeedsIsolatedCrashRecovery(normal));
     assert(CanCheckpointRead(gd, 0) && !CanCheckpointRead(gd, 4));
     assert(Restore(Bytes(Checkpoint(gd)), recovered) && recovered.outcome == Outcome::Crash &&
            recovered.reason == gd.reason && recovered.exceptionCode == gd.exceptionCode && !recovered.launcherSite);

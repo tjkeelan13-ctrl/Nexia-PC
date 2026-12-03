@@ -147,6 +147,14 @@ inline bool CanCheckpointRead(const Result& result, uint16_t site) noexcept
         result.reason == Reason::ReadGameEngine;
 }
 
+// A terminal engine read on the x64 entry worker is already recorded.
+// Its callbacks and graphics state can still belong to other guest threads.
+inline bool NeedsIsolatedCrashRecovery(const Result& result) noexcept
+{
+    return result.architecture == Architecture::X64 && result.outcome == Outcome::Crash &&
+           result.reason == Reason::ReadGameEngine && result.exceptionCode == 0xc0000005u;
+}
+
 inline bool Recent(const Result& result, uint64_t now)
 {
     return result.recordedAtSeconds && now >= result.recordedAtSeconds &&

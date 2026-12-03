@@ -1,6 +1,7 @@
 // Exercise Windows first-chance dispatch with source-built guest callbacks.
 #include "gh_x64_entry.h"
 #include "gh_guest_quiescence.h"
+#include "gh_window_properties.h"
 #include "gh_read_fault.h"
 #include <cassert>
 #include <cstdio>
@@ -133,6 +134,35 @@ static DWORD WINAPI AwaitExit(void* gate)
     return WaitForSingleObject(static_cast<HANDLE>(gate), INFINITE) == WAIT_OBJECT_0 ? 17 : 1;
 }
 
+static const HWND fixtureWindow = reinterpret_cast<HWND>(static_cast<UINT_PTR>(0x417));
+static ghwndprops::Store fixtureProps;
+
+static void CheckWindowProperties()
+{
+    using Wide = ghwndprops::Beds<wchar_t, fixtureWindow, fixtureProps>;
+    using Ansi = ghwndprops::Beds<char, fixtureWindow, fixtureProps>;
+    using ghwndprops::Operation;
+    int engineContext = 0;
+    HANDLE context = &engineContext;
+    assert(!Wide::Read<Operation::Get>(fixtureWindow, L"window context"));
+    assert(Ansi::Set(fixtureWindow, "Window Context", context));
+    assert(Wide::Read<Operation::Get>(fixtureWindow, L"window context") == context);
+    assert(Wide::Set(fixtureWindow, reinterpret_cast<const wchar_t*>(42), context));
+    assert(Ansi::Read<Operation::Remove>(fixtureWindow, reinterpret_cast<const char*>(42)) == context);
+    assert(!Wide::Read<Operation::Get>(fixtureWindow, reinterpret_cast<const wchar_t*>(42)));
+    assert(!Wide::Set(fixtureWindow, nullptr, context));
+    assert(!Wide::Set(fixtureWindow, std::wstring(256, L'x').c_str(), context));
+    const ATOM atom = GlobalAddAtomW(L"NexiaWindowFixture");
+    assert(atom && Wide::Set(fixtureWindow, reinterpret_cast<const wchar_t*>(static_cast<UINT_PTR>(atom)), context));
+    assert(Ansi::Read<Operation::Remove>(fixtureWindow, "nexiawindowfixture") == context);
+    GlobalDeleteAtom(atom);
+    assert(Ansi::Read<Operation::Remove>(fixtureWindow, "WINDOW CONTEXT") == context);
+    assert(!Wide::Read<Operation::Get>(fixtureWindow, L"window context"));
+    assert(Wide::Set(fixtureWindow, L"session", context));
+    fixtureProps.Clear();
+    assert(!Wide::Read<Operation::Get>(fixtureWindow, L"session"));
+}
+
 static void CheckRetirement()
 {
     ghthread::GuestStarts ledger;
@@ -186,6 +216,7 @@ static void CheckRetirement()
 
 int wmain(int argc, wchar_t** argv)
 {
+    CheckWindowProperties();
     CheckRetirement();
     CheckDiagnosticReads();
     CheckDiagnosticWordCopies();

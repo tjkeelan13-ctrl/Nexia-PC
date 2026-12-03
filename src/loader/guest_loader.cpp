@@ -36277,6 +36277,11 @@ static ATOM   WINAPI Bed_RegisterClassA(const WNDCLASSA* wc){
 // but leave the game window's proc and style alone. The first window a guest makes
 // is still selected whatever its style, so nothing changes for a title whose only
 // window is a child.
+#include "gh_window_properties.h"
+static ghwndprops::Store g_mainWindowProps;
+using GhWindowPropsA = ghwndprops::Beds<char, kFakeHwnd, g_mainWindowProps>;
+using GhWindowPropsW = ghwndprops::Beds<wchar_t, kFakeHwnd, g_mainWindowProps>;
+
 static bool g_gameWndMade = false;
 static bool GhHelperWindow(const std::wstring& cls, DWORD style, HWND parent)
 {
@@ -36325,6 +36330,7 @@ static HWND   WINAPI Bed_CreateWindowExA(DWORD, LPCSTR cls, LPCSTR, DWORD style,
     return GhReturnGuestWindow(kFakeHwnd);
 }
 static BOOL   WINAPI Bed_DestroyWindow(HWND h){
+    if (h == kFakeHwnd) g_mainWindowProps.Clear();
     ghwnd2::Wnd own;
     if (ghwnd2::BeginDestroy(h, &own)){
         own.proc(h, WM_DESTROY, 0, 0);
@@ -46753,6 +46759,12 @@ static const std::unordered_map<std::string, void*>& ShimTable()
         {"CreateWindowExW",    (void*)&Bed_CreateWindowExW},
         {"CreateWindowExA",    (void*)&Bed_CreateWindowExA},
         {"DestroyWindow",      (void*)&Bed_DestroyWindow},
+        {"SetPropW",           (void*)&GhWindowPropsW::Set},
+        {"SetPropA",           (void*)&GhWindowPropsA::Set},
+        {"GetPropW",           (void*)&GhWindowPropsW::Read<ghwndprops::Operation::Get>},
+        {"GetPropA",           (void*)&GhWindowPropsA::Read<ghwndprops::Operation::Get>},
+        {"RemovePropW",        (void*)&GhWindowPropsW::Read<ghwndprops::Operation::Remove>},
+        {"RemovePropA",        (void*)&GhWindowPropsA::Read<ghwndprops::Operation::Remove>},
         {"ShowWindow",         (void*)&Bed_ShowWindow},
         {"UpdateWindow",       (void*)&Bed_UpdateWindow},
         {"GetClientRect",      (void*)&Bed_GetClientRect},
@@ -47194,6 +47206,12 @@ static int PatchModuleForGuest(HMODULE h, const char* tag)
         {"CreateWindowExW",    (void*)&Bed_CreateWindowExW},
         {"CreateWindowExA",    (void*)&Bed_CreateWindowExA},
         {"DestroyWindow",      (void*)&Bed_DestroyWindow},
+        {"SetPropW",           (void*)&GhWindowPropsW::Set},
+        {"SetPropA",           (void*)&GhWindowPropsA::Set},
+        {"GetPropW",           (void*)&GhWindowPropsW::Read<ghwndprops::Operation::Get>},
+        {"GetPropA",           (void*)&GhWindowPropsA::Read<ghwndprops::Operation::Get>},
+        {"RemovePropW",        (void*)&GhWindowPropsW::Read<ghwndprops::Operation::Remove>},
+        {"RemovePropA",        (void*)&GhWindowPropsA::Read<ghwndprops::Operation::Remove>},
         {"ShowWindow",         (void*)&Bed_ShowWindow},
         {"UpdateWindow",       (void*)&Bed_UpdateWindow},
         {"GetClientRect",      (void*)&Bed_GetClientRect},
@@ -55135,6 +55153,7 @@ static void ResetGuestForRelaunch()
     // §56: the last game's threads are frozen and its handlers gone; the next
     // session starts its own lists. (g_formerGuest stays until the next image.)
     g_guestStarts.Reset();
+    g_mainWindowProps.Clear();
     GhClearGuestAtexit();     // a session that ended any other way must not hand its list on
     InterlockedExchange(&g_guestVehN, 0);
     g_sessionFinished = false;
@@ -55222,7 +55241,7 @@ static void GhReturnToFreshLauncher(ghsession::Outcome outcome, bool offerReport
     IAsyncOperation<AppRestartFailureReason> restart{nullptr};
     // Keep a failing session visible until the player has had a chance to
     // send its report or read the receipt. Headless recovery can restart.
-    bool automatic = ghsession::NormalReturn(outcome) || !g_lui.dc;
+    bool automatic = guestStillRunning || ghsession::NormalReturn(outcome) || !g_lui.dc;
     bool restartTried = false;
     ULONGLONG started = 0;
     WORD previous = 0xffff;
@@ -55253,7 +55272,7 @@ static void GhReturnToFreshLauncher(ghsession::Outcome outcome, bool offerReport
             continue;
         }
 #endif
-        if (!restart && ((canRender && (pressed & XINPUT_GAMEPAD_A)) || (automatic && !transferring))) {
+        if (!restart && ((canRender && (pressed & XINPUT_GAMEPAD_A)) || (automatic && (guestStillRunning || !transferring)))) {
             automatic = false;
             restartTried = true;
             started = GetTickCount64();
@@ -55943,6 +55962,25 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             const auto sessionOutcome = GhPublishSessionOutcome(quitWithoutGuestExit);
             constexpr bool offerPrivateReport = false;
 #endif
+            bool retainGuestRuntime = ghsession::NeedsIsolatedCrashRecovery(sessionOutcome);
+#ifdef GH_X86_GUEST
+            if (!quitWithoutGuestExit) retainGuestRuntime |= ghx86::native::S.stuck;
+#endif
+            if (retainGuestRuntime) {
+                // Keep the runtime, guest image and graphics state intact.
+                // The outcome and caller have already been persisted.
+                g_guestRunning = false;
+                g_guestSessionLive = false;
+                g_nexiaPadAssignmentOpen.store(false, std::memory_order_relaxed);
+                if (sessionOutcome.outcome == ghsession::Outcome::Crash)
+                    GhRecordDiagnostic(ghdiag::Cause::GuestCrash);
+                Diag("STAGE=guest_recovery_fresh_process");
+                GhModRunEnd(g_modsArmedRun && !ghsession::NormalReturn(sessionOutcome.outcome));
+                GhCustomEnd();
+                LuiDiagnosticsCheckpoint();
+                GhReturnToFreshLauncher(sessionOutcome.outcome, offerPrivateReport, true);
+                return;
+            }
             if (quitWithoutGuestExit) {
                 // A confirmed Guide quit did not reach the guest's Present hook.
                 // The worker is still live. Never unmap it or enter a new picker
