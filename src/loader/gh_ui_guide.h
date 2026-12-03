@@ -130,6 +130,11 @@ inline void GhUiGuideMenu(int selected, bool remapOn, bool hasInvite)
     GhUiGuideHints(hints, static_cast<int>(std::size(hints)));
 }
 
+inline constexpr wchar_t kGuideDownloadsSub[] = L"Downloads  ·  owned games";
+inline const GhUiHint kGuideDownloadHints[] = {
+    { GH_GLYPH_A, L"Install or resume" }, { GH_GLYPH_UPDOWN, L"Scroll" }, { GH_GLYPH_B, L"Back" },
+};
+
 inline void GhUiGuideInputHub(int selected, bool showRoster)
 {
     GhUiGuideChrome();

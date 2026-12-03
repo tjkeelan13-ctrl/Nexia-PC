@@ -7407,10 +7407,7 @@ static void OverlayBakePanels()
     }
 #ifdef GH_PACKAGED_STEAM_LIBRARY
     if (OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlDownloadsChrome)) {
-        static const GhUiHint hints[] = {
-            { GH_GLYPH_A, L"Install or resume" }, { GH_GLYPH_UPDOWN, L"Scroll" }, { GH_GLYPH_B, L"Back" },
-        };
-        OverlayPaintListChrome(L"Downloads  ·  owned games", hints, 3);
+        OverlayPaintListChrome(kGuideDownloadsSub, kGuideDownloadHints, (int)std::size(kGuideDownloadHints));
         ++ok;
     }
 #endif
