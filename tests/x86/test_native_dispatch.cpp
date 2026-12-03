@@ -6,9 +6,83 @@
 #include "x86/gh_x86_win.h"
 #include <cassert>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+
+// Walk the actual linker outputs with the same PE/export lookup used by a guest.
+static std::vector<uint8_t> MapCrtDll(ghx86::Machine::GuestDll& dll, const std::filesystem::path& path)
+{
+    std::vector<uint8_t> file;
+    std::string error;
+    assert(ghx86::Machine::read_file(path.wstring(), file));
+    assert(ghx86::pe32_parse(file.data(), file.size(), dll.info, error));
+    dll.name = path.filename().string();
+    dll.base = dll.info.image_base;
+    std::vector<uint8_t> image(dll.info.image_size);
+    assert(ghx86::pe32_map_into(file.data(), file.size(), dll.info, image.data(), error));
+    assert(ghx86::pe32_exports(image.data(), dll.info, dll.exports, error));
+    return image;
+}
+
+static bool CheckPackagedCrt(const std::filesystem::path& directory, const std::filesystem::path& contract)
+{
+    ghx86::Machine machine;
+    auto& runtime = machine.dlls.emplace_back();
+    auto image = MapCrtDll(runtime, directory / "ucrtbase.dll");
+    std::ifstream source(contract);
+    assert(source.is_open());
+    ghx86::Machine::GuestDll* api = nullptr;
+    size_t resolved = 0, missing = 0;
+    for (std::string line; std::getline(source, line);) {
+        line = line.substr(0, line.find('#'));
+        const auto begin = line.find_first_not_of(" \r\t");
+        if (begin == line.npos) continue;
+        line = line.substr(begin, line.find_last_not_of(" \r\t") - begin + 1);
+        if (line.front() == '[') {
+            assert(line.back() == ']');
+            api = &machine.dlls.emplace_back();
+            auto bytes = MapCrtDll(*api, directory / line.substr(1, line.size() - 2));
+            std::vector<ghx86::Pe32Import> imports;
+            std::string error;
+            assert(ghx86::pe32_imports(bytes.data(), api->info, imports, error));
+            // Forwarders have to bring in the shared CRT before any export is called.
+            assert(std::any_of(imports.begin(), imports.end(), [](const auto& imp) {
+                return imp.dll == "ucrtbase.dll" && imp.name == "_gh_ucrt_anchor";
+            }));
+            continue;
+        }
+        assert(api);
+        const auto name = line.substr(0, line.find('='));
+        const uint32_t expected = machine.export_addr(runtime, name, 0);
+        if (expected && machine.export_addr(*api, name, 0) == expected) ++resolved;
+        else {
+            if (!missing) std::fprintf(stderr, "First unresolved packaged export: %s!%s\n", api->name.c_str(), name.c_str());
+            ++missing;
+        }
+    }
+    std::printf("Packaged x86 CRT exports: %zu resolved, %zu missing\n", resolved, missing);
+    if (!resolved || missing) return false;
+
+    // Execute the packaged strlen reached through vcruntime140, with a 32-bit
+    // pointer and stack in the interpreter. The input and code are source-built.
+    auto* vcruntime = machine.dll_by_name("vcruntime140.dll");
+    assert(vcruntime);
+    const uint32_t stringOffset = runtime.info.image_size, size = stringOffset + 4096;
+    image.resize(size);
+    std::memcpy(image.data() + stringOffset, "GoldSrc", 8);
+    auto& cpu = machine.cpu;
+    cpu.mem_base = reinterpret_cast<uintptr_t>(image.data()) - runtime.base;
+    cpu.mem_low = runtime.base;
+    cpu.mem_limit = runtime.base + size;
+    const uint32_t arg = runtime.base + stringOffset, stackTop = runtime.base + size - 16;
+    std::memcpy(image.data() + size - 16, &arg, sizeof arg);
+    assert(cpu.call_guest(machine.export_addr(*vcruntime, "strlen", 0), stackTop));
+    assert(cpu.run(10000) == ghx86::Status::Halt && cpu.gpr[ghx86::REG_EAX] == 7);
+    return true;
+}
 
 // A synthetic Machine with a bounded byte array and local functions. No guest program is loaded.
-int main()
+int wmain(int argc, wchar_t** argv)
 {
     ghx86::Machine machine;
     auto reason = ghx86::Machine::CallFailure::PointerWidth;
@@ -53,5 +127,6 @@ int main()
     assert(machine.export_addr(forwarder, "Missing", 0) == 0);
     assert(machine.export_addr(forwarder, "Bad", 0) == 0);
     assert(machine.export_addr(forwarder, "Mixed", 0) == 0);
+    if (argc > 1 && (argc != 3 || !CheckPackagedCrt(argv[1], argv[2]))) return 1;
     puts("native dispatch classifications and guest ordinal resolution passed");
 }

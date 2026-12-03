@@ -545,6 +545,13 @@ in this repository and staged into the package at `guest\x86\` by `toolchain/ite
 
 These are real PE32 DLLs loaded by `load_guest_dll`. Their own kernel32 imports are beds.
 
+The Windows dispatch fixture checks each entry in `apisets.txt` against the built DLLs and runs
+the forwarded `strlen` on the guest CPU. In the signed 0.1.2.14 package, x86 linker decoration
+changed the target module to `_ucrtbase` for 232 of 234 entries. That module did not exist in the
+package. The forwarder build now passes literal `/export` arguments, which preserve the exact
+module and symbol names. Half-Life reported a missing CRT import on 0.1.2.14. The report identifies
+the subsystem only, so the specific call and the repair on Series X still need hardware evidence.
+
 Facts that cost time:
 
 - **`_except_handler4` frame layout.** In `corpus/x86sys/ucrt/ucrt.c: _except_handler4_common`,

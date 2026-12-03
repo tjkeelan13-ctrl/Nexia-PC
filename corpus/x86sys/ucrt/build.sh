@@ -28,12 +28,10 @@ lld-link "${LINK_REPRO[@]}" /dll /entry:DllMainCRTStartup /nodefaultlib /dynamic
 clang-cl --target=i386-pc-windows-msvc /c /O2 /GS- /Zl -fno-builtin \
          "/Tc$HERE/fwd.c" "/Fo:$TMP/fwd.obj"
 n=0
-for def in "$TMP"/*.def; do
-    base="$(basename "$def" .def)"
-    [ "$base" = "ucrtbase" ] && continue
-    [ "$base" = "kernel32_ucrt" ] && continue
+for exports in "$TMP"/*.rsp; do
+    base="$(basename "$exports" .rsp)"
     lld-link "${LINK_REPRO[@]}" /dll /entry:DllMainCRTStartup /nodefaultlib /dynamicbase /safeseh:no \
-             "/def:$def" "/out:$OUT/$base.dll" "/implib:$TMP/$base.lib" \
+             "@$exports" "/out:$OUT/$base.dll" "/implib:$TMP/$base.lib" \
              "$TMP/fwd.obj" "$TMP/ucrtbase.lib"
     n=$((n + 1))
 done
