@@ -5041,6 +5041,7 @@ static void LuiCrashCollectionObserve(const ghsession::Result& result, const ghc
     g_luiCrashOutbox.Observe(result, trace, LuiNewCrashId(), replay);
     const auto consent = g_luiCrashConsent.load();
     const bool automatic = LuiCrashCollectionAllowed(consent) && ghcollect::Pending{consent, result}.Eligible(consent, now);
+    if (oneShot) g_luiCrashOutbox.RetryAuthorized();
     if ((oneShot || automatic) && g_luiCrashOutbox.Queue(consent, now, oneShot, LuiSaveCrashOutbox) && automatic)
         GhClaimLastSessionForSharing(); // legacy checkpoint cannot resubmit an already journaled incident after rollback
     LuiDispatchCrashJobs();
