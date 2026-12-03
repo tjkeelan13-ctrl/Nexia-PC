@@ -318,15 +318,11 @@ inline Result RunBound(Action action, std::wstring local, std::wstring root, Pri
             GH_RECOVERY_FIXTURE_STEP("write_temporary");
             const bool written = Write(target.get(), encrypted);
             target.close();
-            if (written) {
-                GH_RECOVERY_FIXTURE_STEP("record_receipt");
-                if (Mark(receipt)) {
-                    GH_RECOVERY_FIXTURE_STEP("publish_backup");
-                    if (MoveFileExW(temp.c_str(), saved.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-                        return Result::Done;
-                }
-            }
+            const bool receiptReady = written && Mark(receipt);
+            if (receiptReady && MoveFileExW(temp.c_str(), saved.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                return Result::Done;
             remove(temp);
+            GH_RECOVERY_FIXTURE_STEP(!written ? "write_temporary" : !receiptReady ? "record_receipt" : "publish_backup");
             return Result::Unavailable;
         }
         winrt::file_handle backup(CreateFileW(saved.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ, nullptr,
