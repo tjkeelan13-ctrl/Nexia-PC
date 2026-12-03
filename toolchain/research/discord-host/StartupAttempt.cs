@@ -39,6 +39,7 @@ namespace Nexia.DiscordResearch
 
         internal int Seconds(long elapsedMs) => (int)Math.Max(0, (elapsedMs - enteredAt) / 1000);
         internal bool Expired(long elapsedMs) => LimitSeconds > 0 && Seconds(elapsedMs) >= LimitSeconds;
+        internal bool HasNavigation => navigation.HasValue;
         internal void ExpectNavigation(ulong id) { navigation = id; }
         internal bool MatchesNavigation(ulong id) => navigation == id;
     }

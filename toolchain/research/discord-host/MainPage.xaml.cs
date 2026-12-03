@@ -270,9 +270,12 @@ namespace Nexia.DiscordResearch
             args.Cancel = true;
             if (owner != attempt) return;
             if (attempt.Stage == BrowserStage.Navigate)
-                DeferFailure("The first page redirected outside this test.");
-            else
-                Notice.Text = "This destination is outside the current test.";
+            {
+                // A newly created control can emit an initial empty navigation.
+                // Only a redirect from the requested page can fail its startup.
+                if (attempt.HasNavigation) DeferFailure("The first page redirected outside this test.");
+            }
+            else Notice.Text = "This destination is outside the current test.";
         }
 
         private void OnNavigated(StartupAttempt owner, CoreWebView2NavigationCompletedEventArgs args)

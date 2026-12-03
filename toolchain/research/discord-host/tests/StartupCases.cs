@@ -21,6 +21,7 @@ namespace Nexia.DiscordResearch
                 Check(a.Expired(deadline), "A stalled operation has no bounded deadline");
             }
             a.Enter(BrowserStage.Navigate, 100);
+            Check(!a.HasNavigation, "A new attempt already tracks a first page");
             a.ExpectNavigation(3);
             a.ExpectNavigation(4);
             Check(!a.MatchesNavigation(3) && a.MatchesNavigation(4), "Obsolete event accepted");
