@@ -1,4 +1,5 @@
 #include "gh_json.h"
+#include "gh_read_fault.h"
 #include "x86/gh_x86_import_evidence.h"
 
 #include <cassert>
@@ -14,6 +15,13 @@ static std::span<const uint8_t> Bytes(std::string_view text)
 
 int main()
 {
+    using ghentry::ReadLauncherApiGroup;
+    assert(ReadLauncherApiGroup("GetModuleFileNameW") == Reason::ReadLauncherModule);
+    assert(ReadLauncherApiGroup("CreateWindowExW") == Reason::ReadLauncherWindow);
+    assert(ReadLauncherApiGroup("GetRawInputData") == Reason::ReadLauncherInput);
+    assert(ReadLauncherApiGroup("ChangeDisplaySettingsExW") == Reason::ReadLauncherGraphics);
+    assert(ReadLauncherApiGroup("CreateFile2") == Reason::ReadLauncherFile);
+    assert(ReadLauncherApiGroup("GetTickCount") == Reason::ReadLauncherApi);
     using ghx86::MissingImportReason;
     assert(MissingImportReason("KERNEL32.DLL", "SomeFunction") == Reason::NativeMissingSystem);
     assert(MissingImportReason("api-ms-win-crt-heap-l1-1-0.dll", "malloc") == Reason::NativeMissingCrt);
@@ -72,7 +80,10 @@ int main()
     for (const Reason reason : {Reason::AccessRead, Reason::AccessWrite, Reason::AccessExecute,
                                 Reason::MainImageAccessRead, Reason::MainImageAccessWrite, Reason::MainImageAccessExecute,
                                 Reason::ReadGraphicsLibrary, Reason::ReadAudioLibrary, Reason::ReadGameEngine, Reason::ReadSteamLibrary,
-                                Reason::ReadLauncher, Reason::ReadSystemLibrary, Reason::ReadAfterGlProbe}) {
+                                Reason::ReadLauncher, Reason::ReadSystemLibrary, Reason::ReadAfterGlProbe,
+                                Reason::ReadLauncherStartup, Reason::ReadLauncherWindow, Reason::ReadLauncherInput,
+                                Reason::ReadLauncherGraphics, Reason::ReadLauncherModule, Reason::ReadLauncherFile,
+                                Reason::ReadLauncherApi}) {
         Result observed = started;
         observed.reason = reason;
         observed.exceptionCode = 0xc0000005u;

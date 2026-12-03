@@ -25,7 +25,9 @@ enum class Reason : uint8_t {
     AccessRead, AccessWrite, AccessExecute, MainImageAccessRead, MainImageAccessWrite, MainImageAccessExecute,
     ReadGraphicsLibrary, ReadAudioLibrary, ReadGameEngine, ReadSteamLibrary, ReadLauncher, ReadSystemLibrary,
     ReadAfterGlProbe, NativeMissingCrt, NativeMissingSystem, NativeMissingGraphics, NativeMissingAudio,
-    NativeMissingInput, NativeMissingNetwork, NativeMissingSteam
+    NativeMissingInput, NativeMissingNetwork, NativeMissingSteam,
+    ReadLauncherStartup, ReadLauncherWindow, ReadLauncherInput, ReadLauncherGraphics,
+    ReadLauncherFile, ReadLauncherModule, ReadLauncherApi
 };
 
 inline constexpr bool IsMissingImport(Reason reason)
@@ -56,6 +58,8 @@ inline constexpr auto ReasonNames = std::to_array<std::string_view>({
     "read_graphics_library", "read_audio_library", "read_game_engine", "read_steam_library", "read_launcher", "read_system_library",
     "read_after_gl_probe", "native_missing_crt", "native_missing_system", "native_missing_graphics", "native_missing_audio",
     "native_missing_input", "native_missing_network", "native_missing_steam",
+    "read_launcher_startup", "read_launcher_window", "read_launcher_input", "read_launcher_graphics",
+    "read_launcher_file", "read_launcher_module", "read_launcher_api",
 });
 
 template<class Enum, size_t N>
@@ -94,7 +98,8 @@ inline bool Recent(const Result& result, uint64_t now)
 
 inline Result Finish(Result result, bool userQuit, bool crashed, bool didExit, uint32_t code)
 {
-    const bool accessReason = result.reason >= Reason::AccessRead && result.reason <= Reason::ReadAfterGlProbe;
+    const bool accessReason = (result.reason >= Reason::AccessRead && result.reason <= Reason::ReadAfterGlProbe) ||
+                              (result.reason >= Reason::ReadLauncherStartup && result.reason <= Reason::ReadLauncherApi);
     if (!crashed) {
         if (accessReason) result.reason = Reason::None;
         result.exceptionCode = 0;

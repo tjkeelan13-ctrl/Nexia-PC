@@ -13,6 +13,55 @@ inline bool DeferToGuest(DWORD code) noexcept
     return guarded && code == EXCEPTION_ACCESS_VIOLATION;
 }
 
+// Sample only bytes on the current committed executable region. RPM fails
+// without delivering a new access violation to an already dispatching thread.
+inline size_t CopyCodeBytes(uintptr_t address, uint8_t* output, size_t wanted) noexcept
+{
+    struct PreserveError {
+        DWORD stored = GetLastError();
+        ~PreserveError() { SetLastError(stored); }
+    } preserveError;
+    MEMORY_BASIC_INFORMATION m{};
+    if (!address || !wanted || VirtualQuery(reinterpret_cast<void*>(address), &m, sizeof(m)) != sizeof(m) ||
+        m.State != MEM_COMMIT || (m.Protect & PAGE_GUARD)) return 0;
+    const DWORD prot = m.Protect & 0xff;
+    if (prot != PAGE_EXECUTE_READ && prot != PAGE_EXECUTE_READWRITE && prot != PAGE_EXECUTE_WRITECOPY)
+        return 0;
+    const size_t offset = address - reinterpret_cast<uintptr_t>(m.BaseAddress);
+    if (offset >= m.RegionSize) return 0;
+    const size_t available = m.RegionSize - offset;
+    const size_t bytes = wanted < available ? wanted : available;
+    SIZE_T copied = 0;
+    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), output, bytes, &copied)
+        ? copied : 0;
+}
+
+// SecurityCookie is a VA after relocation. A directory can legitimately end
+// before that optional field. Never look beyond the current mapped image.
+inline uint64_t* ImageCookie(uint8_t* base, size_t size, const IMAGE_NT_HEADERS64& nt) noexcept
+{
+    if (nt.OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG) return nullptr;
+    const auto& dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG];
+    constexpr size_t needed = offsetof(IMAGE_LOAD_CONFIG_DIRECTORY64, SecurityCookie) + sizeof(uint64_t);
+    if (!dir.VirtualAddress || dir.Size < needed || dir.VirtualAddress > size ||
+        needed > size - dir.VirtualAddress) return nullptr;
+    const auto* config = reinterpret_cast<const IMAGE_LOAD_CONFIG_DIRECTORY64*>(base + dir.VirtualAddress);
+    if (config->Size < needed || !config->SecurityCookie) return nullptr;
+    const uint64_t va = config->SecurityCookie;
+    const auto mapped = reinterpret_cast<uintptr_t>(base);
+    if (va < mapped || va - mapped > size || sizeof(uint64_t) > size - (va - mapped)) return nullptr;
+    return reinterpret_cast<uint64_t*>(va);
+}
+
+// Windows' unwind table proves which function contains the instruction. A
+// leaf or funclet without a matching imported entry retains the general label.
+inline const void* FunctionStart(const void* instruction) noexcept
+{
+    DWORD64 image = 0;
+    const auto f = RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(instruction), &image, nullptr);
+    return f ? reinterpret_cast<const void*>(image + f->BeginAddress) : nullptr;
+}
+
 struct Fault {
     DWORD code = 0;
     ghsession::Reason reason = ghsession::Reason::GuestException;

@@ -42,8 +42,59 @@ static int CheckThreadScope(void*)
     return 0;
 }
 
+static void CheckDiagnosticReads()
+{
+    SYSTEM_INFO info{};
+    GetSystemInfo(&info);
+    const size_t page = info.dwPageSize;
+    auto* pages = static_cast<uint8_t*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    assert(pages);
+    pages[page - 1] = 42;
+    DWORD old = 0;
+    assert(VirtualProtect(pages, page, PAGE_EXECUTE_READ, &old));
+    assert(VirtualProtect(pages + page, page, PAGE_NOACCESS, &old));
+    uint8_t out[16]{};
+    const auto edge = reinterpret_cast<uintptr_t>(pages + page - 1);
+    assert(ghentry::CopyCodeBytes(edge, out, sizeof(out)) == 1 && out[0] == 42);
+    SetLastError(ERROR_ALREADY_EXISTS);
+    assert(!ghentry::CopyCodeBytes(edge + 1, out, sizeof(out)));
+    assert(GetLastError() == ERROR_ALREADY_EXISTS);
+    assert(VirtualProtect(pages, page, PAGE_EXECUTE_READ | PAGE_GUARD, &old));
+    assert(!ghentry::CopyCodeBytes(edge, out, sizeof(out)));
+    MEMORY_BASIC_INFORMATION after{};
+    assert(VirtualQuery(pages, &after, sizeof(after)) && (after.Protect & PAGE_GUARD));
+    assert(VirtualFree(pages, 0, MEM_RELEASE));
+
+    // Resolve a Windows import only when its real unwind entry owns the site.
+    const void* fn = reinterpret_cast<const void*>(&Raise);
+    assert(ghentry::FunctionStart(static_cast<const uint8_t*>(fn) + 1) == fn);
+}
+
+static void CheckMappedCookie()
+{
+    alignas(8) uint8_t image[512]{};
+    IMAGE_NT_HEADERS64 nt{};
+    nt.OptionalHeader.ImageBase = 0x140000000; // deliberately relocated
+    nt.OptionalHeader.NumberOfRvaAndSizes = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
+    auto& dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG];
+    dir.VirtualAddress = 24;
+    dir.Size = sizeof(IMAGE_LOAD_CONFIG_DIRECTORY64);
+    auto* config = reinterpret_cast<IMAGE_LOAD_CONFIG_DIRECTORY64*>(image + dir.VirtualAddress);
+    config->Size = dir.Size;
+    config->SecurityCookie = reinterpret_cast<uintptr_t>(image + sizeof(image) - 8);
+    assert(ghentry::ImageCookie(image, sizeof(image), nt) == reinterpret_cast<uint64_t*>(image + 504));
+    ++config->SecurityCookie;
+    assert(!ghentry::ImageCookie(image, sizeof(image), nt));
+    config->SecurityCookie = nt.OptionalHeader.ImageBase + 504; // stale preferred address
+    assert(!ghentry::ImageCookie(image, sizeof(image), nt));
+    dir.Size = offsetof(IMAGE_LOAD_CONFIG_DIRECTORY64, SecurityCookie);
+    assert(!ghentry::ImageCookie(image, sizeof(image), nt));
+}
+
 int wmain(int argc, wchar_t** argv)
 {
+    CheckDiagnosticReads();
+    CheckMappedCookie();
     if (argc > 1) {
         HMODULE probe = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         assert(probe);
