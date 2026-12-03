@@ -72,7 +72,7 @@ PYEOF
   case "${GH_STAGE_PROFILE:-baseline}" in
     baseline) ;;
     steam-library)
-      NEXIA_PROFILE_FLAGS=(/DGH_PACKAGED_STEAM_LIBRARY /DGH_NEXIA_CONSOLE_THEME
+      NEXIA_PROFILE_FLAGS=(/DGH_PACKAGED_STEAM_LIBRARY /DGH_NEXIA_CONSOLE_THEME /DGH_NEXIA_MEMORY_EXPERIMENT_SHARING
         '/DGH_NEXIA_CRASH_COLLECTION_ENDPOINT=L"https://nexia-pc-crash-intake.yummy-badge-3091.chatgpt.site/v1/crashes"')
       ;;
     *) echo "Unknown Nexia stage profile: $GH_STAGE_PROFILE" >&2; exit 2 ;;

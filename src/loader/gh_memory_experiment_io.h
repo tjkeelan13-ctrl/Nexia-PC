@@ -2,6 +2,7 @@
 // single-use backing file on normal exit, cancellation and process teardown.
 #pragma once
 #include "gh_memory_experiment_win.h"
+#include "gh_memory_report_io.h"
 #include <thread>
 #include <mutex>
 
@@ -54,6 +55,7 @@ inline void RunOnConsole(std::stop_token stop, ConsoleJob& job, uint64_t target)
     try {
         saved = ghrepo::WriteFileAtomic(std::wstring(kLocalState) + L"NexiaMemoryExperiment.json", Json(result));
     } catch (...) {}
+    if (saved) ghmemreport::LoadSaved();
     std::lock_guard lock(job.mutex);
     job.result = result;
     job.saved = saved;
@@ -94,6 +96,12 @@ static void LuiMemoryExperiment()
             done = job.done;
             saved = job.saved;
         }
+        const bool showReport = (done && saved) || !worker.joinable();
+        const auto report = showReport ? ghmemreport::View() : ghmemreport::Display{};
+        if (report.canSend && (pressed & XINPUT_GAMEPAD_Y)) {
+            LuiDashboardSound(ghdashsound::Cue::Select);
+            ghmemreport::LoadSaved(true);
+        }
         if (done && (pressed & XINPUT_GAMEPAD_X)) measurements = !measurements;
         if (pressed & XINPUT_GAMEPAD_B) {
             if (!worker.joinable() || done) return;
@@ -113,7 +121,9 @@ static void LuiMemoryExperiment()
             vm.heading.set(L"Test file-backed memory");
             vm.body.set(L"Write synthetic pages, release them from RAM and verify them on readback. "
                         L"The quick test covers 128 MiB. The full test covers 6 GiB and needs 768 MiB free on the development drive. "
-                        L"Game memory settings stay unchanged.");
+                        L"Auto reports share experiment measurements with the private Nexia inbox for three days.");
+            vm.chrome.status.set(report.text.c_str());
+            if (report.canSend) vm.chrome.addHint(GH_GLYPH_Y, L"Send saved result");
             vm.chrome.addHint(GH_GLYPH_A, L"Quick test");
             vm.chrome.addHint(GH_GLYPH_X, L"Full test");
             vm.chrome.addHint(GH_GLYPH_B, L"Back");
@@ -144,6 +154,10 @@ static void LuiMemoryExperiment()
                 vm.addLine(ram.c_str());
                 vm.addLine(disk.c_str());
                 if (done) vm.addLine(saved ? L"Saved to LocalState/NexiaMemoryExperiment.json" : L"Local result file unavailable");
+            }
+            if (done && saved) {
+                vm.chrome.status.set(report.text.c_str());
+                if (report.canSend) vm.chrome.addHint(GH_GLYPH_Y, L"Send result");
             }
             if (done) vm.chrome.addHint(GH_GLYPH_X, measurements ? L"Summary" : L"Measurements");
             vm.chrome.addHint(GH_GLYPH_B, done ? L"Back" : L"Cancel");

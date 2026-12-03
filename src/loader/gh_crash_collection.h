@@ -176,12 +176,24 @@ struct HttpResponse {
     std::string receipt;
 };
 
+#ifdef GH_NEXIA_MEMORY_EXPERIMENT_SHARING
+inline constexpr std::wstring_view kMemoryRoute = L"/v1/memory-experiments";
+#endif
+
 template<class Allowed>
 inline HttpResponse PostPrivate(std::wstring_view route, std::string_view body, std::string_view id,
-                                const Allowed& allowed, uint64_t permission)
+                                const Allowed& allowed, uint64_t permission, uint64_t submissionVersion = 0)
 {
-    if ((route != kEndpoint.path && route != L"/v1/checkpoints") || body.empty() || body.size() > kMaxBody ||
-        (!id.empty() && !ValidReportId(id)) || (route == kEndpoint.path && id.empty()) || !allowed(permission))
+    const bool checkpoint = route == L"/v1/checkpoints";
+    bool allowedRoute = checkpoint || route == kEndpoint.path;
+#ifdef GH_NEXIA_MEMORY_EXPERIMENT_SHARING
+    allowedRoute = allowedRoute || (route == kMemoryRoute && submissionVersion);
+    if (submissionVersion && route != kMemoryRoute) return {};
+#else
+    if (submissionVersion) return {};
+#endif
+    if (!allowedRoute || body.empty() || body.size() > kMaxBody ||
+        (!id.empty() && !ValidReportId(id)) || (!checkpoint && id.empty()) || !allowed(permission))
         return {};
     const std::wstring host(kEndpoint.host), path(route);
     const HttpHandle session(WinHttpOpen(L"Nexia-PC", WINHTTP_ACCESS_TYPE_NO_PROXY,
@@ -208,6 +220,14 @@ inline HttpResponse PostPrivate(std::wstring_view route, std::string_view body, 
         headers.append(id.begin(), id.end());
         headers += L"\r\n";
     }
+#ifdef GH_NEXIA_MEMORY_EXPERIMENT_SHARING
+    if (submissionVersion) {
+        const auto version = ghsession::VersionString(submissionVersion);
+        headers += L"X-Nexia-Package-Version: ";
+        headers.append(version.begin(), version.end());
+        headers += L"\r\n";
+    }
+#endif
     const auto bytes = static_cast<DWORD>(body.size());
     if (!allowed(permission) || !WinHttpSendRequest(request.handle, headers.c_str(), -1L, const_cast<char*>(body.data()), bytes, bytes, 0) ||
         !WinHttpReceiveResponse(request.handle, nullptr)) return {};

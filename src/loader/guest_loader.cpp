@@ -55577,6 +55577,9 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
         LuiDiagnosticsStart();
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
         LuiCrashCollectionStart();
+#ifdef GH_NEXIA_MEMORY_EXPERIMENT_SHARING
+        ghmemreport::LoadSaved();
+#endif
         LuiLoadLaunchCapture();
 #endif
         GhRestoreSessionOutcome();

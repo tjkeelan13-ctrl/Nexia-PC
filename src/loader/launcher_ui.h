@@ -5080,7 +5080,7 @@ static void LuiCrashCollectionSettings(std::atomic<ULONGLONG>* crashHeartbeat)
 }
 #endif
 
-#ifdef GH_PACKAGED_STEAM_LIBRARY
+#ifdef GH_NEXIA_MEMORY_EXPERIMENT_SHARING
 #include "gh_memory_experiment_io.h"
 #endif
 
@@ -8374,11 +8374,7 @@ static void LauncherThemes()
 
 #include "gh_ui_page_settings.h"
 static void LuiOpenControllerBindings(const std::vector<LauncherItem>& games);
-#ifdef GH_PACKAGED_STEAM_LIBRARY
-static void LuiMemoryExperiment();
-#endif
-
-#ifdef GH_PACKAGED_STEAM_LIBRARY
+#ifdef GH_NEXIA_MEMORY_EXPERIMENT_SHARING
 static constexpr bool kLuiMemorySettings = true;
 #else
 static constexpr bool kLuiMemorySettings = false;
@@ -8469,7 +8465,7 @@ static void LauncherSettings(const std::vector<LauncherItem>& games,
             if (action == Action::Appearance) LauncherThemes();
             if (action == Action::Bindings) LuiOpenControllerBindings(games);
             if (action == Action::Reports) LauncherDiagnostics();
-#ifdef GH_PACKAGED_STEAM_LIBRARY
+#ifdef GH_NEXIA_MEMORY_EXPERIMENT_SHARING
             if (action == Action::Memory) LuiMemoryExperiment();
 #endif
             nav.Reset();
