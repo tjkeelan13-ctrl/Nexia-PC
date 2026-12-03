@@ -134,8 +134,10 @@ inline bool RunPe32Guest(const std::vector<uint8_t>& file, uint32_t& result, std
                          // 1 GB reserved, of which only what the guest touches
                          // is ever committed. A Unity player wants far more than
                          // the 256 MB that was ample for a test guest.
-                         uint32_t region_bytes = 1024u << 20)
+                         uint32_t region_bytes = 1024u << 20, void (*onExecution)() = nullptr,
+                         uint32_t* exceptionCode = nullptr)
 {
+    if (exceptionCode) *exceptionCode = 0;
     x86_begin_session();
     Machine m;
     // Started before the reservation so that mapping, relocating and binding
@@ -216,6 +218,7 @@ inline bool RunPe32Guest(const std::vector<uint8_t>& file, uint32_t& result, std
 
     m.watchdog_start(g_stall_secs);
 
+    if (onExecution) onExecution();
     HostFault f;
     Status st = GuardedRun(m, result, f);
 
@@ -230,6 +233,7 @@ inline bool RunPe32Guest(const std::vector<uint8_t>& file, uint32_t& result, std
     m.log_hostcall_profile();
 
     if (f.code) {
+        if (exceptionCode) *exceptionCode = f.code;
         // Name the guest eip if it is a thunk: "eip is somewhere in the thunk
         // region" is not actionable, "eip is the USER32!Foo thunk" is.
         std::string where = hex(m.cpu.eip);

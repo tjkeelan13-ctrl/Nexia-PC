@@ -137,13 +137,24 @@ The three initial user-reported game baselines are complete:
 Their findings remain user-reported until reproduced with the required build and
 diagnostic evidence.
 
+## Half-Life session-end report
+
+| Field | Reported result |
+|---|---|
+| Platform | Xbox Series X Developer Mode |
+| Result | The launcher showed “Session Ended” for Half-Life. |
+| Build and trigger | Unspecified. The legacy screen did not distinguish a clean exit, an error exit, or an unidentified termination. |
+| Evidence | User-reported. The cause and hardware reproduction are pending. |
+
+[HL-004](KNOWN_ISSUES.md#hl-004--half-life-session-ended)
+
 ## Geometry Dash launch report
 
 | Field | Reported result |
 |---|---|
 | Platform | Xbox Series X Developer Mode |
 | Launch | The game crashes immediately on launch. |
-| Build and logs | Unspecified. |
+| Build and logs | Unspecified. The last launch phase, architecture, and exception or exit code are unavailable. |
 | Evidence | User-reported. Independent reproduction is pending. |
 
 [NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
