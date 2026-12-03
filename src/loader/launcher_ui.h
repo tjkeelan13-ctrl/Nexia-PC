@@ -83,6 +83,9 @@ static bool LuiDiagnosticsAvailable() noexcept
 // cache, none of which the preview harness can have -- the harness supplies its
 // own synthetic provider instead, so the layouts below stay buildable there.
 #include "gh_art.h"
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+#include "gh_store_details_io.h"
+#endif
 #include "gh_ui_vm.h"
 #include "gh_ui_dashboard.h"
 #include "gh_nexia_config.h"
@@ -1089,6 +1092,9 @@ static void LuiDrawTitlePage(const LauncherItem& it, int promptKind, const wchar
 
     // The rest of what this title can do: controls in the footer, where a pad
     // user looks for them, rather than a row of four buttons.
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (strcmp(it.source, "custom") && ghstore::Owned(it.app)) mv.addHint(GH_GLYPH_UPDOWN, L"Game details");
+#endif
     if (LuiCanVerify(it))    mv.addHint(GH_GLYPH_VIEW, L"Verify files");
     if (LuiCanUninstall(it)) mv.addHint(GH_GLYPH_X,    L"Uninstall");
     if (LuiModsOffered(it))             mv.addHint(GH_GLYPH_RB, L"Mods");
@@ -4725,6 +4731,10 @@ static WORD LuiPadPressed(WORD& prev)
     const WORD p = b & ~prev; prev = b;
     return p;
 }
+
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+#include "gh_store_page.h"
+#endif
 
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
 // A new opt-in invalidates older workers. The lock protects the single
@@ -9506,7 +9516,14 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         const bool navLeft  = (pressed & XINPUT_GAMEPAD_DPAD_LEFT)  || (lx_lo && navGate);
         const bool navRight = (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) || (lx_hi && navGate);
         if (titleOpen) {
-            // One button and a footer of controls: nothing to move between.
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+            if ((navDown || navUp) && !g_pickOskOpen && ghstore::Owned(items[sel].app) && strcmp(items[sel].source, "custom")) {
+                LuiBrowseStore(items[sel]);
+                prev = 0xffff;
+                lastNav = GetTickCount();
+                continue;
+            }
+#endif
         } else if (ws.inDrawers) {
             if (navUp   && ws.drawer > 0) { --ws.drawer; sel = 0; applyFilter(); lastNav = now; }
             if (navDown && ws.drawer < 2) { ++ws.drawer; sel = 0; applyFilter(); lastNav = now; }
