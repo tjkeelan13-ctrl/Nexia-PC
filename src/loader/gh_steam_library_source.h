@@ -8,6 +8,14 @@ namespace ghsteamlib {
 
 inline constexpr wchar_t kAddonDirectory[] = L"addons\\steam\\";
 
+// The Steam provider enumerates its signed-in account's owned app IDs. An
+// informational tile or another add-on's acquisition offer supplies no such evidence.
+inline bool IsOwnedRow(const char* provider, bool signedIn, const GhAddonRow& row)
+{
+    return signedIn && provider && std::strcmp(provider, "steam") == 0 &&
+           row.kind == GH_ROW_ACQUIRE && row.app != 0;
+}
+
 inline bool IsLibraryProvider(const GhAddonApi& api)
 {
     return api.abi == GH_ADDON_ABI && GH_ADDON_HAS(&api, signIn) &&

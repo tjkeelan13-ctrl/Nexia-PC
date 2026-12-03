@@ -1508,6 +1508,18 @@ static bool LuiSeenGuest(const std::vector<LauncherItem>& out, const std::wstrin
     return false;
 }
 
+// Resolve the same three relative game locations as RunGuest. A saved entry
+// for an unplugged drive stays in its list file and reappears when reconnected.
+static bool LuiGuestOnDisk(std::wstring guest)
+{
+    if (guest.empty()) return false;
+    for (auto& ch : guest) if (ch == L'/') ch = L'\\';
+    if (guest.size() >= 2 && guest[1] == L':') return LuiFileSize(guest) >= 64;
+    return LuiFileSize(std::wstring(kDevGames) + guest) >= 64 ||
+           LuiFileSize(std::wstring(kLocalState) + L"game\\" + guest) >= 64 ||
+           LuiFileSize(g_installDir + L"guest\\" + guest) >= 64;
+}
+
 // --- installed: D:\DevelopmentFiles\gh_games (Dev scratch) then leftover
 // <LocalState>\game. One row per steam_appid.txt. Guest is an absolute path so
 // RunGuest uses the USB/ABSOLUTE branch.
@@ -1529,14 +1541,17 @@ static void LuiSrcInstalledScan(std::vector<LauncherItem>& out, const std::wstri
                 continue;
             }
         }
+        const std::wstring folder = gameDir + sub + L"\\";
+        const int inst = LuiInstallComplete(folder);
         std::wstring exe;
         if (app)
             for (const GhTitle& t : GhTitles())
                 if (t.steamAppId == app && !t.launch.empty()) { exe = t.launch; break; }
-        if (exe.empty()) exe = LuiPickExe(gameDir + sub + L"\\", sub);
+        if (exe.empty() || (inst < 0 && LuiFileSize(folder + exe) < 64))
+            exe = LuiPickExe(folder, sub);
         if (exe.empty()) exe = sub + L".exe";
         LauncherItem it;
-        it.guest = gameDir + sub + L"\\" + exe;   // absolute
+        it.guest = folder + exe;   // absolute
         it.app   = app;
         it.source = "installed";
         // No library name (signed out, or no Steam add-on) and no title config: the exe's
@@ -1546,8 +1561,8 @@ static void LuiSrcInstalledScan(std::vector<LauncherItem>& out, const std::wstri
         if (it.display.empty()) {
             wchar_t fb[48]; swprintf(fb, 48, L"Unnamed game %u", app); it.display = fb;
         }
-        int inst = LuiInstallComplete(gameDir + sub + L"\\");
         DWORD gsz = LuiFileSize(it.guest);
+        if (gsz < 64 && !(app && inst >= 0)) continue;    // Empty or abandoned folders are not games.
         if (inst == 0 || gsz < 64) { it.sub = L"incomplete"; it.incomplete = true; }
         else it.sub = L"installed";
         Diag(std::string("LAUNCHER slot '") + LuiNarrow(it.display) + "' " + LuiNarrow(tag) +
@@ -1567,7 +1582,7 @@ static void LuiSrcInstalled(std::vector<LauncherItem>& out)
 static void LuiSrcConfigured(std::vector<LauncherItem>& out)
 {
     std::wstring cfg = ReadCfgW(L"ghguest.txt", L"");
-    if (cfg.empty() || LuiSeenGuest(out, cfg)) return;
+    if (LuiSeenGuest(out, cfg) || !LuiGuestOnDisk(cfg)) return;
     LauncherItem it;
     it.guest = cfg;
     it.display = LuiExeBase(cfg);
@@ -1590,7 +1605,7 @@ static void LuiSrcUsb(std::vector<LauncherItem>& out)
         p = (e == std::wstring::npos) ? all.size() : e + 1;
         while (!line.empty() && (line.back()==L' '||line.back()==L'\t')) line.pop_back();
         while (!line.empty() && (line.front()==L' '||line.front()==L'\t')) line.erase(line.begin());
-        if (line.empty() || LuiSeenGuest(out, line)) continue;
+        if (LuiSeenGuest(out, line) || !LuiGuestOnDisk(line)) continue;
         LauncherItem it; it.guest = line; it.display = LuiExeBase(line); it.sub = L"USB";
         it.source = "usb";
         out.push_back(it);
@@ -1621,6 +1636,7 @@ static void LuiSrcCustom(std::vector<LauncherItem>& out)
         std::wstring exe = GhUtf8ToW(g.exe);
         for (auto& c : exe) if (c == L'/') c = L'\\';
         it.guest = root + GhUtf8ToW(g.id) + L"\\" + exe;
+        if (!LuiGuestOnDisk(it.guest)) continue;
         it.sub = L"your file";
         it.source = "custom";
         it.runLine = LuiCustomRunLine(g);
@@ -1654,6 +1670,7 @@ struct LuiAddon {
     GhHostApi host{};
     GhAddonApi api{};
     bool bundled = false;
+    bool signedIn = false;
 };
 static constexpr int kLuiMaxInstalledAddons = 4;
 #ifdef GH_PACKAGED_STEAM_LIBRARY
@@ -1705,10 +1722,7 @@ static const LibrarySource* LuiAddonSource(int k);
 // the ONLY ids art may ever be fetched for (gh_art.h). It is collected here, in
 // the one place rows come off an add-on's library, rather than inferred from the
 // finished list: the console's own installed-games scan knows nothing about
-// ownership, and a title-config acquire row (a free-to-play game Steam leaves
-// out of the owned list until it has playtime) is not ownership either. A title
-// with no entry here draws the typographic plate, which is the designed
-// fallback -- never a picture from anywhere else.
+// ownership. Owned games without art still keep their typographic tile.
 static std::vector<uint32_t> g_luiArtOwned;
 static void LuiArtOwn(uint32_t app)
 {
@@ -1730,13 +1744,17 @@ template <int K> static void LuiAddonEnum(std::vector<LauncherItem>& out)
         // every row from an add-on package built before the play figures were appended
         // (i.e. the one already installed on the console), emptying the Steam library.
         if (!r || r->size < offsetof(GhAddonRow, guest) + sizeof(r->guest)) return;
+        const auto& provider = g_luiAddons[x->k];
+        const bool owned = ghsteamlib::IsOwnedRow(provider.api.id, provider.signedIn, *r);
+        if (!owned && !(r->kind == GH_ROW_LAUNCH && r->guest && LuiGuestOnDisk(r->guest))) return;
         LauncherItem it = LuiAddonRowToItem(x->k, r);
-        LuiArtOwn(it.app);          // the library said so: art may be fetched for it
+        if (owned) LuiArtOwn(it.app);          // the library said so: art may be fetched for it
         // A library title the console already has (same app id, or the same name as
         // the row, its folder or its exe) is not listed twice: the earlier row gets the
         // id and name instead, and the source claims it for resume / verify.
         if (it.kind == LauncherItem::kAcquire) {
             for (auto& e : *x->out) {
+                if (!strcmp(e.source, "custom") || (e.app && it.app && e.app != it.app)) continue;
                 bool same = (it.app && e.app == it.app);
                 if (_wcsicmp(e.display.c_str(), it.display.c_str()) == 0) same = true;
                 std::wstring folder = LuiFolderOf(e.guest);
@@ -1772,6 +1790,7 @@ template <int K> static void LuiAddonEnrich(std::vector<LauncherItem>& rows)
 }
 template <int K> static std::wstring LuiAddonName(uint32_t app)
 {
+    if (!strcmp(g_luiAddons[K].api.id, "steam") && !g_luiAddons[K].signedIn) return {};
     wchar_t buf[256] = {};
     const uint32_t n = g_luiAddons[K].api.nameFor ? g_luiAddons[K].api.nameFor(app, buf, 255) : 0;
     return n ? std::wstring(buf, n < 255 ? n : 255) : std::wstring();
@@ -2476,29 +2495,8 @@ static std::vector<LauncherItem> LuiEnumerate()
     size_t n = 0; const LibrarySource* src = LuiSources(n);
     for (size_t k = 0; k < n; ++k) src[k].enumerate(out);
 
-    // A supported title (a config with a store app id) that no source listed gets
-    // an acquire row, so a source that claims app ids can fetch it. Steam leaves a
-    // free-to-play game out of the owned list until it has playtime, and Cheese
-    // Rolling is one. Placed after the console's own rows, before the library's.
-    {
-        size_t at = 0;
-        while (at < out.size() && out[at].kind != LauncherItem::kAcquire) ++at;
-        for (const GhTitle& t : GhTitles()) {
-            if (!t.steamAppId) continue;
-            bool listed = false, ok = true;
-            for (const auto& e : out) if (e.app == t.steamAppId) { listed = true; break; }
-            for (const std::string& svc : t.services) if (!LuiServiceProvided(svc)) ok = false;
-            if (listed || !ok) continue;
-            LauncherItem it;
-            it.kind = LauncherItem::kAcquire; it.guest = L"@@addon";
-            it.app = t.steamAppId;
-            it.display = ghrepo::Widen(t.name.empty() ? t.id : t.name);
-            it.sub = L"not installed";
-            it.source = "titles";
-            Diag("LAUNCHER title row '" + t.id + "' app=" + std::to_string(t.steamAppId) + " (no source listed it)");
-            out.insert(out.begin() + at++, std::move(it));
-        }
-    }
+    // Title configs supply launch settings and compatibility for rows from
+    // actual installs and account libraries. They never create library rows.
     for (size_t k = 0; k < n; ++k) if (src[k].enrich) src[k].enrich(out);
     // §65: an add-on that claims rows by exe name must not claim an uploaded one --
     // that would hand it an app id, Steam art and the owned game's play record.
@@ -2564,6 +2562,7 @@ static std::wstring LauncherAddonsSignIn()
         g_luiAddonAcquiring = true;
         const DWORD t0 = GetTickCount();
         const int ok = a.api.signIn(label, 127);
+        a.signedIn = ok != 0;
         g_luiAddonAcquiring = false;
         label[127] = 0;
         Diag("ADDON " + a.pkg + " signIn -> " + std::to_string(ok) + " in " +
@@ -4845,6 +4844,11 @@ static void LauncherPackages()
             if (pressed & XINPUT_GAMEPAD_A) {
                 const int k = askRow.addon;   // loaded add-on slots are fixed until restart
                 const int rc = k >= 0 ? g_luiAddons[k].api.signOut() : 0;
+                if (rc) {
+                    g_luiAddons[k].signedIn = false;
+                    g_remSignedIn = std::any_of(g_luiAddons, g_luiAddons + g_luiAddonN,
+                                                [](const LuiAddon& a) { return a.signedIn; });
+                }
                 Diag("REPO page sign-out " + askRow.id + " (user confirmed) -> " + std::to_string(rc));
                 bad = !rc;
                 status = rc ? L"Signed out of " + ghrepo::Widen(askRow.name.empty() ? askRow.id : askRow.name) +

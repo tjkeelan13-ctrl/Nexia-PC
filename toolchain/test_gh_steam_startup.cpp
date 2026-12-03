@@ -1,5 +1,6 @@
 #include "gh_steam_library_source.h"
 #include "cm_saved_login.h"
+#include "cm_owned_library.h"
 
 #include <cassert>
 #include <cstdio>
@@ -132,6 +133,31 @@ static void checkGameTransfers()
                                      []() -> const GhAddonApi* { return nullptr; }) == &installed);
 }
 
+static void checkLibraryMembership() {
+    GhAddonRow row{};
+    row.kind = GH_ROW_ACQUIRE;
+    row.app = 42;
+    // No artwork or playtime is needed to display an account-reported row.
+    assert(ghsteamlib::IsOwnedRow("steam", true, row));
+    assert(!ghsteamlib::IsOwnedRow("steam", false, row));
+    assert(!ghsteamlib::IsOwnedRow("sample", true, row));
+    assert(!ghsteamlib::IsOwnedRow("titles", true, row));
+    row.kind = GH_ROW_INFO;
+    assert(!ghsteamlib::IsOwnedRow("steam", true, row));
+    row.kind = GH_ROW_ACQUIRE;
+    row.app = 0;
+    assert(!ghsteamlib::IsOwnedRow("steam", true, row));
+
+    constexpr std::string_view rows = "42\tExample game\t0\t0\t0\n";
+    const auto snapshot = ghdl::owned_library_header(12) + std::string(rows);
+    assert(ghdl::cached_library_rows(12, snapshot) == rows);
+    assert(ghdl::cached_library_rows(1, snapshot).empty());
+    assert(ghdl::cached_library_rows(123, snapshot).empty());
+    assert(ghdl::cached_library_rows(0, snapshot).empty());
+    assert(ghdl::cached_library_rows(12, rows).empty());
+    assert(ghdl::cached_library_rows(12, ghdl::owned_library_header(12)).empty());
+}
+
 static void checkSavedLoginResults() {
     for (int transient : {0, 2, 3, 10, 84}) assert(!ghdl::saved_login_needs_qr(transient));
     for (int rejected : {5, 26, 27}) assert(ghdl::saved_login_needs_qr(rejected));
@@ -152,12 +178,26 @@ static int pressB(const wchar_t* title, const uint8_t* modules, int size,
 }
 
 int wmain(int argc, wchar_t** argv) {
+    checkLibraryMembership();
     checkProviderSelection();
     checkGameTransfers();
     checkSavedLoginResults();
     assert(argc == 3);
     // Never read an existing user's desktop or console data.
     assert(CreateDirectoryW(argv[2], nullptr));
+    // A library from a previous build/account must not surface when a new
+    // user presses B without signing in. Use synthetic rows without credentials.
+    const auto legacy = std::wstring(argv[2]) + L"\\gh_owned.txt";
+    const auto scoped = std::wstring(argv[2]) + L"\\gh_owned_library.cache";
+    auto seed = [](const std::wstring& path, const std::string& data) {
+        HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(file != INVALID_HANDLE_VALUE);
+        DWORD written = 0;
+        assert(WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &written, nullptr));
+        assert(written == data.size() && CloseHandle(file));
+    };
+    seed(legacy, "42\tOld library\n");
+    seed(scoped, ghdl::owned_library_header(12) + "43\tOther account\n");
     HMODULE dll = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     assert(dll);
     auto init = reinterpret_cast<GhAddonInitFn>(GetProcAddress(dll, "GhAddonInit"));
@@ -185,12 +225,14 @@ int wmain(int argc, wchar_t** argv) {
     assert(rows == 0);
     if (api.shutdown) api.shutdown();
     assert(FreeLibrary(dll));
-    // B-skip must leave the empty state directory free of new files.
+    // B-skip preserves the existing user files without inventing new ones.
+    assert(DeleteFileW(legacy.c_str()) && DeleteFileW(scoped.c_str()));
     assert(RemoveDirectoryW(argv[2]));
     std::puts("Staged Steam DLL passed initialization, first-run sign-in screen and B-skip.");
 }
 #else
 int main() {
+    checkLibraryMembership();
     checkProviderSelection();
     checkGameTransfers();
     checkSavedLoginResults();

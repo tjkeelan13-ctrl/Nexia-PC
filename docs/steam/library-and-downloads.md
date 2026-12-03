@@ -9,17 +9,16 @@ Everything here needs a signed-in session ([sign-in.md](sign-in.md)). Nothing he
 ## Owned library
 
 `FetchLibrary` calls `ghdl::ListOwnedGames`, which logs on with the saved token and calls
-`Player.GetOwnedGames#1` (`list_owned_games`) asking for app info, played free games and free
-subscriptions. Each game comes back with app id, name, play time and last-played time.
+`Player.GetOwnedGames#1` (`list_owned_games`) asking for app info and free
+subscriptions. Past free play alone does not qualify a game for the bundled provider’s query. Each game comes back with app id, name, play time and last-played time.
 
-The result is cached in `LocalState\gh_owned.txt`, one game per line, tab separated:
+The bundled provider keeps an account-scoped snapshot in `LocalState\gh_owned_library.cache`. The first line identifies the cache version and account locally. The remaining lines use five tab-separated fields. A copy of the rows goes to `LocalState\gh_owned.txt` for existing game runtimes:
 
 ```
 appid <TAB> name <TAB> playtime_forever <TAB> playtime_2weeks <TAB> rtime_last_played
 ```
 
-Older two-column files (app id and name) are still read. `OwnedLoad` reads the cache, so the library
-shows at once and offline.
+Offline startup uses only a snapshot matching the saved sign-in. An older unscoped list requires one online refresh before the bundled provider can display it. A successful empty Steam reply clears the list. Signing out clears the snapshot.
 
 | `ListOwnedGames` result | Meaning |
 | --- | --- |
@@ -30,10 +29,7 @@ shows at once and offline.
 
 `Enumerate` turns the list into `GH_ROW_ACQUIRE` rows with the sub-label "owned".
 
-**Free-to-play gap.** Steam leaves free-to-play games with no recorded play time out of this reply. So
-that such a game can still be downloaded, a title config that carries a `steamAppId` produces its own
-acquire row, and the add-on's `claims` function accepts any row with a Steam app id. If the account does
-not actually have a licence, the download finds no usable depots and stops.
+Adding a title configuration provides launch settings for that game. The launcher offers a Steam download only after the account library reports the app ID. Local games and resumable downloads also appear in their own right. An unavailable cover never hides an owned title.
 
 ### Play time
 
@@ -46,8 +42,7 @@ shows and sorts by them is in [../launcher/library.md](../launcher/library.md).
 `src/loader/gh_art.h` (`ghart`) fetches art by app id from Steam's public store CDN. No account data is
 sent. Rules:
 
-- Art is fetched only for app ids in the allow set (`Allow()`): titles the signed-in account owns or
-  has installed. Other ids are never requested.
+- The launcher allows art requests for app IDs that the signed-in Steam provider reports as owned.
 - First try the flat path: `https://cdn.cloudflare.steamstatic.com/steam/apps/<appid>/library_600x900.jpg`.
 - Newer titles moved to hashed paths, so a 4xx on the flat path is not "no art". `ResolveAssetUrl` asks
   `IStoreBrowseService/GetItems/v1/` (app id only) for the asset names and `FetchAsset` requests
