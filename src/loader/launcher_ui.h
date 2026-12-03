@@ -5575,6 +5575,26 @@ static bool LuiCheckOrPrepareSteamRuntime(LuiSteamRuntime& runtime)
 }
 #endif
 
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+static ghsession::Reason LuiSteamSetupReason(ghsteamrt::Failure failure)
+{
+    using ghsteamrt::Failure;
+    using ghsession::Reason;
+    switch (failure) {
+    case Failure::BridgeMissing: return Reason::SteamSetupBridgeMissing;
+    case Failure::Storage: return Reason::SteamSetupStorage;
+    case Failure::CacheContents: return Reason::SteamSetupCacheContents;
+    case Failure::Download: return Reason::SteamSetupDownload;
+    case Failure::Integrity: return Reason::SteamSetupIntegrity;
+    case Failure::Memory: return Reason::SteamSetupMemory;
+    case Failure::Worker: return Reason::SteamSetupWorker;
+    case Failure::None:
+    case Failure::Cancelled: return Reason::None;
+    }
+    return Reason::None;
+}
+#endif
+
 // A guest can enter from Home, the library, a saved launch marker, or recovery.
 // All routes reach this check immediately before handing the game to the loader.
 static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
@@ -5583,7 +5603,9 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
     const GhTitle* title = GhTitleForGuest(guest);
     const bool required = title && std::find(title->services.begin(), title->services.end(),
                                              ghsteamlib::kSteamPackage) != title->services.end();
-    const bool steam = GhTitleAppFor(guest) || (title && title->steamAppId);
+    const auto app = GhTitleAppFor(guest);
+    const auto steamApp = app ? app : title ? title->steamAppId : 0;
+    const bool steam = steamApp != 0;
     if (!steam && !required) return true;
     using ghsteamlib::RuntimeRoute;
     static std::wstring activeShim, activeDir;
@@ -5634,6 +5656,10 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
             vm.note.set(runtime.installed ? L"Open Updates, remove the damaged runtime, then install Steam again."
                                             : L"Open Steam in Updates to install the runtime.");
 #ifdef GH_PACKAGED_STEAM_LIBRARY
+            // This modal follows a completed Play or Retry attempt. Cancelling
+            // a worker returns earlier; passive cache checks never submit here.
+            const auto reason = LuiSteamSetupReason(runtime.failure);
+            if (reason != ghsession::Reason::None) LuiReportSteamSetupFailure(steamApp, reason);
             vm.body.set(ghsteamrt::SetupMessage(runtime.failure));
             vm.note.set(L"Retry reuses Steam files that already passed verification.");
             vm.addChoice(L"A  Retry setup");
@@ -5674,6 +5700,9 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
             g_ghSteamRuntimeProvided = false;
             { std::lock_guard<std::mutex> lock(g_luiRuntimeDirMu); g_luiRuntimeDir.clear(); }
             Diag("STEAMRT failed to load game shim err=" + std::to_string(error));
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+            LuiReportSteamSetupFailure(steamApp, ghsession::Reason::SteamSetupBridgeLoad);
+#endif
             GhRecordDiagnostic(ghdiag::Cause::LaunchRefused);
             GhUiModalVM vm;
             vm.overPage = false;
