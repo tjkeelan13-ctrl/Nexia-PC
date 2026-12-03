@@ -1,10 +1,11 @@
-// Opt-in sharing sends only the typed session outcome to the compiled HTTPS
+// Automatic sharing sends only the typed session outcome to the compiled HTTPS
 // endpoint. Local diagnostic exports and the upstream crash report do not use it.
 #pragma once
 
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 #if defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT) || defined(GH_NEXIA_CRASH_COLLECTION_TEST)
@@ -32,6 +33,15 @@ inline uint64_t ParseConsent(std::string_view record) noexcept
     const auto end = record.data() + record.size();
     const auto parsed = std::from_chars(record.data(), end, value);
     return parsed.ec == std::errc{} && parsed.ptr == end ? value : 0;
+}
+
+// Old builds removed the preference when the player turned sharing off. Only
+// initialize a missing setting on a definitely new installation. A read failure
+// or an ambiguous upgrade can never silently reverse a player's prior choice.
+inline std::string InitialSharingRecord(bool preferenceMissing, bool onboardingMissing, uint64_t clock)
+{
+    if (!preferenceMissing || !onboardingMissing || !clock) return {};
+    return "nexia.crash-sharing/1\n" + std::to_string(clock) + '\n';
 }
 
 #if defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT) || defined(GH_NEXIA_CRASH_COLLECTION_TEST)

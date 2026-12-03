@@ -4964,9 +4964,17 @@ static void LuiCrashCollectionStart() noexcept
         const std::lock_guard lock(g_luiCrashPendingMutex);
         std::vector<uint8_t> data;
         const uint64_t clock = LuiCrashCollectionClock(), now = clock / ghcollect::kFileTimeTicksPerSecond;
-        if (ghrepo::ReadFileAll(std::wstring(kLocalState) + kLuiCrashConsentFile, data, 64) && !data.empty()) {
+        const auto preference = std::wstring(kLocalState) + kLuiCrashConsentFile;
+        if (ghrepo::ReadFileAll(preference, data, 64) && !data.empty()) {
             const auto consent = ghcollect::ParseConsent({reinterpret_cast<const char*>(data.data()), data.size()});
             if (ghcollect::ConsentActive(consent, clock)) g_luiCrashConsent.store(consent);
+        } else {
+            const auto absent = [](const std::wstring& path) {
+                return GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
+            };
+            const auto initial = ghcollect::InitialSharingRecord(absent(preference),
+                absent(std::wstring(kLocalState) + kGhOnbMarker), clock);
+            if (!initial.empty() && ghrepo::WriteFileAtomic(preference, initial)) g_luiCrashConsent.store(clock);
         }
         const auto path = std::wstring(kLocalState) + kLuiCrashOutboxFile;
         if (ghrepo::ReadFileAll(path, data, ghcollect::CrashOutbox::maxBytes)) {
@@ -5105,8 +5113,7 @@ static bool LuiSaveCrashConsent(bool enable) noexcept
             const bool queued = g_luiCrashOutbox.RevokeAutomatic(LuiSaveCrashOutbox);
             const auto old = std::wstring(kLocalState) + kLuiCrashLegacyFile;
             const bool removed = DeleteFileW(old.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND || ghrepo::WriteFileAtomic(old, {});
-            const bool saved = DeleteFileW(path.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND ||
-                               ghrepo::WriteFileAtomic(path, "off\n");
+            const bool saved = ghrepo::WriteFileAtomic(path, "off\n");
             return saved && queued && removed;
         }
         const uint64_t consent = LuiCrashCollectionClock();
