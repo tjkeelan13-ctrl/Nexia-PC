@@ -158,9 +158,9 @@ inline void Tile(const GhDashboardPageContext& vm, const GhMetroFrame& f, const 
         const bool art = recent && vm.recentApp &&
             (GhUiArtDraw(r,vm.recentApp,GH_ART_HERO,1.f,.48f) ||
              GhUiArtDraw(r,vm.recentApp,GH_ART_COVER,1.f,.40f));
-        if (!art) GhMetroFeatureArt(r,tile.action==Library);
         const float detailH = (recent ? 63.f : 36.f)*fs, titleH = 56.f*fs;
         const float textTop = r.bottom - titleH - detailH - 16.f*s;
+        if (!art) GhMetroFeatureArt(r,tile.action==Library,textTop);
         Caption(r,textTop,art);
         const std::wstring detail = recent ? L"" :
             tile.action==Library ? GhDashboardLibraryStatus(vm.installed) :

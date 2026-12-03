@@ -70,6 +70,8 @@ My games opens the owned and local library. Search opens its search field. Insta
 
 Set `LocalState/gh_nexia_dashboard.txt` to `0` and relaunch to start in the legacy library. Set it to `1` to enable the dashboard on other builds. The experimental package shows Nexia PC in the Xbox app list and uses the blue and lime N tile. It retains the Greenhouse package family for updates. [Knob reference](../reference/knobs.md#launcher-dashboard)
 
+The My games tile uses an original AI-generated studio-style illustration of Xbox Series X, Series S and a controller. Its caption and focus ring are drawn by the dashboard.
+
 Render the empty home off-console with `GH_UI_PAGE=dashboard toolchain/gh_ui_host/build.sh nexia-console`. The `dashboard-recent` fixture exercises the Last Played fallback, and `dashboard-cover` checks the owned-art frame with a generated texture. The `dashboard-games` and `dashboard-system` fixtures render the other hubs. Use `settings`, `settings-dropdown` and `settings-diagnostics` to preview the controller settings flow. Run `toolchain/test_gh_ui_dashboard.sh` for the host navigation and status checks.
 
 ## Files in this directory

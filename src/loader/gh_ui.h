@@ -71,6 +71,8 @@ struct GhUiState {
     GhCom<ID2D1Bitmap>            bgBitmap;    // GH_BG_IMAGE, decoded once per apply
     GhCom<ID2D1Bitmap>            dashboardAtlas;  // lazily decoded once per dashboard target
     bool                          dashboardAtlasTried = false;
+    GhCom<ID2D1Bitmap>            dashboardHardware;
+    bool                          dashboardHardwareTried = false;
     GhCom<ID2D1SolidColorBrush>   brushGloss;  // the gloss motif, stacked in bands
     GhCom<ID2D1SolidColorBrush>   brushDim;    // the scrim behind a modal
 
@@ -221,6 +223,8 @@ inline bool GhUiApply(const GhTheme& t)
     if (!g_ghUi.dc || !g_ghUi.dw) return false;
     g_ghUi.dashboardAtlas.reset();
     g_ghUi.dashboardAtlasTried = false;
+    g_ghUi.dashboardHardware.reset();
+    g_ghUi.dashboardHardwareTried = false;
 
     g_ghUi.dashboardInk.reset();
     g_ghUi.dashboardSummaryWidth = 0.f;

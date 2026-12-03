@@ -71,8 +71,15 @@ def verify(stage, version, unpacked, profile):
             source_files[f"{destination}/{path.relative_to(directory).as_posix()}"] = path
 
     if profile == "steam-library":
-        atlas = Path("themes/nexia-console/dashboard-atlas.png")
-        source_files[atlas.as_posix()] = ROOT / "corpus" / atlas
+        for name, dimensions in (("dashboard-atlas.png", (1440, 1482)), ("my-games.png", (1536, 1024))):
+            path = Path("themes/nexia-console") / name
+            source = ROOT / "corpus" / path
+            with source.open("rb") as image:
+                header = image.read(24)
+            if (len(header) != 24 or header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" or
+                    struct.unpack(">II", header[16:]) != dimensions):
+                raise ValueError(f"unexpected dimensions or format for native dashboard artwork: {path}")
+            source_files[path.as_posix()] = source
 
     vc = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
           "msvcp140_codecvt_ids.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
