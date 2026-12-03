@@ -22,8 +22,17 @@ enum class Reason : uint8_t {
     None, TitleInitialization, UnreadableExecutable, InvalidExecutable, UnsupportedImage,
     ImageAllocation, ImageMapping, RuntimeFailure, GuestException, MissingExitEvidence,
     NativeMissingImport, NativeCallFrame, NativePointerWidth, NativeThreadSetup, NativeWait, NativeUnreported,
-    AccessRead, AccessWrite, AccessExecute, MainImageAccessRead, MainImageAccessWrite, MainImageAccessExecute
+    AccessRead, AccessWrite, AccessExecute, MainImageAccessRead, MainImageAccessWrite, MainImageAccessExecute,
+    ReadGraphicsLibrary, ReadAudioLibrary, ReadGameEngine, ReadSteamLibrary, ReadLauncher, ReadSystemLibrary,
+    ReadAfterGlProbe, NativeMissingCrt, NativeMissingSystem, NativeMissingGraphics, NativeMissingAudio,
+    NativeMissingInput, NativeMissingNetwork, NativeMissingSteam
 };
+
+inline constexpr bool IsMissingImport(Reason reason)
+{
+    return reason == Reason::NativeMissingImport ||
+           (reason >= Reason::NativeMissingCrt && reason <= Reason::NativeMissingSteam);
+}
 
 inline constexpr auto OutcomeNames = std::to_array<std::string_view>({
     "in_progress", "interrupted", "user_quit", "clean_exit", "error_exit",
@@ -44,6 +53,9 @@ inline constexpr auto ReasonNames = std::to_array<std::string_view>({
     "image_allocation", "image_mapping", "runtime_failure", "guest_exception", "missing_exit_evidence",
     "native_missing_import", "native_call_frame", "native_pointer_width", "native_thread_setup", "native_wait", "native_unreported",
     "access_read", "access_write", "access_execute", "main_image_access_read", "main_image_access_write", "main_image_access_execute",
+    "read_graphics_library", "read_audio_library", "read_game_engine", "read_steam_library", "read_launcher", "read_system_library",
+    "read_after_gl_probe", "native_missing_crt", "native_missing_system", "native_missing_graphics", "native_missing_audio",
+    "native_missing_input", "native_missing_network", "native_missing_steam",
 });
 
 template<class Enum, size_t N>
@@ -82,7 +94,7 @@ inline bool Recent(const Result& result, uint64_t now)
 
 inline Result Finish(Result result, bool userQuit, bool crashed, bool didExit, uint32_t code)
 {
-    const bool accessReason = result.reason >= Reason::AccessRead && result.reason <= Reason::MainImageAccessExecute;
+    const bool accessReason = result.reason >= Reason::AccessRead && result.reason <= Reason::ReadAfterGlProbe;
     if (!crashed) {
         if (accessReason) result.reason = Reason::None;
         result.exceptionCode = 0;

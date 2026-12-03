@@ -57,7 +57,9 @@ int main()
     assert(!Restore(Bytes(checkpoint), recovered));
     assert(Restore(Bytes(Checkpoint(crash)), recovered) && recovered.exceptionCode == crash.exceptionCode);
     for (const Reason reason : {Reason::AccessRead, Reason::AccessWrite, Reason::AccessExecute,
-                                Reason::MainImageAccessRead, Reason::MainImageAccessWrite, Reason::MainImageAccessExecute}) {
+                                Reason::MainImageAccessRead, Reason::MainImageAccessWrite, Reason::MainImageAccessExecute,
+                                Reason::ReadGraphicsLibrary, Reason::ReadAudioLibrary, Reason::ReadGameEngine, Reason::ReadSteamLibrary,
+                                Reason::ReadLauncher, Reason::ReadSystemLibrary, Reason::ReadAfterGlProbe}) {
         Result observed = started;
         observed.reason = reason;
         observed.exceptionCode = 0xc0000005u;
@@ -105,7 +107,10 @@ int main()
     }
 
     for (const Reason reason : {Reason::NativeMissingImport, Reason::NativeCallFrame, Reason::NativePointerWidth,
-                                Reason::NativeThreadSetup, Reason::NativeWait, Reason::NativeUnreported}) {
+                                Reason::NativeThreadSetup, Reason::NativeWait, Reason::NativeUnreported,
+                                Reason::NativeMissingCrt, Reason::NativeMissingSystem, Reason::NativeMissingGraphics,
+                                Reason::NativeMissingAudio, Reason::NativeMissingInput, Reason::NativeMissingNetwork,
+                                Reason::NativeMissingSteam}) {
         signal.Reset();
         std::jthread failure([&] { signal.Request(NativeEnd::RuntimeFailure, 7, reason); });
         std::jthread exit([&] { signal.Request(NativeEnd::Exit, 9); });
