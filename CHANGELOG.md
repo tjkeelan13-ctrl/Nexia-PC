@@ -3,8 +3,8 @@
 ## Experimental integration builds
 
 - Home and System now form a two-tab dashboard. Move the left stick or D-pad past a tile at either horizontal edge to change tabs. The next board peeks in at the screen edge. Manage, Updates, appearance and diagnostics live under System.
-- The Nexia Console theme uses a shared Steam-inspired navy and blue palette, typography and focus treatment. Tiles enlarge on hover or controller focus and the boards slide between tabs. My games displays original photo-style artwork of a Series X, Series S and controller.
-- Original synthesized sounds distinguish focus, selection, Back and tab changes. Switch them off under System → Settings → Controls → Dashboard sounds.
+- The Nexia Console theme uses a shared Steam-inspired navy and blue palette, typography and focus treatment. Tiles enlarge on hover or controller focus, the boards slide between tabs and child menus open with a short reveal. Reduced motion skips the transitions. My games displays original photo-style artwork of a Series X, Series S and controller.
+- Original synthesized sounds distinguish focus, selection, Back and tab changes. Switch them off under System → Settings → Controls → Dashboard sounds. If the audio output is missing at startup, a later navigation action can retry after the output becomes available.
 - Closing a game page restores the selected title, library drawer, search query and grid position. Removing a game selects a nearby tile. Held buttons and old pointer positions no longer immediately move focus on return.
 - Automatic private reports now include launch checkpoints. Manual **Arm next launch** is disabled while automatic reporting is enabled. A sent Nexia report shows a matching inbox receipt. A separately confirmed upstream submission identifies its own destination.
 - Runtime setup repairs read-only partial files and damaged cached libraries when possible. A failed installation shows the stage that failed and can be retried without an unnecessary Steam process restart. [Steam startup and recovery](docs/steam/sign-in.md)
