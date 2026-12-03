@@ -13,8 +13,6 @@ struct GhDashboardPageContext {
     const wchar_t* recentName = nullptr;
     const wchar_t* recentDetail = nullptr;
     uint32_t recentApp = 0;
-    bool crashSharing = false;
-    bool diagnosticExport = true;
     const GhMetroMenu* metro = nullptr;
 };
 
@@ -257,15 +255,11 @@ inline void GhUiPageDashboard(const GhDashboardPageContext& vm)
         const auto action = vm.menu.ConsoleAction(row);
         const bool focused = vm.menu.Focus() == action;
         GhUiFocusPaint motion(ghuimotion::Part::Home, unsigned(action), rect, focused);
-        if (action == GhDashboardAction::Packages) {
+        if (action == GhDashboardAction::Updates) {
             const auto updates = GhDashboardPackagesStatus(vm.updates);
-            GhDashboardDrawConsoleCard(rect, focused, L"Packages", updates.c_str(), scale);
-        } else if (action == GhDashboardAction::Themes) {
-            GhDashboardDrawConsoleCard(rect, focused, L"Themes", GhThemeCurrent().name, scale);
+            GhDashboardDrawConsoleCard(rect, focused, L"Updates", updates.c_str(), scale);
         } else {
-            const wchar_t* detail = vm.crashSharing ? (vm.diagnosticExport ? L"Crash sharing and local ZIP"
-                : L"Crash sharing settings") : L"Export a local ZIP";
-            GhDashboardDrawConsoleCard(rect, focused, L"Diagnostics", detail, scale);
+            GhDashboardDrawConsoleCard(rect, focused, L"Settings", L"Appearance, controls and diagnostics", scale);
         }
     }
 }

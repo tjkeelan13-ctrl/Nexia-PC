@@ -91,6 +91,8 @@ struct GhUiState {
     GhCom<ID2D1LinearGradientBrush> dashboardCaption;
     GhCom<IDWriteTextFormat> dashboardFormats[7];
     float dashboardFontScale = 0.f;
+    std::wstring dashboardSummaryText, dashboardSummaryFirst, dashboardSummaryRest;
+    float dashboardSummaryWidth = 0.f;
     float textScale = 1.f;
     float safeX = 0.f, safeY = 0.f;               // resolved safe-area inset, pixels
     bool  ready = false;
@@ -221,6 +223,7 @@ inline bool GhUiApply(const GhTheme& t)
     g_ghUi.dashboardAtlasTried = false;
 
     g_ghUi.dashboardInk.reset();
+    g_ghUi.dashboardSummaryWidth = 0.f;
     g_ghUi.dashboardCaption.reset();
     g_ghUi.dashboardFontScale = 0.f;
     for (auto& format : g_ghUi.dashboardFormats) format.reset();
@@ -837,7 +840,7 @@ inline void GhUiTextDraw(const wchar_t* s, int type, const D2D1_RECT_F& r, int r
                          DWRITE_TEXT_ALIGNMENT al = DWRITE_TEXT_ALIGNMENT_LEADING,
                          DWRITE_PARAGRAPH_ALIGNMENT pa = DWRITE_PARAGRAPH_ALIGNMENT_CENTER)
 {
-    if (!s || !*s || !g_ghUi.dc) return;
+    if (!s || !*s || !g_ghUi.dc || r.left >= r.right || r.top >= r.bottom) return;
     IDWriteTextFormat* f = GhUiFormat(type);
     ID2D1Brush* b = GhUiBrush(role);
     if (!f || !b) return;
@@ -846,7 +849,9 @@ inline void GhUiTextDraw(const wchar_t* s, int type, const D2D1_RECT_F& r, int r
     // CLIP as well as trimming: trimming handles the common case gracefully,
     // but a string with no break opportunity at all must still not paint
     // outside the rectangle it was given.
+    g_ghUi.dc->PushAxisAlignedClip(r,D2D1_ANTIALIAS_MODE_ALIASED);
     g_ghUi.dc->DrawText(s, (UINT32)wcslen(s), f, r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    g_ghUi.dc->PopAxisAlignedClip();
 }
 
 // Wrapped body text, and the one primitive that must NOT reuse the shared

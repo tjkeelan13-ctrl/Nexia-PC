@@ -27,7 +27,7 @@ struct GhMetroBoard {
     }
 };
 
-inline GhMetroBoard GhMetroTiles(GhMetroHub hub, bool recent, bool diagnostics)
+inline GhMetroBoard GhMetroTiles(GhMetroHub hub, bool recent)
 {
     using enum GhDashboardAction;
     GhMetroBoard b;
@@ -38,9 +38,8 @@ inline GhMetroBoard GhMetroTiles(GhMetroHub hub, bool recent, bool diagnostics)
         b.Add(recent ? Recent : Available, 3,0,2,2,true);
         b.Add(Installed, 0,2,recent ? 1 : 2,1);
         if (recent) b.Add(Available, 1,2,1,1);
-        b.Add(Packages, 2,2,1,1);
-        b.Add(Themes, 3,2,diagnostics ? 1 : 2,1);
-        if (diagnostics) b.Add(Diagnostics, 4,2,1,1);
+        b.Add(Updates, 2,2,2,1);
+        b.Add(Settings, 4,2,1,1);
     } else if (hub == GhMetroHub::Games) {
         b.Add(Library, 0,0,3,2,true);
         b.Add(recent ? Recent : Available, 3,0,2,2,true);
@@ -49,10 +48,9 @@ inline GhMetroBoard GhMetroTiles(GhMetroHub hub, bool recent, bool diagnostics)
         if (recent) b.Add(Available, 3,2,2,1);
     } else {
         b.rows = 2;
-        b.Add(Packages, 0,0,2,2);
-        b.Add(Themes, 2,0,1,2);
-        b.Add(Manage, 3,0,2,diagnostics ? 1 : 2);
-        if (diagnostics) b.Add(Diagnostics, 3,1,2,1);
+        b.Add(Settings, 0,0,3,2);
+        b.Add(Updates, 3,0,2,1);
+        b.Add(Manage, 3,1,2,1);
     }
     return b;
 }
@@ -60,13 +58,13 @@ inline GhMetroBoard GhMetroTiles(GhMetroHub hub, bool recent, bool diagnostics)
 class GhMetroMenu {
     GhMetroHub hub_ = GhMetroHub::Home;
     int x_ = 1, y_ = 0;
-    bool recent_ = false, diagnostics_ = true, tabs_ = false;
+    bool recent_ = false, tabs_ = false;
 public:
-    explicit GhMetroMenu(bool diagnostics) : diagnostics_(diagnostics) {}
+    explicit GhMetroMenu(bool = true) {}
     void SetRecent(bool available) { recent_ = available; }
     GhMetroHub Hub() const { return hub_; }
     bool OnTabs() const { return tabs_; }
-    GhMetroBoard Board() const { return GhMetroTiles(hub_, recent_, diagnostics_); }
+    GhMetroBoard Board() const { return GhMetroTiles(hub_, recent_); }
     GhDashboardAction Focus() const {
         const auto b = Board();
         const auto* t = b.At(x_, y_);

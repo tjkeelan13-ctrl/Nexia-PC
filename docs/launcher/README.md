@@ -50,15 +50,15 @@ Three headers that sound related but are not launcher code:
 | Sign-in (QR) | `LuiAddonSignInScreen` / `LuiDrawLogin` | When an add-on asks to sign in; B skips |
 | Library wall | `LauncherPickGuest` / `LuiDrawMenu` | Start of every session |
 | Title screen | `LuiDrawTitlePage` | A on a wall item |
-| Themes | `LauncherThemes` | LB on the wall |
+| Settings | `LauncherSettings` | LB on the wall or Settings on Home |
 | From a PC (Manage from a browser) | `LauncherFromPc` | RB on the wall. Labelled "PC & phone" in a `GH_REMOTE_RELAY` build |
 | Manage from anywhere | `LauncherRemote` | Y on PC & phone. Only in a build with `GH_REMOTE_RELAY` |
-| Packages | `LauncherPackages` | START (Menu) on the wall |
+| Updates | `LauncherPackages` | START (Menu) on the wall |
 | Mods / Workshop | `LauncherMods` / `LauncherWorkshop` | RB on a title screen |
 | Crash screen | `LauncherShowCrash` | After a guest ends badly |
 | In-game overlay | `OverlayTick` / `OverlayBlit` | Menu + View together, while a game runs |
 
-Wall controls: d-pad or left stick moves, A opens, Y searches, B backs out (search, title screen, drawers, query, in that order). On a title screen A plays or installs, X uninstalls, VIEW verifies files, RB opens Mods or Workshop.
+Wall controls: d-pad or left stick moves, A opens, Y searches, B backs out (search, title screen, drawers, query, in that order). X on a managed library tile opens an uninstall confirmation. On a title screen A plays or installs, X also opens the uninstall confirmation, VIEW verifies files, RB opens Mods or Workshop.
 
 The wall also runs maintenance jobs dropped as a text file, `LocalState\gh_cmd.txt` (ops: `list`, `install <appid>`, `resume`, `verify`, `uninstall <appid> --confirm <appid>`, `theme [id]`, `help`). The result is written to `gh_cmd_out.txt`. This is how the launcher is scripted without a controller; see [../deploying.md](../deploying.md).
 
@@ -66,11 +66,11 @@ The wall also runs maintenance jobs dropped as a text file, `LocalState\gh_cmd.t
 
 Nexia Console opens a tile dashboard with Home, Games and System hubs. Use LB/RB to change hubs, or move up to their headings with the D-pad. The D-pad and left stick follow the physical tile grid. A opens the focused tile. A pointer can also select a tile or a hub heading. B returns to Home from the other hubs and opens the library from Home.
 
-My games opens the owned and local library. Search opens its search field. Installed and Ready to install open the corresponding library drawers. Last played opens the newest playable local game's title page and uses its cached artwork when available. Home shows Ready to install in the second feature tile until there is an eligible play record. Manage opens the existing console management page. Packages, Themes and Diagnostics open their respective tools. Diagnostics appears when reporting or local export is available. Diagnostics also supports local ZIP export and private report delivery. [Crash report controls](crash-report.md)
+My games opens the owned and local library. Search opens its search field. Installed and Ready to install open the corresponding library drawers. Last played opens the newest playable local game's title page and uses its cached artwork and owned Steam store description when available. A description that exceeds the tile ends in an ellipsis. Home shows Ready to install in the second feature tile until there is an eligible play record. Manage opens the existing console management page. Updates lists signed add-ons and available versions. Its tile shows “No updates” after a successful check that finds none. The install action is available for new packages and newer versions. Settings groups Appearance, Controls and Diagnostics. Switch tabs with LB/RB or left/right. Select Theme or Text size to open its dropdown. Controls opens game and player bindings. Diagnostics offers available reports and experiments. The Crash reports page supports local ZIP export and private report delivery. [Crash report controls](crash-report.md)
 
 Set `LocalState/gh_nexia_dashboard.txt` to `0` and relaunch to start in the legacy library. Set it to `1` to enable the dashboard on other builds. The experimental package shows Nexia PC in the Xbox app list and uses the blue and lime N tile. It retains the Greenhouse package family for updates. [Knob reference](../reference/knobs.md#launcher-dashboard)
 
-Render the empty home off-console with `GH_UI_PAGE=dashboard toolchain/gh_ui_host/build.sh nexia-console`. The `dashboard-recent` fixture exercises the Last Played fallback, and `dashboard-cover` checks the owned-art frame with a generated texture. The `dashboard-games` and `dashboard-system` fixtures render the other hubs. Run `toolchain/test_gh_ui_dashboard.sh` for the host navigation and status checks.
+Render the empty home off-console with `GH_UI_PAGE=dashboard toolchain/gh_ui_host/build.sh nexia-console`. The `dashboard-recent` fixture exercises the Last Played fallback, and `dashboard-cover` checks the owned-art frame with a generated texture. The `dashboard-games` and `dashboard-system` fixtures render the other hubs. Use `settings`, `settings-dropdown` and `settings-diagnostics` to preview the controller settings flow. Run `toolchain/test_gh_ui_dashboard.sh` for the host navigation and status checks.
 
 ## Files in this directory
 

@@ -1,4 +1,5 @@
 #include "../src/loader/gh_metro_menu.h"
+#include "../src/loader/gh_settings_menu.h"
 #include <set>
 #include <vector>
 
@@ -40,7 +41,8 @@ static void CheckMosaic()
             for (int i=0;i<b.count;++i) assert(unique.insert(b.tiles[i].action).second);
             assert(!unique.contains(None));
             assert(unique.contains(Recent) == (recent && hub != GhMetroHub::System));
-            assert(unique.contains(Diagnostics) == (diagnostic && hub != GhMetroHub::Games));
+            assert(unique.contains(Settings) == (hub != GhMetroHub::Games));
+            assert(unique.contains(Updates) == (hub != GhMetroHub::Games));
             for (int x=0;x<5;++x) for (int y=0;y<b.rows;++y) {
                 int hits = 0;
                 for (int i=0;i<b.count;++i) {
@@ -98,7 +100,7 @@ static void CheckMosaic()
     m.Apply(ghinput::Up); assert(m.OnTabs());
     m.Apply(ghinput::Right); assert(m.Hub()==GhMetroHub::Games && m.OnTabs());
     m.Apply(ghinput::Down); assert(!m.OnTabs() && m.Focus()==Library);
-    m.StepHub(1); assert(m.Focus()==Packages && m.Hub()==GhMetroHub::System);
+    m.StepHub(1); assert(m.Focus()==Settings && m.Hub()==GhMetroHub::System);
     m.Apply(ghinput::Back); assert(m.Focus()==Library && m.Hub()==GhMetroHub::Home);
     assert(m.Apply(ghinput::Back)==Library);
     m.SetRecent(true); m.Apply(ghinput::Right); assert(m.Focus()==Recent);
@@ -108,6 +110,38 @@ static void CheckMosaic()
 int main()
 {
     CheckMosaic();
+    static_assert(GhCanInstallPackage(true, false, 1, 0));
+    static_assert(GhCanInstallPackage(true, true, 2, 1));
+    static_assert(!GhCanInstallPackage(true, true, 2, 2));
+    static_assert(!GhCanInstallPackage(true, true, 1, 2));
+    static_assert(!GhCanInstallPackage(false, false, 2, 1));
+    using namespace ghsettings;
+    for (bool reports : {false,true}) for (bool memory : {false,true}) {
+        Menu settings(reports,memory);
+        assert(settings.At(-1) == Action::None && settings.At(settings.Count()) == Action::None);
+        assert(settings.At(settings.row) == Action::Theme);
+        assert(settings.Input(ghinput::Open,7,5) == Action::None);
+        assert(settings.dropdown && settings.choice == 5);
+        settings.Input(ghinput::Down,7,5);
+        assert(settings.choice == 6);
+        assert(settings.Input(ghinput::Back,7,5) == Action::None && !settings.dropdown);
+        settings.Input(ghinput::Down,7,5);
+        settings.Input(ghinput::Open,5,3);
+        assert(settings.dropdown && settings.choice == 3);
+        settings.Input(ghinput::Up,5,3);
+        assert(settings.Input(ghinput::Open,5,3) == Action::ApplyChoice && settings.choice == 2);
+        assert(!settings.dropdown);
+        assert(settings.Input(ghinput::Right,0,0) == Action::None && settings.tab == Tab::Controls);
+        assert(settings.Input(ghinput::Open,0,0) == Action::Bindings);
+        assert(settings.Input(ghinput::Right,0,0) == Action::None);
+        if (reports || memory) {
+            assert(settings.tab == Tab::Diagnostics && settings.Count() == int(reports)+int(memory));
+            assert(settings.Input(ghinput::Open,0,0) == (reports ? Action::Reports : Action::Memory));
+            if (memory) { settings.Input(ghinput::Down,0,0); assert(settings.Input(ghinput::Open,0,0) == Action::Memory); }
+            settings.StepTab(1);
+        }
+        assert(settings.tab == Tab::Display && settings.Input(ghinput::Back,0,0) == Action::Close);
+    }
     using enum GhDashboardAction;
 
     GhDashboardMenu basic(false);
@@ -115,12 +149,12 @@ int main()
     assert(basic.ConsoleAction(-1) == None && basic.ConsoleAction(2) == None);
     assert(basic.Apply(ghinput::Open) == Library);
     assert(basic.Apply(ghinput::Up) == None && basic.Focus() == Library);
-    assert(basic.Apply(ghinput::Right) == None && basic.Focus() == Packages);
-    assert(basic.Apply(ghinput::Open) == Packages);
-    assert(basic.Apply(ghinput::Down) == None && basic.Focus() == Themes);
-    assert(basic.Apply(ghinput::Down) == None && basic.Focus() == Themes);
-    assert(basic.Apply(ghinput::Up | ghinput::Down) == None && basic.Focus() == Themes);
-    assert(basic.Apply(ghinput::Open) == Themes);
+    assert(basic.Apply(ghinput::Right) == None && basic.Focus() == Updates);
+    assert(basic.Apply(ghinput::Open) == Updates);
+    assert(basic.Apply(ghinput::Down) == None && basic.Focus() == Settings);
+    assert(basic.Apply(ghinput::Down) == None && basic.Focus() == Settings);
+    assert(basic.Apply(ghinput::Up | ghinput::Down) == None && basic.Focus() == Settings);
+    assert(basic.Apply(ghinput::Open) == Settings);
     assert(basic.Apply(ghinput::Back | ghinput::Open) == Library);
     assert(basic.Apply(ghinput::Left) == None && basic.Focus() == Library);
     basic.SetRecent(true);
@@ -132,7 +166,7 @@ int main()
     assert(basic.Focus() == Library);
 
     GhDashboardMenu full(true);
-    assert(full.ConsoleCount() == 3 && full.ConsoleAction(2) == Diagnostics);
+    assert(full.ConsoleCount() == 2 && full.ConsoleAction(2) == None);
     ghinput::MenuController controller;
     const ghinput::MenuBindings bindings;
     auto update = [&](ghinput::PadSample sample, uint32_t now) {
@@ -140,14 +174,14 @@ int main()
     };
     assert(update({ghinput::A, 0, 0, true}, 0) == None);
     assert(update({0, 0, 0, true}, 1) == None);
-    assert(update({ghinput::DpadRight, 0, 0, true}, 2) == None && full.Focus() == Packages);
-    assert(update({ghinput::A, 0, 0, true}, 3) == Packages);
+    assert(update({ghinput::DpadRight, 0, 0, true}, 2) == None && full.Focus() == Updates);
+    assert(update({ghinput::A, 0, 0, true}, 3) == Updates);
     controller.Reset(); // a subpage returned while its confirm button was held
     assert(update({ghinput::A, 0, 0, true}, 4) == None);
-    assert(update({0, 0, -20000, true}, 5) == None && full.Focus() == Themes);
+    assert(update({0, 0, -20000, true}, 5) == None && full.Focus() == Settings);
     assert(update({0, 0, 0, true}, 6) == None);
-    assert(update({ghinput::DpadDown, 0, 0, true}, 7) == None && full.Focus() == Diagnostics);
-    assert(update({ghinput::A, 0, 0, true}, 8) == Diagnostics);
+    assert(update({ghinput::DpadDown, 0, 0, true}, 7) == None && full.Focus() == Settings);
+    assert(update({ghinput::A, 0, 0, true}, 8) == Settings);
     assert(update({0, 0, 0, false}, 9) == None);
     assert(update({ghinput::B, 0, 0, true}, 10) == None);
     assert(update({0, 0, 0, true}, 11) == None);
@@ -163,9 +197,9 @@ int main()
     assert(GhDashboardLibraryStatus(0) == L"No games installed");
     assert(GhDashboardLibraryStatus(1) == L"1 game installed");
     assert(GhDashboardLibraryStatus(12) == L"12 games installed");
-    assert(GhDashboardPackagesStatus(-2) == L"Checking for package updates");
-    assert(GhDashboardPackagesStatus(-1) == L"Package update check unavailable");
-    assert(GhDashboardPackagesStatus(0) == L"No package updates");
+    assert(GhDashboardPackagesStatus(-2) == L"Checking…");
+    assert(GhDashboardPackagesStatus(-1) == L"Check unavailable");
+    assert(GhDashboardPackagesStatus(0) == L"No updates");
     assert(GhDashboardPackagesStatus(1) == L"1 update available");
     assert(GhDashboardPackagesStatus(2) == L"2 updates available");
 }
