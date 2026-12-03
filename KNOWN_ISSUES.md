@@ -179,7 +179,7 @@ navigation. This does not provide a console-native control experience.
 
 Opening keyboard settings reportedly crashes Half-Life. Movement, aiming, and campaign save/load work in the reported setup. The loader version, active title configuration, and crash location are unknown.
 
-A later Series X report confirms that the game starts and runs well but still crashes when overwriting controls. Keep opening the menu and saving a changed binding as separate reproduction steps.
+A later Series X report confirms that the game starts and runs well but still crashes when overwriting controls. Keep opening the menu and saving a changed binding as separate reproduction steps. Native x86 file replacement now follows the same virtual filesystem path as file creation. A second correction removes an invalid iterator range in rename logging. A Windows fixture replaced the same binding file repeatedly and preserved its existing data when a replacement failed. Neither fault has been linked to the reported game crash on hardware.
 
 ### Investigation requirements
 

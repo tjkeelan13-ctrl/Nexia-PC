@@ -2,6 +2,16 @@
 
 ## Experimental integration builds
 
+- Install a Steam game from its own page and keep reading or watching trailers while it downloads and verifies. The page shows cumulative disk reads and small rates in B/s or kB/s. Fresh installs can show **Idle** for disk reads while chunks are verified in memory.
+- Home shows the last-played game's description and trims overflow with an ellipsis. **Settings** groups Appearance, Controller and Diagnostics. **Updates** shows package status and prevents reinstalling a current version. Press **X** on an installed library game to open its uninstall confirmation.
+- The controller editor supports per-game and per-player mappings, two-button combinations, mouse-wheel ticks, and adjustable pointer sensitivity and deadzone. Half-Life and Garry's Mod get a classic FPS preset. Existing Half-Life 2 controls keep their prior default.
+- Browse Workshop details and artwork before launch. Enable or disable mounted add-ons locally, or manage Steam subscriptions individually, by selection, across displayed results, or across the game's subscriptions. Account-wide unsubscribe asks for confirmation.
+- Steam can restart Nexia once and resume the selected game when the runtime requires a fresh process. Active installs finish first. The x86 loader now handles configuration file renames and replacements through its guest filesystem. Half-Life's controls-overwrite crash still needs a Series X retest.
+- Fresh installs enable private crash summaries with a three-day expiry. Settings keeps an explicit off choice. Certain x64 read faults can include an exact first-party launcher function ID. Geometry Dash still has a reported startup crash. [Compatibility results](COMPATIBILITY.md)
+- Settings offers 128 MiB and 6 GiB synthetic memory experiments with bounded resident pages, verified disk restores and local results. The guest pager also handles partial final pages and rejected restores. Whether larger games can run on Series X remains unverified.
+- Signed Xbox test packages, the public certificate, checksums and changes since the previous version are now available on public GitHub Releases. The downloadable MSIX uses the Nexia-PC filename.
+
+
 - The Nexia Console theme opens on a tiled Home, Games and System dashboard. Original console illustrations, action icons and owned game artwork share one controller focus grid.
 - Diagnostics and the game failure screen can send a private crash report and display the inbox receipt. A report can contain up to 16 observed loader events. A separate **Capture next launch** option records the last stage seen if a game closes the entire launcher. [Crash reporting](docs/launcher/crash-report.md)
 
