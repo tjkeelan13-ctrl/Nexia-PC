@@ -1,0 +1,29 @@
+{
+  "schema": "greenhouse.theme/1",
+  "id": "nexia-console",
+  "name": "Nexia Console",
+  "desc": "Deep ocean blue, steel panels and a lime focus blade for controller navigation.",
+  "layout": "nexia-console",
+  "colors": {
+    "bg": "#071421",
+    "panel": "#0D2135",
+    "panelAlt": "#152F46",
+    "edge": "#5A758F",
+    "text": "#EAF3FA",
+    "textDim": "#9EB5C8",
+    "textOnSel": "#F4F9FC",
+    "textOnBg": "#EAF3FA",
+    "textDimOnBg": "#AFC4D5",
+    "accent": "#C5FC57",
+    "selection": "#25445B",
+    "warn": "#FFAC9C"
+  },
+  "font": {
+    "families": ["Segoe UI", "Aptos", "Arial"],
+    "sizes": { "title": 54, "item": 30, "small": 22, "log": 19, "key": 18 },
+    "weights": { "title": 700, "item": 600, "small": 400, "key": 700 }
+  },
+  "metrics": { "radius": 2, "rowH": 84, "rowGap": 10, "gutter": 28, "stroke": 1.2, "safePct": 2 },
+  "background": { "kind": "gradient", "to": "#102B42" },
+  "motifs": { "innerEdge": true, "keycaps": true }
+}

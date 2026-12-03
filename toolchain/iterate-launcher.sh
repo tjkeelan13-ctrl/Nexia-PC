@@ -70,7 +70,7 @@ PYEOF
   unset EXTRACL EXTRALIBS GH_CRASH_TOKEN
   case "${GH_STAGE_PROFILE:-baseline}" in
     baseline) ;;
-    steam-library) EXTRACL=/DGH_PACKAGED_STEAM_LIBRARY ;;
+    steam-library) EXTRACL="/DGH_PACKAGED_STEAM_LIBRARY /DGH_NEXIA_CONSOLE_THEME" ;;
     *) echo "Unknown Nexia stage profile: $GH_STAGE_PROFILE" >&2; exit 2 ;;
   esac
   LINK_REPRO=(/Brepro)
@@ -364,7 +364,12 @@ for f in sys.argv[1:]:
     assert d.get("id") == dirn, "%s: id=%r but directory is %r" % (f, d.get("id"), dirn)
     print("  theme %-12s layout %-8s %s" % (d["id"], d.get("layout", "list"), f.rsplit("/", 1)[-1]))
 PYEOF
-cp -r "$GH"/corpus/themes/. "$STAGE/themes/"
+for theme in "$GH"/corpus/themes/*; do
+  if [[ "${theme##*/}" == nexia-console && -n "$STAGE_ONLY" && "${GH_STAGE_PROFILE:-baseline}" == baseline ]]; then
+    continue
+  fi
+  cp -r "$theme" "$STAGE/themes/"
+done
 
 # The compatibility dataset (greenhouse.compat/1): what Greenhouse is known to do with
 # a title, read at startup by gh_compat.h and shown as the library's playability marks.

@@ -188,6 +188,7 @@ struct GhUiChrome {
     GhUiTag   tabRight[6];
     int       tabCount = 0;
     int       tab      = 0;
+    bool      tabFocus = false;     // the drawer owns controller selection
 
     GhUiHint  hints[8];
     int       hintCount = 0;

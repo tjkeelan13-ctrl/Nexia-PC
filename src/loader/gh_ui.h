@@ -516,6 +516,40 @@ inline void GhUiStroke(const D2D1_RECT_F& r, int role, float radius, float width
     else                g_ghUi.dc->DrawRoundedRectangle(D2D1::RoundedRect(r, radius, radius), b, width);
 }
 
+// The console layout uses one clipped corner on the current blade and its
+// framing plates. Small geometry stays in the shared renderer so Home and
+// future pages can share the same controller focus affordance.
+inline void GhUiTaperedFill(const D2D1_RECT_F& r, int role, float cut)
+{
+    auto* dc = g_ghUi.dc;
+    ID2D1Brush* brush = GhUiBrush(role);
+    if (!dc || !brush || GhUiW(r) <= 0.f || GhUiH(r) <= 0.f) return;
+    const float corner = GhClampF(cut, 0.f, (std::min)(GhUiW(r), GhUiH(r)) * 0.8f);
+    GhCom<ID2D1Factory> factory;
+    dc->GetFactory(factory.put());
+    GhCom<ID2D1PathGeometry> path;
+    GhCom<ID2D1GeometrySink> sink;
+    if (!factory || FAILED(factory->CreatePathGeometry(path.put())) || FAILED(path->Open(sink.put()))) {
+        GhUiFill(r, role, 0.f);
+        return;
+    }
+    const D2D1_POINT_2F points[] = {
+        D2D1::Point2F(r.right - corner, r.top), D2D1::Point2F(r.right, r.top + corner),
+        D2D1::Point2F(r.right, r.bottom), D2D1::Point2F(r.left, r.bottom),
+    };
+    sink->BeginFigure(D2D1::Point2F(r.left, r.top), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLines(points, (UINT32)(sizeof points / sizeof points[0]));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    if (SUCCEEDED(sink->Close())) dc->FillGeometry(path.get(), brush);
+    else GhUiFill(r, role, 0.f);
+}
+
+inline void GhUiBladeFocus(const D2D1_RECT_F& r, int role = GH_ROLE_ACCENT)
+{
+    const float s = g_ghUi.textScale;
+    GhUiTaperedFill(D2D1::RectF(r.left, r.top, r.left + 9.f * s, r.bottom), role, 7.f * s);
+}
+
 // The gloss sheen: a stack of translucent white fills, each running from the
 // TOP of the rectangle down a little further than the last, so the overlap does
 // the fading. The top is covered by every band and is brightest; the band
@@ -587,6 +621,7 @@ inline void GhUiRowBg(const D2D1_RECT_F& r, bool selected, bool alt = false)
     GhUiFill(r, role, t.radius);
     if (t.gloss)     GhUiGloss(r, t.radius);
     if (t.innerEdge) GhUiStroke(GhUiInset(r, 0.5f, 0.5f), GH_ROLE_EDGE, t.radius, t.stroke);
+    if (selected && std::strcmp(t.layout, "nexia-console") == 0) GhUiBladeFocus(r);
 }
 
 inline void GhUiSeparator(const D2D1_RECT_F& r, int role = GH_ROLE_EDGE)

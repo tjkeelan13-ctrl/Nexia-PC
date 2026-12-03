@@ -379,7 +379,12 @@ static bool LuiInit()
     // them the eighteen inline colour literals that duplicated two of them.
     // This runs before OverlayBakePanels because a theme decides the panel
     // metrics the bake uses, and the bake happens exactly once.
-    GhThemeInit(kLocalState, [](const std::string& s){ Diag("THEME " + s); });
+#ifdef GH_NEXIA_CONSOLE_THEME
+    constexpr const char* defaultTheme = "nexia-console";
+#else
+    constexpr const char* defaultTheme = "";
+#endif
+    GhThemeInit(kLocalState, [](const std::string& s){ Diag("THEME " + s); }, defaultTheme);
     // The themes we ship are data, not compiled-in built-ins, so they live in
     // the package next to the loader and are read from there. A theme the user
     // edits, or one a theme package installs, goes in LocalState\gh_theme and
@@ -1184,6 +1189,7 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     ch.addTab(L"Installed",     std::to_wstring(ws.count[1]).c_str());
     ch.addTab(L"Not installed", std::to_wstring(ws.count[2]).c_str());
     ch.tab = ws.drawer;
+    ch.tabFocus = ws.inDrawers;
     ch.subline.set(labels.breadcrumb);
     if (g_bake.phase == 1 && g_bake.pending.load()) {   // §47: the shader bake, while it has work
         const uint64_t tot = g_bake.scanTotal.load(), got = g_bake.scanBytes.load();

@@ -64,6 +64,8 @@ def verify(stage, version, unpacked, profile):
         ("guest/titles", ROOT / "corpus/titles", "*.ghtitle.json"),
     ):
         for path in directory.glob(pattern):
+            if destination == "themes" and path.parent.name == "nexia-console" and profile == "baseline":
+                continue
             source_files[f"{destination}/{path.relative_to(directory).as_posix()}"] = path
 
     vc = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",

@@ -337,6 +337,7 @@ using GhThemeLogFn = void (*)(const std::string&);
 
 inline std::wstring  g_ghThemeStateDir;                 // the gh_theme directory, trailing slash
 inline GhThemeLogFn  g_ghThemeLog = nullptr;
+inline std::string   g_ghThemeDefaultId;
 
 // Every directory a theme may be scanned out of, in priority order. [0] is
 // always the writable store under LocalState; the rest are read-only roots the
@@ -369,10 +370,11 @@ inline void GhThemeLog(const std::string& s){ if (g_ghThemeLog) g_ghThemeLog(s);
 
 // stateDir is the PARENT (LocalState, or any directory on a desktop host); the
 // theme store is <stateDir>\gh_theme\, mirroring gh_input.h's gh_input\.
-inline void GhThemeInit(const wchar_t* stateDir, GhThemeLogFn log)
+inline void GhThemeInit(const wchar_t* stateDir, GhThemeLogFn log, const char* defaultId = "")
 {
     g_ghThemeStateDir = std::wstring(stateDir ? stateDir : L"") + L"gh_theme\\";
     g_ghThemeLog = log;
+    g_ghThemeDefaultId = defaultId;
     g_ghThemeRoots.clear();
     g_ghThemeRoots.push_back(g_ghThemeStateDir);
     g_ghThemePkgs.clear();
@@ -829,10 +831,11 @@ inline void GhThemeLoad()
         while (!want.empty() && (want.back() == '\n' || want.back() == '\r' || want.back() == ' ')) want.pop_back();
     }
     const int k = GhThemeIndexOf(want.c_str());
-    g_ghThemeActive = k >= 0 ? k : 0;
+    const int fallback = GhThemeIndexOf(g_ghThemeDefaultId.c_str());
+    g_ghThemeActive = k >= 0 ? k : (fallback >= 0 ? fallback : 0);
     if (!want.empty() && k < 0)
         GhThemeLog("THEME active.txt names '" + want + "', which is not installed -- using '" +
-                   std::string(g_ghThemes[0].id) + "'");
+                   std::string(GhThemeCurrent().id) + "'");
     GhThemeLog("THEME " + std::to_string(g_ghThemes.size()) + " loaded, active '" +
                std::string(GhThemeCurrent().id) + "' layout '" + std::string(GhThemeCurrent().layout) + "'");
 }

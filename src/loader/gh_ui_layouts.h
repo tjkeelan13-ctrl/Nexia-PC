@@ -17,6 +17,7 @@
 #include "gh_ui_layout_blades.h"
 #include "gh_ui_layout_grid.h"
 #include "gh_ui_layout_cabinet.h"
+#include "gh_ui_layout_nexia.h"
 
 // Explicit, and called from LuiInit and from the harness -- deliberately not
 // static initialisers in each header. Registration order would then depend on
@@ -27,4 +28,5 @@ inline void GhUiLayoutsInit()
     GhUiLayoutAdd(&kGhUiLayoutBlades);
     GhUiLayoutAdd(&kGhUiLayoutGrid);
     GhUiLayoutAdd(&kGhUiLayoutCabinet);
+    GhUiLayoutAdd(&kGhUiLayoutNexiaConsole);
 }
