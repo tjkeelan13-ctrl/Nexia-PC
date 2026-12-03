@@ -40,6 +40,48 @@ jobs:
           $winUI = "$dir\Microsoft.UI.Xaml.2.8.x64.appx"
           Invoke-WebRequest 'https://github.com/microsoft/microsoft-ui-xaml/releases/download/v2.8.6/Microsoft.UI.Xaml.2.8.x64.appx' -OutFile $winUI
           if ((Get-FileHash $winUI -Algorithm SHA256).Hash -ne '249d2afb41cc009494841372bd6dd2df46f87386d535ddf8d9f32c97226d2e46') { throw 'Unexpected WinUI dependency.' }
-      - name: Register a disposable desktop layout and observe local HTML through native UI Automation
+      - name: Exercise native navigation, capture local fixtures, then check official navigation
         shell: powershell
-        run: .\toolchain\research\discord-native-smoke\Test.ps1 -ReleaseDirectory "$env:RUNNER_TEMP\research-input"
+        run: .\toolchain\research\discord-native-smoke\Test.ps1 -ReleaseDirectory "$env:RUNNER_TEMP\research-input" -LocalFixtureEvidenceDirectory "$env:RUNNER_TEMP\research-local-fixtures" -CheckOfficialPage
+      - name: Save local fixture evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: local-test-page-captures
+          path: ${{ runner.temp }}/research-local-fixtures/*.png
+          if-no-files-found: warn
+          retention-days: 3
+
+  confirm-rendered-content:
+    needs: activate-and-navigate
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: local-test-page-captures
+          path: local
+      - name: Recognize unique local HTML text in captured client pixels
+        shell: bash
+        run: |
+          set -eu
+          if ! command -v tesseract >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y tesseract-ocr
+          fi
+          for fixture in Headset Video; do
+            case "$fixture" in
+              Headset) expected='microphone level|browser capabilities' ;;
+              Video) expected='receive video|screen preview' ;;
+            esac
+            found=false
+            for capture in local/"$fixture"-*.png; do
+              if tesseract "$capture" stdout --psm 6 2>/dev/null | grep -Ei "$expected" >/dev/null; then
+                echo "PASS: recognized fixture-specific HTML text in $capture."
+                found=true
+                break
+              fi
+            done
+            if [ "$found" = false ]; then echo "::error::Missing rendered $fixture fixture text"; exit 1; fi
+          done

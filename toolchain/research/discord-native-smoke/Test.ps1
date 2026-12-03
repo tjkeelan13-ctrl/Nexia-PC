@@ -1,11 +1,16 @@
 # Requires Windows PowerShell 5.1 x64 and a disposable interactive Windows test machine.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$ReleaseDirectory)
+param(
+    [Parameter(Mandatory)][string]$ReleaseDirectory,
+    [Parameter(Mandatory)][string]$LocalFixtureEvidenceDirectory,
+    [switch]$CheckOfficialPage
+)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -Path (Join-Path $PSScriptRoot 'Activate.cs')
+Add-Type -Path (Join-Path $PSScriptRoot 'FixtureCapture.cs') -ReferencedAssemblies System.Drawing
 
 function Find-ByProperty($root, $scope, $property, [string]$value) {
     $condition = [Windows.Automation.PropertyCondition]::new($property, $value)
@@ -92,36 +97,42 @@ try {
     $children = [Windows.Automation.TreeScope]::Children
     $desc = [Windows.Automation.TreeScope]::Descendants
     $window = Wait-For 'the Browser Lab window' { Find-ByProperty $root $children $name 'Nexia PC Browser Lab' }
-    $open = Wait-For 'the native Headset action' { Find-ByProperty $window $desc $id 'Headset' }
-    Invoke-Button $open
-
-    # Chromium accessibility providers can differ in how they map DOM IDs.
-    # Read the actual accessible button names, present only in packaged HTML.
-    try {
-        foreach ($label in 'Start','Stop') {
-            $control = Wait-For "HTML button '$label' from the local headset page" {
-                Find-ByProperty $window $desc $name $label
+    function Open-Test([string]$target, [string]$successPattern) {
+        $open = Wait-For "the native $target action" { Find-ByProperty $window $desc $id $target }
+        Invoke-Button $open
+        $null = Wait-For "$target navigation to complete" {
+            $notice = Find-ByProperty $window $desc $id 'Notice'
+            if ($notice) {
+                $status = $notice.Current.Name
+                if ($status -like $successPattern) { return $true }
+                if ($status -like '*select a test to retry*' -or $status -like 'Page load failed*') {
+                    throw "$target failed navigation. Native status: $status"
+                }
             }
-            if ($control.Current.ControlType -ne [Windows.Automation.ControlType]::Button) { throw "Unexpected HTML control type for '$label'." }
-        }
-    } catch {
-        $notice = Find-ByProperty $window $desc $id 'Notice'
-        if ($notice) {
-            # Native status messages contain the test stage; never print a web page.
-            Write-Host "Native status: $($notice.Current.Name)"
-        }
-        $all = $window.FindAll($desc,[Windows.Automation.Condition]::TrueCondition)
-        $types = @($all | ForEach-Object { $_.Current.ControlType.ProgrammaticName } | Sort-Object -Unique)
-        $known = @($all | ForEach-Object { $_.Current.Name } | Where-Object { $_ -in 'Headset check','Start','Stop','Browser capabilities','Ready.' } | Sort-Object -Unique)
-        Write-Host "Accessible tree: $($all.Count) elements; types=$($types -join ','); local fixture labels=$($known -join ',')"
-        $webProcesses = @(Get-Process msedgewebview2 -ErrorAction SilentlyContinue)
-        Write-Host "WebView2 processes in this test session: $(@($webProcesses | Where-Object SessionId -eq $session).Count)"
-        throw
+        } 90
     }
-    $back = Wait-For 'the native return action' { Find-ByProperty $window $desc $id 'Back' }
-    Invoke-Button $back
-    $null = Wait-For 'the hub returning after native browser teardown' { Find-ByProperty $window $desc $id 'Headset' }
-    Write-Host 'PASS: real UWP startup, packaged local HTML visible through WebView2, and Back to hub.'
+    function Close-Test {
+        $back = Wait-For 'the native return action' { Find-ByProperty $window $desc $id 'Back' }
+        Invoke-Button $back
+        $null = Wait-For 'the hub returning after native browser teardown' { Find-ByProperty $window $desc $id 'Headset' }
+    }
+    # All captures occur before the browser ever opens the official client.
+    if (Test-Path -LiteralPath $LocalFixtureEvidenceDirectory) { throw 'The local fixture evidence directory must be new.' }
+    foreach ($target in 'Headset','Video') {
+        Open-Test $target 'Press B to return to tests and close this session.'
+        Start-Sleep -Seconds 2
+        [FixtureCapture]::Save([IntPtr]$window.Current.NativeWindowHandle, $LocalFixtureEvidenceDirectory, $target)
+        Close-Test
+        Write-Host "PASS: packaged $target navigation completed and the native Back action returned to the hub."
+    }
+    if ($CheckOfficialPage) {
+        # Fresh test-only package, no persistent account, no credentials,
+        # no external-page screenshots and no external page text collection.
+        Open-Test 'Discord' 'A to engage the page*'
+        Close-Test
+        Write-Host 'PASS: official client navigation completed and native Back returned to the hub (no account or media tested).'
+    }
+
 } finally {
     if ($installed) { Get-AppxPackage -Name $family | Remove-AppxPackage }
     if (Test-Path -LiteralPath $layout) { Remove-Item -LiteralPath $layout -Recurse -Force }
