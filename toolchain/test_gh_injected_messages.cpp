@@ -89,6 +89,20 @@ void TestQueuedInput()
     assert(queue.empty());
 }
 
+void TestInterleavedMovementAndAim()
+{
+    constexpr uint32_t rawInput=0xff;
+    const Filter raw{0,mainWindow,rawInput,rawInput};
+    std::deque<Message> queue{{keyDown,1},{mouseMove,2},{rawInput,3},{keyUp,4},{rawInput,5}};
+    Message event;
+    assert(ReadQueued(queue,event,raw,false,true) && event.value==3);
+    assert(ReadQueued(queue,event,raw,true,true) && event.value==3);
+    assert(ReadQueued(queue,event,keys,true,true) && event.value==1);
+    assert(ReadQueued(queue,event,raw,true,true) && event.value==5);
+    assert(ReadQueued(queue,event,keys,true,true) && event.value==4);
+    assert(ReadQueued(queue,event,any,true,true) && event.value==2 && queue.empty());
+}
+
 void TestWindowFilters()
 {
     ActivationBurst<4> burst;
@@ -110,5 +124,6 @@ int main()
 {
     TestActivation();
     TestQueuedInput();
+    TestInterleavedMovementAndAim();
     TestWindowFilters();
 }

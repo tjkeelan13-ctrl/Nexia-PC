@@ -979,11 +979,19 @@ inline uint64_t peek_message32(Machine& m, uint32_t msg_ptr, uint32_t mn, uint32
     };
 #ifdef GH_LAUNCHER
     std::unique_lock<std::mutex> lk(g_kmMutex);
-    if (g_kmQueue.empty() || !admits(g_kmQueue.front().message)) { lk.unlock(); return system_msg(); }
-    const MSG q = g_kmQueue.front();
-    write_msg32(msg_ptr, q.message, (uint32_t)q.wParam, (uint32_t)q.lParam, g_kmCurX, g_kmCurY);
+    // A classic FPS can ask for keyboard and raw mouse in separate passes.
+    // Preserve interleaved events and do not let a helper window/thread steal
+    // the main game's input. Keep unaffected titles on their existing route.
+    const bool classic=GhInputFilterMerged();
+    const ghinjected::Filter filter{classic ? hwnd_filter : 0, main_hwnd, mn, mx};
+    MSG q{};
+    if ((classic && main_owner && main_owner!=GetCurrentThreadId()) ||
+        !ghinjected::ReadQueued(g_kmQueue,q,filter,remove,classic && (mn || mx))) {
+        lk.unlock();
+        return system_msg();
+    }
+    write_msg32(msg_ptr,q.message,(uint32_t)q.wParam,(uint32_t)q.lParam,g_kmCurX,g_kmCurY);
     if (remove) {
-        g_kmQueue.pop_front();
         static int drained = 0;
         if (q.message != WM_MOUSEMOVE && q.message != WM_INPUT && ++drained <= 24)
             log("X86 guest drained input msg=" + hex(q.message) + " wp=" + hex((uint32_t)q.wParam));

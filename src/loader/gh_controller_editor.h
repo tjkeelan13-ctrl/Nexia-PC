@@ -192,11 +192,11 @@ static bool LuiTuneController(LuiBindingContext& context, GhInputProfile& profil
     int chosen = 0;
     for (;;) {
         const int percent = (profile.dead*100+16383)/32767;
-        chosen = LuiBindingChoice(context,L"Stick and menu settings",L"Use the right stick for precision pointer control.",{
+        chosen = LuiBindingChoice(context,L"Stick and menu settings",L"Use the D-pad or left stick in menus. Click the right stick for the pointer.",{
             {L"Pointer sensitivity",std::to_wstring(profile.sens)+L"%"},
             {L"Movement deadzone",std::to_wstring(percent)+L"%"},
             {L"Invert vertical pointer",profile.invertY ? L"On" : L"Off"},
-            {L"D-pad menu focus",profile.menuNavigation ? L"On" : L"Off"},
+            {L"Controller menu focus",profile.menuNavigation ? L"On" : L"Off"},
             {L"Precision menu pointer",profile.precisionPointer ? L"On" : L"Off"},
             {L"Right-stick look deadzone",profile.lookDead<0 ? L"Same as movement" :
                 std::to_wstring((profile.lookDead*100+16383)/32767)+L"%"}},chosen);
