@@ -71,6 +71,7 @@
 #include "gh_diagnostics.h"
 #include "gh_session_outcome.h"
 #include "gh_x64_entry.h"
+#include "gh_read_fault.h"
 #include <optional>
 #include "gh_injected_messages.h"
 #include "gh_ovl.h"      // §53: a profile's game\ folder shadows the game's files
@@ -52983,6 +52984,40 @@ static void GhSeedGuestCookie(uint8_t* base, IMAGE_NT_HEADERS64* nt)
               : std::string(" complement not found (left alone)")));
 }
 
+// Resolve the module only after the outer exception guard has unwound. The
+// exception filter records no paths and does not enter the OS loader.
+static ghsession::Reason GhReadFaultOwner(const void* instruction)
+{
+    using ghsession::Reason;
+    MEMORY_BASIC_INFORMATION mem{};
+    if (!instruction || !VirtualQuery(instruction, &mem, sizeof(mem)) || !mem.AllocationBase)
+        return Reason::AccessRead;
+    if (mem.AllocationBase == GetModuleHandleW(nullptr)) return Reason::ReadLauncher;
+    if (mem.Type == MEM_IMAGE) {
+        wchar_t path[MAX_PATH];
+        const DWORD n = GetModuleFileNameW(static_cast<HMODULE>(mem.AllocationBase), path, MAX_PATH);
+        if (n && n < MAX_PATH) return ghentry::ReadComponent({path, n});
+    } else if (TryAcquireSRWLockShared(&g_selfModLock)) {
+        Reason reason = Reason::AccessRead;
+        for (const auto& mod : g_selfMods) {
+            if (mod.base == mem.AllocationBase) { reason = ghentry::ReadComponent(mod.path); break; }
+        }
+        ReleaseSRWLockShared(&g_selfModLock);
+        return reason;
+    }
+    return Reason::AccessRead;
+}
+
+static bool GhTakeFailedGlContext()
+{
+    if (g_installDir.empty()) return false;
+    const auto path = g_installDir + L"guest\\opengl32.dll";
+    const auto mod = GetModuleHandleW(path.c_str());
+    if (!mod) return false;
+    const auto take = reinterpret_cast<BOOL(WINAPI*)()>(GetProcAddress(mod, "NexiaTakeFailedGlContext"));
+    return take && take();
+}
+
 struct GhMappedStartup {
     uint8_t* base;
     IMAGE_NT_HEADERS64* nt;
@@ -53206,11 +53241,18 @@ static bool MapAndRun(std::vector<uint8_t>& file)
         ghentry::Fault fault;
         if (!ghentry::Call(GhRunMappedStartup, &startup, reinterpret_cast<uintptr_t>(base),
                            imageSize, rc, fault)) {
+            const bool glUnavailable = GhTakeFailedGlContext();
+            if (fault.reason == ghsession::Reason::AccessRead) {
+                fault.reason = GhReadFaultOwner(fault.readInstruction);
+                if (fault.reason == ghsession::Reason::AccessRead && glUnavailable)
+                    fault.reason = ghsession::Reason::ReadAfterGlProbe;
+            }
             g_sessionFailure.store(fault.reason, std::memory_order_relaxed);
             Diag("STAGE=guest_seh code=" + Hex((uint32_t)rc));
             g_guestCrashed = true;
             g_sessionExceptionCode.store(static_cast<uint32_t>(rc), std::memory_order_relaxed);
             if (g_guestFailWhy.empty()) g_guestFailWhy = "guest exception " + Hex((uint32_t)rc);
+            if (glUnavailable) g_guestFailWhy += ". The packaged OpenGL probe could not create a graphics context during this session.";
         } else {
             Diag("STAGE=entry_returned rc=" + std::to_string(rc));
         }
@@ -54466,6 +54508,7 @@ static void PatchGuestTreeForContainer()
 
 static void RunGuest()
 {
+    (void)GhTakeFailedGlContext();
     Diag("=== " GH_PRODUCT_NAME " P1 loader ===");
 
     InitStdHandles();

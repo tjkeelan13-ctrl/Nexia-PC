@@ -1,5 +1,6 @@
 // Exercise Windows first-chance dispatch with source-built guest callbacks.
 #include "gh_x64_entry.h"
+#include "gh_read_fault.h"
 #include <cassert>
 #include <cstdio>
 #include <limits>
@@ -43,6 +44,13 @@ static int CheckThreadScope(void*)
 
 int main()
 {
+    assert(ghentry::ReadComponent(L"C:/Games/LIBCOCOS2D.DLL") == Reason::ReadGameEngine);
+    assert(ghentry::ReadComponent(L"X:\\library\\fmod.dll") == Reason::ReadAudioLibrary);
+    assert(ghentry::ReadComponent(L"opengl32.dll") == Reason::ReadGraphicsLibrary);
+    assert(ghentry::ReadComponent(L"ntdll.dll") == Reason::ReadSystemLibrary);
+    assert(ghentry::ReadComponent(L"steam_api64.dll") == Reason::ReadSteamLibrary);
+    assert(ghentry::ReadComponent(L"opengl32.dll.bak") == Reason::AccessRead);
+    assert(ghentry::ReadComponent(L"user-plugin.dll") == Reason::AccessRead);
     const auto observer = AddVectoredExceptionHandler(1, Observe);
     assert(observer);
     ghentry::Fault fault;

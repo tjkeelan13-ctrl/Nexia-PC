@@ -13,7 +13,14 @@
 // point returns NULL/FALSE so any probe treats GL as unavailable.
 #include <windows.h>
 
+static volatile LONG failedContext = 0;
 extern "C" {
+
+// The launcher samples only the copy inside its own MSIX, once per session.
+__declspec(dllexport) BOOL WINAPI NexiaTakeFailedGlContext()
+{
+    return InterlockedExchange(&failedContext, 0) != 0;
+}
 
 BOOL WINAPI DllMain(HINSTANCE, DWORD, LPVOID) { return TRUE; }
 
@@ -22,7 +29,11 @@ __declspec(dllexport) PROC   WINAPI wglGetProcAddress(LPCSTR)      { return null
 __declspec(dllexport) BOOL   WINAPI wglDeleteContext(HGLRC)        { return FALSE;   }
 __declspec(dllexport) BOOL   WINAPI wglMakeCurrent(HDC, HGLRC)     { return FALSE;   }
 __declspec(dllexport) HDC    WINAPI wglGetCurrentDC(void)          { return nullptr; }
-__declspec(dllexport) HGLRC  WINAPI wglCreateContext(HDC)          { return nullptr; }
+__declspec(dllexport) HGLRC  WINAPI wglCreateContext(HDC)
+{
+    InterlockedExchange(&failedContext, 1);
+    return nullptr;
+}
 __declspec(dllexport) HGLRC  WINAPI wglGetCurrentContext(void)     { return nullptr; }
 
 }

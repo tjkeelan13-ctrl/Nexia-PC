@@ -16,6 +16,7 @@ inline bool DeferToGuest(DWORD code) noexcept
 struct Fault {
     DWORD code = 0;
     ghsession::Reason reason = ghsession::Reason::GuestException;
+    const void* readInstruction = nullptr; // Only used after unwind to identify a fixed component class.
 };
 
 inline LONG Capture(const EXCEPTION_RECORD& record, uintptr_t imageBase, size_t imageSize,
@@ -27,11 +28,14 @@ inline LONG Capture(const EXCEPTION_RECORD& record, uintptr_t imageBase, size_t 
         return EXCEPTION_EXECUTE_HANDLER;
 
     // The instruction address can fall in a DLL or generated code. Only the
-    // mapped main executable has a trusted range here. Keep no addresses.
+    // mapped main executable has a trusted range here. No address enters a report.
     const uintptr_t site = reinterpret_cast<uintptr_t>(record.ExceptionAddress);
     const bool inMain = imageBase && site >= imageBase && site - imageBase < imageSize;
     switch (record.ExceptionInformation[0]) {
-    case 0: fault.reason = inMain ? Reason::MainImageAccessRead : Reason::AccessRead; break;
+    case 0:
+        fault.reason = inMain ? Reason::MainImageAccessRead : Reason::AccessRead;
+        if (!inMain) fault.readInstruction = record.ExceptionAddress;
+        break;
     case 1: fault.reason = inMain ? Reason::MainImageAccessWrite : Reason::AccessWrite; break;
     case 8: fault.reason = inMain ? Reason::MainImageAccessExecute : Reason::AccessExecute; break;
     }
