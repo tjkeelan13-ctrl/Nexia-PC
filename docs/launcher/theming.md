@@ -113,6 +113,8 @@ The stock build defaults to the built-in Greenhouse theme, with a dark green `ca
 
 Nexia Console uses one structural frame for Home, Library, Packages, Themes, sign-in, download progress, and the other launcher pages. Its library uses 2:3 covers, a steel drawer marker, and a lime outline on the focused game. The game detail page combines existing cover and banner art with a controller action and play status. Modal and footer geometry stay within the configured safe area. The theme keeps its type, color, and spacing tokens in the shipped JSON. [Nexia Console theme](../../corpus/themes/nexia-console/theme.json)
 
+The in-game guide shares the palette and controller focus treatment and has its own fixed-size baking path. Reuse `gh_ui_guide.h` for new guide panels and the layout renderer for new launcher pages. [In-game overlay](overlay.md)
+
 Render a page review with `GH_UI_PAGE=all toolchain/gh_ui_host/build.sh nexia-console`. Run `toolchain/test_gh_nexia_layout.sh` to check cover geometry and palette contrast.
 
 ## The Themes page

@@ -39,6 +39,7 @@
 #include "gh_ui_vm.h"
 #include "gh_ui_dashboard.h"
 #include "gh_ui.h"
+#include "gh_ui_guide.h"
 #include "gh_ui_layouts.h"
 #include "gh_ui_page_dashboard.h"
 #include "gh_ui_page_themes.h"
@@ -1130,12 +1131,37 @@ static const char* kPages[] = {
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "entry", "crash", "report", "report-fail", "themes", "themes-big",
     "onboard1", "onboard4",
+    "guide", "guide-input", "guide-profiles", "guide-leave",
 };
 static const int kPageCount = (int)(sizeof kPages / sizeof kPages[0]);
 
 static bool PaintPage(const std::string& page, const GhTheme& t)
 {
     if (page == "tokens")   { PaintTokenSheet(t); return true; }
+    if (page == "guide" || page == "guide-input" || page == "guide-profiles" || page == "guide-leave") {
+        auto* rt = g_host.rt.get();
+        rt->Clear(D2D1::ColorF(0x2C3742));
+        rt->SetTransform(D2D1::Matrix3x2F::Translation(
+            (std::max)(0.f, ((float)g_host.w - kOvlW) * 0.5f),
+            (std::max)(0.f, ((float)g_host.h - kOvlH) * 0.5f)));
+        const GhUiCanvasScope panel(kOvlW, kOvlH);
+        GhUiFill(GhUiScreen(), GH_ROLE_PANEL, 0.f);
+        if (page == "guide") GhUiGuideMenu(1, true, true);
+        else if (page == "guide-input") GhUiGuideInputHub(0, true);
+        else if (page == "guide-profiles") {
+            GhUiGuideProfilesChrome();
+            const wchar_t* names[] = {L"Mouse", L"Analog movement", L"Menu navigation", L"Player 1", L"Player 2"};
+            for (size_t i = 0; i < std::size(names); ++i) {
+                const float top = kOvlRowY0 + (float)i * kOvlRowH;
+                const auto box = D2D1::RectF(kOvlRowX, top, kOvlRowX + kOvlRowW, top + kOvlRowPh);
+                GhUiGuideTile(box, i == 1);
+                GhUiTextDraw(names[i], GH_TYPE_ITEM, GhUiInset(box, 20.f, 0.f),
+                             GhUiRowTextRole(i == 1, GH_ROLE_TEXT_DIM));
+            }
+        } else GhUiGuideConfirm();
+        rt->SetTransform(D2D1::Matrix3x2F::Identity());
+        return true;
+    }
     // The picker is the one page that asks for TILES: it is the library, every
     // row is the same shape, and a layout with a grid shows twenty names where a
     // list shows ten. GhUiPageGrid falls back to the list renderer for `list`
