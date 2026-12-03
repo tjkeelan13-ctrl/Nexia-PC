@@ -2,7 +2,7 @@
 const retentionSeconds = 3 * 24 * 3600;
 const maxBodyBytes = 1024;
 const fields = ['schema', 'packageVersion', 'title', 'outcome', 'phase', 'architecture', 'reason', 'exitCode', 'exceptionCode', 'missingApi'];
-const titles = new Set(['other', 'half-life', 'geometry-dash']);
+const titles = new Set(['other', 'half-life', 'geometry-dash', 'garrys-mod']);
 const logEvents = new Set(['steam_bridge_loaded', 'steam_engine_begin', 'steam_engine_returned',
   'guest_read', 'x86_begin', 'x86_failed', 'x86_returned', 'image_allocated', 'image_relocated',
   'imports_bound', 'protections_set', 'tls_callbacks', 'entry_called', 'guest_exception',

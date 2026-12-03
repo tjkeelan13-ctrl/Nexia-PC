@@ -74,7 +74,7 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
       method:'POST', headers:{'Content-Type':'application/json','X-Nexia-Report-ID':idValue},
       body:JSON.stringify(body)
     }), {DB});
-    const logged = {...r, events:['steam_engine_begin','guest_read','entry_called','guest_exception']};
+    const logged = {...r, title:'garrys-mod', events:['steam_engine_begin','guest_read','entry_called','guest_exception']};
     const moduleFault = {...r,architecture:'x64',reason:'read_launcher',events:['gl_context_declined',{launcherSite:341}]};
     assert.equal(validReport(moduleFault),true);
     for (const sample of [{...moduleFault,reason:'access_read'}, {...moduleFault,events:[{launcherSite:0}]},
@@ -83,10 +83,11 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
     const first = await send(logged);
     assert.equal(first.status,201);
     assert.equal(first.headers.get('X-Nexia-Receipt'),id);
-    const duplicate = await send({...r,events:logged.events});
+    const duplicate = await send({...logged});
     assert.equal(duplicate.status,200);
     assert.equal(duplicate.headers.get('X-Nexia-Receipt'),id);
-    assert.equal(run([['SELECT events FROM reports WHERE receipt=?',[id]]])[0].rows[0][0],JSON.stringify(logged.events));
+    assert.deepEqual(run([['SELECT title,events FROM reports WHERE receipt=?',[id]]])[0].rows,
+      [['garrys-mod',JSON.stringify(logged.events)]]);
     const conflict = await send({...logged,title:'other'});
     assert.equal(conflict.status,409);
     assert.equal(conflict.headers.get('X-Nexia-Receipt'),null);
@@ -97,13 +98,18 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
     assert.equal(await call('v1/crashes/'+id,'GET'),404);
     run([['DELETE FROM reports WHERE receipt=?',[id]]]);
     const checkpoint = {schema:'nexia.launch-checkpoint/1',run:'953a12297d2d34341e866c01c55c93ee',
-      packageVersion:'0.0.0.0',title:'other',phase:'starting',architecture:'unknown',event:'open'};
+      packageVersion:'0.0.0.0',title:'garrys-mod',phase:'starting',architecture:'unknown',event:'open'};
     const check = update => call('v1/checkpoints','POST',{...checkpoint,...update});
     assert.equal(await call('v1/checkpoints','GET'),405);
+    for (const title of ['Garry’s Mod', 'garrys-mod-beta', 4000, '4000']) {
+      assert.equal(await call('v1/crashes','POST',{...r,title}),400);
+      assert.equal(await check({title}),400);
+    }
     assert.equal(await check({secret:'hidden'}),400);
     assert.equal(await check({run:'not-a-run'}),400);
     assert.equal(await check({}),204);
-    const initial = run([['SELECT received_at,run_hash FROM launch_checkpoints',[]]])[0].rows[0];
+    const initial = run([['SELECT received_at,run_hash,title FROM launch_checkpoints',[]]])[0].rows[0];
+    assert.equal(initial[2],'garrys-mod');
     assert.notEqual(initial[1],checkpoint.run);
     assert.equal(initial[1].length,64);
     assert.equal(await check({phase:'guest_execution',architecture:'x64'}),204);
@@ -114,7 +120,7 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
       [[initial[0],0,'frame_presented','x64']]);
     assert.equal(await check({title:'half-life'}),409);
     assert.equal(await check({phase:'frame_presented',architecture:'x86_native'}),409);
-    assert.equal(await check({event:'close'}),204);
+    assert.equal(await check({event:'close',title:'other'}),204);
     assert.equal(await check({phase:'frame_presented',architecture:'x64'}),409);
     assert.deepEqual(run([['SELECT closed,package_version,title,phase,architecture FROM launch_checkpoints',[]]])[0].rows,
       [[1,null,null,null,null]]);
