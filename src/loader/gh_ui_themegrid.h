@@ -529,6 +529,7 @@ inline void GhUiThemeGridBody(const GhUiListVM& vm, const D2D1_RECT_F& body)
                 const D2D1_RECT_F rr = D2D1::RectF(strip.left, strip.top + (rh + gap) * (float)i,
                                                    strip.right,
                                                    strip.top + (rh + gap) * (float)i + rh);
+                GhUiFocusPaint motion(ghuimotion::Part::Setting, idx, rr, idx == vm.sel);
                 StripRow(rr, row, idx == vm.sel);
             }
         }
@@ -588,6 +589,7 @@ inline void GhUiThemeGridBody(const GhUiListVM& vm, const D2D1_RECT_F& body)
                 field.top  + (tileH + gap) * (float)r,
                 field.left + (tileW + gap) * (float)c + tileW,
                 field.top  + (tileH + gap) * (float)r + tileH);
+            GhUiFocusPaint motion(ghuimotion::Part::Theme, i, tile, i == vm.sel);
             Tile(tile, row, i == vm.sel);
         }
     }
@@ -602,7 +604,7 @@ inline void GhUiPageThemes(const GhUiListVM& vm)
 {
     const GhUiLayout* l = GhUiLayoutActive();
     if (!l) return;
-    GhUiBackground();
+    GhUiBackground(vm.chrome.title.c_str());
     const D2D1_RECT_F body = l->chrome ? l->chrome(vm.chrome) : GhUiFrame();
     GhUiThemeGridBody(vm, body);
 }

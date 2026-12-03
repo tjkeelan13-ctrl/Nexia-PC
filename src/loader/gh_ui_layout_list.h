@@ -109,6 +109,8 @@ inline D2D1_RECT_F Chrome(const GhUiChrome& c)
         float tx = L + kStatusNudge * s;
         for (int i = 0; i < c.tabCount; ++i) {
             const float w = GhUiMeasure(c.tabs[i].c_str(), GH_TYPE_ITEM);
+            GhUiFocusPaint motion(ghuimotion::Part::Tab, i, D2D1::RectF(tx, tabsTop, tx + w, tabsBot),
+                                  i == c.tab && c.tabFocus);
             GhUiTextDraw(c.tabs[i].c_str(), GH_TYPE_ITEM,
                          D2D1::RectF(tx, tabsTop, tx + w + 4.f * s, tabsBot - kTabsRule * s - 2.f * s),
                          i == c.tab ? GH_ROLE_TEXT_ON_BG : GH_ROLE_TEXT_DIM_ON_BG);
@@ -228,6 +230,7 @@ inline void List(const GhUiListVM& vm, const D2D1_RECT_F& body)
         const float y = listBody.top + (float)vi * step;
         const D2D1_RECT_F box = D2D1::RectF(listBody.left, y, listBody.right, y + rowH);
         const bool cur = (i == vm.sel) && !row.header && !row.disabled;
+        GhUiFocusPaint motion(ghuimotion::Part::Row, i, box, cur, !row.disabled && !row.header);
 
         if (row.header) {
             GhUiTextDraw(row.title.c_str(), GH_TYPE_SMALL, GhUiInset(box, padX, 0.f),

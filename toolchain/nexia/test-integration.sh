@@ -12,6 +12,7 @@ suites=(
   toolchain/test_gh_injected_messages.sh
   toolchain/test_gh_ui_dashboard.sh
   toolchain/test_gh_nexia_layout.sh
+  toolchain/test_gh_ui_motion.sh
   toolchain/test_gh_presentation.sh
   toolchain/test_gh_split_compositor.sh
   toolchain/test_gh_pad_roster.sh

@@ -25,6 +25,7 @@
 
 #include "gh_theme.h"
 #include "gh_ui_vm.h"
+#include "gh_ui_motion.h"
 
 // ---------------------------------------------------------------------------
 // A minimal COM holder. Deliberately not winrt::com_ptr: see the note above.
@@ -387,11 +388,19 @@ inline D2D1_RECT_F GhUiFrame()
 // The safe-area inset is passed in rather than kept, because a floating panel
 // is already inset by being centred on the screen: insetting it again would eat
 // into the only 920 pixels it has.
+inline bool g_ghUiInteractive = false;
+inline bool g_ghUiMotionEnabled = true;
+inline float g_ghUiPointerX = -1.f, g_ghUiPointerY = -1.f; // normalized CoreWindow coordinates
+inline ghuimotion::Items g_ghUiMotionItems;
+inline int64_t g_ghUiMotionClockPin = -1; // deterministic WIC fixture time
+
 struct GhUiCanvasScope {
+    bool interactive = g_ghUiInteractive;
     float w, h, sx, sy;
     GhUiCanvasScope(float cw, float ch, float safeX = 0.f, float safeY = 0.f)
         : w(g_ghUi.canvasW), h(g_ghUi.canvasH), sx(g_ghUi.safeX), sy(g_ghUi.safeY)
     {
+        g_ghUiInteractive = false; // fixed-size texture bake, including its command hints
         if (cw > 0.f) g_ghUi.canvasW = cw;
         if (ch > 0.f) g_ghUi.canvasH = ch;
         g_ghUi.safeX = safeX;
@@ -399,6 +408,7 @@ struct GhUiCanvasScope {
     }
     ~GhUiCanvasScope()
     {
+        g_ghUiInteractive = interactive;
         g_ghUi.canvasW = w; g_ghUi.canvasH = h;
         g_ghUi.safeX   = sx; g_ghUi.safeY   = sy;
     }
@@ -515,6 +525,54 @@ inline void GhUiStroke(const D2D1_RECT_F& r, int role, float radius, float width
     if (radius <= 0.5f) g_ghUi.dc->DrawRectangle(r, b, width);
     else                g_ghUi.dc->DrawRoundedRectangle(D2D1::RoundedRect(r, radius, radius), b, width);
 }
+
+// Scope the lift to a whole control, including text and art. Hit testing always
+// uses the original rectangle, so the moving edge cannot repeatedly exit itself.
+struct GhUiFocusPaint {
+    D2D1_RECT_F bounds;
+    D2D1_MATRIX_3X2_F original{};
+    float value = 0.f;
+    bool lifted = false;
+
+    GhUiFocusPaint(ghuimotion::Part part, unsigned id, const D2D1_RECT_F& box,
+                   bool focused, bool enabled = true) : bounds(box)
+    {
+        if (!enabled || !g_ghUiInteractive || !g_ghUi.dc) return;
+        const bool hover = ghuimotion::Contains(g_ghUiPointerX * g_ghUi.canvasW,
+            g_ghUiPointerY * g_ghUi.canvasH, box.left, box.top, box.right, box.bottom);
+        if (!g_ghUiMotionEnabled) {
+            value = hover ? 1.f : 0.f; // keep the pointer cue with reduced motion
+            return;
+        }
+        value = g_ghUiMotionItems.Sample(part, id, focused || hover);
+        if (value <= 0.f) return;
+        g_ghUi.dc->GetTransform(&original);
+        auto m = original;
+        const float dy = -2.f * g_ghUi.textScale * value;
+        m._31 += dy * original._21;
+        m._32 += dy * original._22;
+        g_ghUi.dc->SetTransform(m);
+        lifted = true;
+    }
+
+    ~GhUiFocusPaint()
+    {
+        if (value > 0.f) {
+            const float s = g_ghUi.textScale;
+            // A short accent rule grows from the leading edge. Its cap keeps
+            // narrow keycaps and full-width rows in proportion.
+            const float width = (std::min)(96.f * s, GhUiW(bounds) * .38f) * value;
+            if (width >= 1.f) {
+                const float left = bounds.left + 4.f * s;
+                GhUiFill(D2D1::RectF(left, bounds.bottom - 3.f * s, left + width, bounds.bottom - s),
+                         GH_ROLE_ACCENT, 0.f);
+            }
+        }
+        if (lifted) g_ghUi.dc->SetTransform(original);
+    }
+    GhUiFocusPaint(const GhUiFocusPaint&) = delete;
+    GhUiFocusPaint& operator=(const GhUiFocusPaint&) = delete;
+};
 
 // The console layout uses one clipped corner on the current blade and its
 // framing plates. Small geometry stays in the shared renderer so Home and
@@ -635,8 +693,10 @@ inline void GhUiSeparator(const D2D1_RECT_F& r, int role = GH_ROLE_EDGE)
 // The page background. This is the one that fixes a real latent bug: nine pages
 // each did their own dc->Clear(0x0E1116) with the colour written out, so
 // changing the background brush left nine screens behind.
-inline void GhUiBackground()
+inline void GhUiBackground(const wchar_t* page = L"")
 {
+    if (g_ghUiInteractive && g_ghUiMotionEnabled)
+        g_ghUiMotionItems.Begin(g_ghUiMotionClockPin >= 0 ? uint64_t(g_ghUiMotionClockPin) : GetTickCount64(), page);
     if (!g_ghUi.dc) return;
     const GhTheme& t = GhThemeCurrent();
     if (t.bgKind == GH_BG_IMAGE && g_ghUi.bgBitmap) {
@@ -1049,11 +1109,17 @@ inline void GhUiHintBar(const GhUiHint* hints, int count, const D2D1_RECT_F& bar
 
     for (int i = 0; i < count; ++i) {
         if (hints[i].glyph == GH_GLYPH_NONE && hints[i].label.empty()) continue;
+        const float textW = hints[i].label.empty() ? 0.f : GhUiMeasure(hints[i].label.c_str(), GH_TYPE_SMALL);
+        const float glyphW = GhUiGlyphWidth(hints[i].glyph);
+        const float width = glyphW + textW + (textW > 0.f && glyphW > 0.f ? gapGlyph : 0.f);
+        const unsigned id = ((unsigned)bar.top << 12) + (unsigned)hints[i].glyph * 8u + (unsigned)i;
+        GhUiFocusPaint motion(ghuimotion::Part::Hint, id,
+                              D2D1::RectF(x, bar.top, x + width, bar.bottom), false);
         const float gw = GhUiGlyphDraw(hints[i].glyph, x, cy, dimRole);
         x += gw;
         if (!hints[i].label.empty()) {
             if (gw > 0.f) x += gapGlyph;
-            const float w = GhUiMeasure(hints[i].label.c_str(), GH_TYPE_SMALL);
+            const float w = textW;
             GhUiTextDraw(hints[i].label.c_str(), GH_TYPE_SMALL,
                          D2D1::RectF(x, bar.top, x + w + 4.f, bar.bottom), dimRole);
             x += w;

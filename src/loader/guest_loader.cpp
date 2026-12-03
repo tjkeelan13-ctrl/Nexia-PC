@@ -55494,10 +55494,27 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 PickerOnChar((wchar_t)ch);
 #endif
             });
-            window.PointerMoved       ([](CoreWindow const&, PointerEventArgs const& e){ KM_OnPointer(e); });
+            window.PointerMoved([](CoreWindow const& w, PointerEventArgs const& e){
+                KM_OnPointer(e);
+#ifdef GH_LAUNCHER
+                if (!g_guestRunning && g_ghUiInteractive) {
+                    try {
+                        const auto size = w.Bounds();      // both values are CoreWindow DIPs
+                        const auto pos = e.CurrentPoint().Position();
+                        g_ghUiPointerX = size.Width > 0.f ? pos.X / size.Width : -1.f;
+                        g_ghUiPointerY = size.Height > 0.f ? pos.Y / size.Height : -1.f;
+                    } catch (...) { g_ghUiPointerX = g_ghUiPointerY = -1.f; }
+                }
+#endif
+            });
             window.PointerPressed     ([](CoreWindow const&, PointerEventArgs const& e){ KM_OnPointer(e); });
             window.PointerReleased    ([](CoreWindow const&, PointerEventArgs const& e){ KM_OnPointer(e); });
             window.PointerWheelChanged([](CoreWindow const&, PointerEventArgs const& e){ KM_OnPointer(e); });
+#ifdef GH_LAUNCHER
+            window.PointerExited([](CoreWindow const&, PointerEventArgs const&){
+                g_ghUiPointerX = g_ghUiPointerY = -1.f;
+            });
+#endif
             Diag("INPUT km: CoreWindow keyboard/mouse handlers registered");
         } catch (...) {
             GhRecordDiagnostic(ghdiag::Cause::InputHandlersFailed);

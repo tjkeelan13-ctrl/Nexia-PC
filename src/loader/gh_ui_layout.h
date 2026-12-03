@@ -102,7 +102,7 @@ inline const GhUiLayout* GhUiLayoutActive()
 inline D2D1_RECT_F GhUiPageChrome(const GhUiChrome& c)
 {
     const GhUiLayout* l = GhUiLayoutActive();
-    GhUiBackground();
+    GhUiBackground(c.title.c_str());
     return (l && l->chrome) ? l->chrome(c) : GhUiFrame();
 }
 
@@ -110,7 +110,7 @@ inline void GhUiPageList(const GhUiListVM& vm)
 {
     const GhUiLayout* l = GhUiLayoutActive();
     if (!l || !l->list) return;
-    GhUiBackground();
+    GhUiBackground(vm.chrome.title.c_str());
     l->list(vm, l->chrome ? l->chrome(vm.chrome) : GhUiFrame());
 }
 
@@ -118,7 +118,7 @@ inline void GhUiPageGrid(const GhUiListVM& vm)
 {
     const GhUiLayout* l = GhUiLayoutActive();
     if (!l) return;
-    GhUiBackground();
+    GhUiBackground(vm.chrome.title.c_str());
     const D2D1_RECT_F body = l->chrome ? l->chrome(vm.chrome) : GhUiFrame();
     if (l->grid) l->grid(vm, body);
     else if (l->list) l->list(vm, body);
@@ -143,7 +143,7 @@ inline void GhUiPageModal(const GhUiModalVM& vm)
     // A modal drawn over a page scrims it; one that owns the screen paints the
     // background itself. The launcher's uninstall prompt is the second kind.
     if (vm.overPage) GhUiScrim();
-    else             GhUiBackground();
+    else             GhUiBackground(vm.heading.c_str());
     l->modal(vm);
 }
 
@@ -151,7 +151,7 @@ inline void GhUiPageQr(const GhUiQrVM& vm)
 {
     const GhUiLayout* l = GhUiLayoutActive();
     if (!l || !l->qr) return;
-    GhUiBackground();
+    GhUiBackground(vm.chrome.title.c_str());
     l->qr(vm, l->chrome ? l->chrome(vm.chrome) : GhUiFrame());
 }
 
@@ -217,7 +217,7 @@ inline void GhUiPageProgress(const GhUiProgressVM& vm)
 {
     const GhUiLayout* l = GhUiLayoutActive();
     if (!l || !l->progress) return;
-    GhUiBackground();
+    GhUiBackground(vm.chrome.title.c_str());
     l->progress(vm, l->chrome ? l->chrome(vm.chrome) : GhUiFrame());
 }
 
@@ -225,6 +225,6 @@ inline void GhUiPageMessage(const GhUiMessageVM& vm)
 {
     const GhUiLayout* l = GhUiLayoutActive();
     if (!l || !l->message) return;
-    GhUiBackground();
+    GhUiBackground(vm.chrome.title.c_str());
     l->message(vm, l->chrome ? l->chrome(vm.chrome) : GhUiFrame());
 }
