@@ -9404,9 +9404,23 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         }
 #endif
         if (!titleOpen && !uninstallAsk && !verifyAsk && g_webLibDirty.exchange(false)) {
-            const std::wstring keep = (sel >= 0 && sel < (int)items.size()) ? items[sel].guest : std::wstring();
+            const auto* selected = sel >= 0 && sel < (int)items.size() ? &items[sel] : nullptr;
+            const uint32_t app = selected ? selected->app : 0;
+            const std::wstring guest = selected ? selected->guest : std::wstring();
+            const int previousIndex = sel;
             rebuild();
-            for (int i = 0; i < (int)items.size(); ++i) if (items[i].guest == keep) { sel = i; break; }
+            if (!items.empty()) sel = std::clamp(previousIndex, 0, (int)items.size() - 1);
+            // Queued games share an empty executable path. Their Steam app ID
+            // stays stable when an install finishes and its executable appears.
+            for (int i = 0; i < (int)items.size(); ++i) {
+                if (app && items[i].app == app) {
+                    sel = i;
+                    if (guest.empty() || items[i].guest == guest) break;
+                } else if (!app && !guest.empty() && items[i].guest == guest) {
+                    sel = i;
+                    break;
+                }
+            }
         }
         {
             std::string rid;
