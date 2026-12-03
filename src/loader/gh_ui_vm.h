@@ -425,7 +425,7 @@ struct GhUiModalVM {
     int        choiceCount = 0;
     int        sel = 0;
 
-    GhUiHint   hints[4];
+    GhUiHint   hints[6];
     int        hintCount = 0;
 
     void addChoice(const wchar_t* label)
@@ -434,7 +434,7 @@ struct GhUiModalVM {
     }
     void addHint(int glyph, const wchar_t* label)
     {
-        if (hintCount >= 4) return;
+        if (hintCount >= 6) return;
         hints[hintCount].glyph = glyph;
         hints[hintCount].label.set(label);
         ++hintCount;

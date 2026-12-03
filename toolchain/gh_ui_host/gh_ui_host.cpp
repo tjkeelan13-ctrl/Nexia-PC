@@ -43,6 +43,7 @@
 #include "gh_ui_layouts.h"
 #include "gh_ui_page_dashboard.h"
 #include "gh_ui_page_themes.h"
+#include "gh_ui_store.h"
 #include "gh_ui_themegrid.h"   // the Themes page's wall of live previews
 #include "gh_ui_page_onboard.h"
 
@@ -1129,7 +1130,7 @@ static void PaintTokenSheet(const GhTheme& t)
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
     "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-library", "title", "title-owned", "title-wall",
-    "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
+    "title-about", "title-about-scrolled", "title-reviews", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "entry", "crash", "report", "report-fail", "themes", "themes-big",
     "onboard1", "onboard4",
@@ -1195,6 +1196,27 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     // The title screen, which is a MODAL with `titlePage` -- see MakeTitleFixture.
     if (page == "title")       { GhUiPageModal(MakeTitleFixture()); return true; }
     if (page == "title-owned") { GhUiPageModal(MakeTitleOwnedFixture()); return true; }
+    if (page == "title-about" || page == "title-about-scrolled" || page == "title-reviews") {
+        const bool about = page != "title-reviews";
+        GhUiChrome chrome;
+        chrome.title.set(L"Orbital Relay");
+        chrome.status.set(about ? L"Steam  /  About" : L"Steam  /  Player reviews");
+        chrome.counter.set(about ? L"1 / 2" : L"2 / 2");
+        chrome.addHint(GH_GLYPH_LEFTRIGHT, L"Section");
+        if (about) chrome.addHint(GH_GLYPH_UPDOWN, L"Scroll");
+        chrome.addHint(GH_GLYPH_B, L"Back");
+        const wchar_t* copy = about ?
+            L"Pilot a service ship through quiet orbital stations. Dock at each outpost, repair its relay, and uncover the route home. "
+            L"Choose the next stop from the flight deck and track the last transmission from each station. "
+            L"Low on fuel? Land on the maintenance ring to trade spare parts for the return trip. "
+            L"Friends can join your shift and steer while you repair the communications array. "
+            L"Between missions, return to the ship to read the intercepted signals and plan your next landing.\n\n"
+            L"Developer  ·  Fixture Studio\nPublisher  ·  Fixture Studio" :
+            L"82% positive across 1,234 Steam user reviews.\n\nSource  ·  Steam store review summary";
+        float scroll = page == "title-about-scrolled" ? 100000.f : 0.f;
+        GhUiStoreText(GhUiPageChrome(chrome), 1, about ? L"About" : L"Very Positive", copy, scroll);
+        return true;
+    }
     if (page == "title-wall")  { GhUiPageModal(MakeTitleWallFixture()); return true; }
     if (page == "installed-empty" || page == "installed-transfers") {
         const bool transfers = page == "installed-transfers";

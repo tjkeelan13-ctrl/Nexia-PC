@@ -102,3 +102,11 @@ Titles with no record show no mark. The dataset and how to contribute to it: [..
 ## Uninstall and verify
 
 X on a title screen uninstalls after a confirmation prompt. It only removes folders the launcher manages (`LuiCanUninstall`); a USB or configured path is never deleted. VIEW verifies files when the row's source supports it (`canVerify`), which re-downloads anything that does not match.
+
+## Steam game details
+
+On the experimental launcher, open an owned Steam title and press D-pad Up or Down for **Game details**. Left and Right switch between About, Player reviews and available trailers. Up and Down scroll the description. B returns to the title, where A still plays or installs the game.
+
+Opening details requests the public English-language US Steam store listing for that app ID. The page shows Steam's description, developer, publisher, review label, percent positive and review count when supplied. These reviews reflect Steam players' opinions. Console test results remain in the separate compatibility section. The launcher caches up to eight listings on the console for offline reading and labels a saved listing while trying to refresh it. Missing metadata leaves the library and launch controls available.
+
+A starts an all-ages H.264 trailer supplied by Steam. A pauses or resumes playback and B closes it. If the system media player cannot decode the stream, A offers the official Steam store page in the system browser. Trailer playback and browser availability still require Xbox Series X verification. Opening a details page does not download trailer footage. Neither the metadata request nor the trailer request needs the user's Steam sign-in.
