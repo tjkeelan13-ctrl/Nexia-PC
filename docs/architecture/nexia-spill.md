@@ -12,7 +12,7 @@ The full workload deliberately uses 63 repeating pages and one incompressible pa
 
 On a Linux host the full test reserved, evicted and verified 6,442,450,944 bytes. It committed up to 4 MiB of test pages at once, with 2,498,560 bytes of index and scratch. It wrote and read 474 MiB each, across 96,768 compressed and 1,536 raw pages. This synthetic result does not predict a game's compression ratio, SSD bandwidth or frame times. Series X results and a real game trace are pending.
 
-Run `toolchain/test_gh_memory_experiment.sh` for the quick regression and failure cases, or append `--full` to reproduce the 6 GiB host experiment. The Windows signing runner exercises the full Windows storage and reservation backend against a temporary test directory.
+Run `toolchain/test_gh_memory_experiment.sh` for the quick regression and failure cases, or append `--full` to reproduce the 6 GiB host experiment. The experimental Windows signing job exercises the full Windows storage and reservation backend against a temporary test directory.
 
 ## Existing pager
 
