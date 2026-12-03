@@ -43,6 +43,7 @@
 #include "gh_x86_win.h"
 #include "gh_x86_file_commit.h"
 #include "gh_x86_keyboard.h"
+#include "gh_x86_process_exit.h"
 // The COM boundary. Included here rather than beside the run loop so that the
 // D3D entry points register alongside every other bed -- and so that they
 // register BEFORE the generated forward table, whose dynamically-resolved
@@ -4455,6 +4456,7 @@ inline void RegisterStdBeds(Machine& m)
         });
 
     // -- process/environment ---------------------------------------------
+    RegisterGuestProcessExit(R);
     GH_X86_BED(R, "kernel32.dll", "ExitProcess", 4,
         [](Machine& m, const uint32_t* a) -> uint64_t {
             m.exit_requested = true;

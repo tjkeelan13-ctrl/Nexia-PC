@@ -116,7 +116,7 @@ inline std::shared_ptr<WaveDev> wave_dev(uint32_t h)
 
 // No new device can join once the session has requested exit. Take ownership
 // under the registry lock and drain outside it, while guest pages and handles
-// are still valid and before end_run can forcibly stop a lock owner.
+// are still valid. end_run waits for the native guest threads before draining.
 inline void StopSessionWaveVoices()
 {
     auto& state = wave_state();

@@ -80,6 +80,15 @@ struct Gil {
         owner.store(me, std::memory_order_relaxed);
         depth = 1;
     }
+    bool try_lock()
+    {
+        const DWORD me = GetCurrentThreadId();
+        if (owner.load(std::memory_order_relaxed) == me) { ++depth; return true; }
+        if (!TryAcquireSRWLockExclusive(&lk)) return false;
+        owner.store(me, std::memory_order_relaxed);
+        depth = 1;
+        return true;
+    }
     void unlock()
     {
         if (--depth) return;
@@ -1285,15 +1294,24 @@ inline void RegisterNativeBeds(Machine& m)
             t_abort = true; t_abort_code = code;
             return 0;
         });
+    GH_X86_NBED(R, "kernel32.dll", "TerminateProcess", 8,
+        [](Machine&, const uint32_t* a) -> uint64_t {
+            if (!GuestProcessTarget(a[0])) return FALSE;
+            request_exit(a[1]);
+            return TRUE;
+        });
     GH_X86_NBED(R, "kernel32.dll", "ExitProcess", 4,
         [](Machine& m, const uint32_t* a) -> uint64_t {
+            // Publish before collecting diagnostics. This lockless bed can
+            // run while another thread is changing the module or import list.
+            request_exit(a[0]);
             log("X86N guest ExitProcess(" + std::to_string(a[0]) + ") on tid " +
                 std::to_string(GetCurrentThreadId()));
-            // A guest that quits on its own after a refused call says why
-            // only through who called this.
-            log(guest_stack_scan(m, (uint32_t)(uintptr_t)(a - 1)));
-            log(host_call_ring(m));
-            request_exit(a[0]);
+            std::unique_lock<Gil> snapshot(S.gil, std::try_to_lock);
+            if (snapshot) {
+                log(guest_stack_scan(m, (uint32_t)(uintptr_t)(a - 1)));
+                log(host_call_ring(m));
+            }
             return 0;
         });
     GH_X86_NBED(R, "kernel32.dll", "GetCurrentThreadId", 0,
@@ -1640,46 +1658,19 @@ inline void reset_run()
     S.nroster = 0;
 }
 
-// After the guest exited: every other thread gets a grace period to unwind
-// (host_dispatch aborts any thread that calls out while exiting), then is
-// terminated -- ExitProcess semantics. Then the address space, the VEH and the
-// Machine go.
+// Guest calls and wave callbacks can own host locks. Allow a single grace
+// period after process exit. A non-cooperating thread keeps its entire runtime
+// alive until the platform restarts the launcher.
 inline void end_run(Machine& m)
 {
     S.exitState.Request(ghsession::NativeEnd::RuntimeFailure, 0);
     if (S.exit_event) SetEvent(S.exit_event);
-    StopSessionWaveVoices();
-    std::vector<std::pair<HANDLE, NativeThread*>> alive;
-    S.gil.lock();
-    for (NativeThread* nt : S.live)
-        if (nt->own) alive.push_back({ nt->own, nt });
-    S.gil.unlock();
-    const ULONGLONG deadline = GetTickCount64() + 2000;
-    int killed = 0;
-    for (auto& [h, nt] : alive) {
-        const ULONGLONG now = GetTickCount64();
-        DWORD w = WaitForSingleObject(h, now < deadline ? (DWORD)(deadline - now) : 0);
-        if (w == WAIT_TIMEOUT) {
-            const BOOL tk = TerminateThread(h, S.exitState.Read().code);
-            const DWORD e = tk ? 0 : GetLastError();
-            const DWORD w2 = tk ? WaitForSingleObject(h, 2000) : WAIT_FAILED;
-            if (w2 == WAIT_OBJECT_0) {
-                ++killed;
-                if (nt->teb32) teb32_pages(nt->teb32, false);
-            } else {
-                S.stuck = true;
-                log("X86N teardown: tid " + std::to_string(GetThreadId(h)) + " TerminateThread=" +
-                    std::to_string(tk) + " err=" + std::to_string(e) + " wait=" + hex(w2));
-            }
-        } else if (w != WAIT_OBJECT_0) {
-            S.stuck = true;
-            log("X86N teardown: guest thread wait failed " + hex(w));
-        }
+    if (!WaitForNativeThreads(S, 2000)) {
+        S.stuck = true;
+        log("X86N teardown: guest threads did not quiesce; retaining runtime");
+        return;
     }
-    if (killed) log("X86N teardown: terminated " + std::to_string(killed) + " guest thread(s)");
-    if (S.stuck) { log("X86N teardown: unable to confirm all threads ended; retaining the guest runtime"); return; }
-    // A thread killed inside a locked call took the gil with it.
-    if (S.gil.owner.load()) { new (&S.gil) Gil(); log("X86N teardown: gil was held by a dead thread"); }
+    StopSessionWaveVoices();  // drain any in-flight audio callback before freeing guest memory
 
     for (NativeThread* nt : S.live) { if (nt->own) CloseHandle(nt->own); delete nt; }
     S.live.clear();

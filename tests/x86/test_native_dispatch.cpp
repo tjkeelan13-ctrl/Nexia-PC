@@ -5,7 +5,10 @@
 #include "x86/jit/gh_jit_stubs.h"
 #include "x86/gh_x86_win.h"
 #include "x86/gh_x86_file_commit.h"
+#include "x86/gh_x86_process_exit.h"
 #include <cassert>
+#include <thread>
+#include <mutex>
 #include <cstdio>
 #include "x86/gh_x86_keyboard.h"
 #include <filesystem>
@@ -220,12 +223,65 @@ static void CheckGuestConfigCommit(ghx86::Machine& machine)
     assert(fs::remove_all(fixtureRoot) == 2);
 }
 
+static void CheckBoundedTeardown()
+{
+    struct Worker { HANDLE own; };
+    struct Session { std::mutex gil; std::vector<Worker*> live; } session;
+    HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE resume = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    assert(ready && resume);
+    std::thread worker([&] {
+        std::lock_guard<std::mutex> lock(session.gil);
+        SetEvent(ready);
+        WaitForSingleObject(resume, INFINITE);
+    });
+    assert(WaitForSingleObject(ready, 5000) == WAIT_OBJECT_0);
+    assert(!ghx86::WaitForNativeThreads(session, 20)); // worker owns the lock
+    SetEvent(resume);
+    worker.join();
+    ResetEvent(resume);
+    Worker waiting{resume};
+    session.live.push_back(&waiting);
+    assert(!ghx86::WaitForNativeThreads(session, 20)); // a waiting worker stays alive
+    SetEvent(resume);
+    assert(ghx86::WaitForNativeThreads(session, 20));
+    CloseHandle(ready);
+    CloseHandle(resume);
+}
+
+static void CheckGuestProcessExit()
+{
+    ghx86::Machine machine;
+    ghx86::RegisterGuestProcessExit(machine.registry);
+    const auto* call = machine.registry.find("kernel32.dll", "TerminateProcess");
+    assert(call && call->stack_bytes == 8);
+    uint32_t args[] = {0, 3};
+    assert(!call->invoke(machine, args) && !machine.exit_requested);
+    HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    assert(event);
+    args[0] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(event));
+    assert(!call->invoke(machine, args) && !machine.exit_requested);
+    CloseHandle(event);
+    HANDLE self = nullptr;
+    assert(DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(),
+                           &self, 0, FALSE, DUPLICATE_SAME_ACCESS));
+    args[0] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self));
+    assert(call->invoke(machine, args) && machine.exit_requested && machine.exit_code == 3);
+    CloseHandle(self);
+    machine.exit_requested = false;
+    args[0] = 0xffffffffu;
+    args[1] = 0;
+    assert(call->invoke(machine, args) && machine.exit_requested && machine.exit_code == 0);
+}
+
 // A synthetic Machine with a bounded byte array and local functions. No guest program is loaded.
 int wmain(int argc, wchar_t** argv)
 {
     ghx86::Machine machine;
     CheckGuestConfigCommit(machine);
     CheckGuestKeys(machine);
+    CheckGuestProcessExit();
+    CheckBoundedTeardown();
     auto reason = ghx86::Machine::CallFailure::PointerWidth;
     assert(!machine.dispatch_hostcall(&reason) && reason == ghx86::Machine::CallFailure::Frame);
     machine.thunks.emplace_back();
