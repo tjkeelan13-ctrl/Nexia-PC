@@ -132,6 +132,11 @@ __declspec(noinline) static uint64_t ghq_try_cached_login(void* clientUser, void
 }
 
 __declspec(noinline) static uint64_t gh_qr_upgrade(int runSeconds){
+#ifdef GH_STEAM_LAUNCHER_ACCOUNT
+    // The signed library add-on owns pairing, including when the player skipped
+    // sign-in. A later guest-initiated SteamAPI_Init has no QR screen of its own.
+    runSeconds = 0;
+#endif
     void* engine = g_gh_engine;
     void* clientUser = g_gh_client_user;
     if (!engine || !clientUser) return 0;
