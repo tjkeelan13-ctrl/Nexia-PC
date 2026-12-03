@@ -181,4 +181,15 @@ Use the exact signed artifact and certificate documented in [BUILD.md](BUILD.md)
 
 For the experimental `steam-library` profile, check startup with an empty test profile and an internet connection. Confirm the launcher shows a scannable Steam QR code before opening Packages. Check **B** to skip, then relaunch and approve the code in the Steam mobile app. On a subsequent in-place update, confirm the existing account opens its owned library without another scan. Where the full Steam package was already installed, check that only one sign-in flow appears. Keep QR codes, account details and credentials out of test captures. Series X results for this profile are pending.
 
+### Library update hardware checks
+
+| Check in one Developer Mode session | What to record |
+|---|---|
+| Start two owned game installs and return to Installed. Open one transfer, then play a different installed title. | Both tiles advance independently. The foreground progress screen closes when its game finishes. Reopening the library shows the correct Play or Resume action for each title. |
+| Turn the active controller off and on at the dashboard and during gameplay. | Confirm the launcher and guest regain input and no button or stick direction stays held. |
+| On an owned Steam title page, use the D-pad to open Game details. | Check description scrolling, review counts and available trailers. Record whether a trailer plays on the console. |
+| Run **Verify files** on Geometry Dash installed by the earlier build, then attempt one launch each of Geometry Dash and Half-Life. | Record verification and game outcomes separately. If a guest fails, check whether the launcher still responds using the controller. |
+
+These checks are pending on Series X.
+
 Record the **source commit**, **MSIX version and SHA-256**, **console model and OS build**, **test date**, **fixture or title build**, and **observed result** for each row. Associate any failure with a specific package and test condition. For the console setup, install state, and user data locations, see [deploying to a console](docs/deploying.md). For further title checks, see the [upstream smoke matrix](docs/compatibility.md).
