@@ -4,6 +4,11 @@
 
 int main()
 {
+    assert(ghcollect::ParseConsent(ghcollect::InitialSharingRecord(true, true, 40)) == 40);
+    assert(ghcollect::InitialSharingRecord(true, false, 40).empty());
+    assert(ghcollect::InitialSharingRecord(false, true, 40).empty());
+    assert(ghcollect::InitialSharingRecord(true, true, 0).empty());
+    assert(!ghcollect::ParseConsent("off\n"));
     using ghcollect::ConsentActive;
     using ghcollect::ParseConsent;
     assert(!ConsentActive(0, 35));

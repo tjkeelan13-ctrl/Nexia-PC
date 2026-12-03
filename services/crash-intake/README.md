@@ -1,5 +1,7 @@
 # Nexia PC crash inbox
 
+New installs enable private automatic failure summaries. Players can turn them off in Settings under Diagnostics. The saved choice survives updates. Older installations with no saved setting stay off because earlier builds deleted the setting when a player disabled reporting. One-launch checkpoints require a separate explicit action.
+
 Diagnostics offers a controller-operated **Send crash report** action. It shares one eligible failure with the private Nexia inbox and shows the receipt after the inbox commits it. A player may send one report with automatic sharing off. With automatic sharing enabled, Nexia can submit an observed failure before teardown. When a connection fails, the launcher can retry the same report without inserting a duplicate. Confirming delivery means the inbox stored it. The inbox does not message a chat thread or indicate whether a person opened the report.
 
 **Capture next launch** opts one game launch into recording its latest observed stage before a potential loss of the launcher process. The client calls `POST /v1/checkpoints` with a fresh random run key. The private table `launch_checkpoints` holds its SHA-256 hash, package version, reviewed title label, phase and architecture. An open row means only that the launcher reached that phase. Closing the row clears the details and leaves a short-lived tombstone so delayed requests cannot recreate it. A console without a network connection may miss a stage. No dashboard indication can be shown after Xbox has terminated the process.

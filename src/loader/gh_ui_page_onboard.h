@@ -44,7 +44,12 @@ inline const GhOnbStep kGhOnbSteps[] = {
     { L"Welcome to " GH_PRODUCT_NAME_W,
       GH_PRODUCT_NAME_W L" runs PC games on this console.\n\n"
       L"Games appear in one library, you start them with A, and the Menu and "
-      L"View buttons together bring up an overlay while you play." },
+      L"View buttons together bring up an overlay while you play."
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+      L"\n\nPrivate crash summaries are on for new installs. Turn them off in Settings under Diagnostics. "
+      L"Raw logs stay on this console."
+#endif
+    },
 
     { L"Your games stay yours",
       L"You can install games you "
@@ -63,7 +68,11 @@ inline const GhOnbStep kGhOnbSteps[] = {
       L"You can skip sign-in and come back to it later." },
 
     { L"Make it yours",
+#ifdef GH_NEXIA_CONSOLE_THEME
+      L"Open Settings from Home to choose your theme. A theme changes the colours, the "
+#else
       L"Press LB on the picker for Themes. A theme changes the colours, the "
+#endif
       L"type and the way each screen is laid out, and it applies the moment you "
       L"pick it.\n\n"
       L"Text size and the screen edges live on the same page, for a TV that "
