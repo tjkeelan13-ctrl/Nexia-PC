@@ -35707,6 +35707,14 @@ static LONG_PTR g_fakeWndUser = 0, g_fakeWndStyle = WS_POPUP | WS_VISIBLE, g_fak
 // that actually gets created choose, which is what CreateWindowEx means.
 static std::map<std::wstring, WNDPROC> g_wndClasses;
 static std::mutex                      g_wndClassMutex;
+static void GhRecordWindowMilestone(ghcollect::TraceEvent event) noexcept
+{
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+    g_crashTrace.Record(g_crashTraceWorker, event);
+#else
+    (void)event;
+#endif
+}
 static void GhClassRegister(const wchar_t* name, WNDPROC proc, const char* which)
 {
     if (!proc) return;
@@ -35718,6 +35726,7 @@ static void GhClassRegister(const wchar_t* name, WNDPROC proc, const char* which
     // First registration still wins the fallback, so a guest that never reaches
     // CreateWindowEx behaves exactly as it did before this change.
     if (!g_guestWndProc) g_guestWndProc = proc;
+    GhRecordWindowMilestone(ghcollect::TraceEvent::WindowClassRegistered);
     Diag(std::string("BED ") + which + " captured WndProc cls=" +
          std::string(n.begin(), n.end()) + " proc=" + Hex((uint64_t)(uintptr_t)proc));
 }
@@ -36279,6 +36288,12 @@ static bool GhHelperWindow(const std::wstring& cls, DWORD style, HWND parent)
          " of the game window -- game proc stays " + Hex((uint64_t)(uintptr_t)g_guestWndProc));
     return true;
 }
+static HWND GhReturnGuestWindow(HWND handle) noexcept
+{
+    GhRecordWindowMilestone(ghcollect::TraceEvent::WindowHandleReturned);
+    return handle;
+}
+
 static HWND   WINAPI Bed_CreateWindowExW(DWORD, LPCWSTR cls, LPCWSTR, DWORD style,
                                          int x, int y, int w, int h,
                                          HWND parent, HMENU, HINSTANCE, LPVOID){
@@ -36286,12 +36301,12 @@ static HWND   WINAPI Bed_CreateWindowExW(DWORD, LPCWSTR cls, LPCWSTR, DWORD styl
     Diag("BED CreateWindowExW cls=" + std::string(c.begin(), c.end()) +
          " style=" + Hex((uint32_t)style) + " at " + std::to_string(x) + "," + std::to_string(y) +
          " size " + std::to_string(w) + "x" + std::to_string(h));
-    if (HWND own = ghwnd2::Create(c, w, h)) return own;
-    if (GhHelperWindow(c, style, parent)) return kFakeHwnd;
+    if (HWND own = ghwnd2::Create(c, w, h)) return GhReturnGuestWindow(own);
+    if (GhHelperWindow(c, style, parent)) return GhReturnGuestWindow(kFakeHwnd);
     GhClassSelect(c);
     g_gameWndMade = true;
     g_fakeWndStyle = (LONG_PTR)style;
-    return kFakeHwnd;
+    return GhReturnGuestWindow(kFakeHwnd);
 }
 static HWND   WINAPI Bed_CreateWindowExA(DWORD, LPCSTR cls, LPCSTR, DWORD style,
                                          int x, int y, int w, int h,
@@ -36303,13 +36318,13 @@ static HWND   WINAPI Bed_CreateWindowExA(DWORD, LPCSTR cls, LPCSTR, DWORD style,
     {
         std::string a = (cls && (uintptr_t)cls > 0xFFFF) ? cls : "(atom)";
         const std::wstring wa(a.begin(), a.end());
-        if (HWND own = ghwnd2::Create(wa, w, h)) return own;
-        if (GhHelperWindow(wa, style, parent)) return kFakeHwnd;
+        if (HWND own = ghwnd2::Create(wa, w, h)) return GhReturnGuestWindow(own);
+        if (GhHelperWindow(wa, style, parent)) return GhReturnGuestWindow(kFakeHwnd);
         GhClassSelect(wa);
     }
     g_gameWndMade = true;
     g_fakeWndStyle = (LONG_PTR)style;
-    return kFakeHwnd;
+    return GhReturnGuestWindow(kFakeHwnd);
 }
 static BOOL   WINAPI Bed_DestroyWindow(HWND h){
     ghwnd2::Wnd own;
@@ -52936,7 +52951,7 @@ static void GhSeedGuestCookie(uint8_t* base, IMAGE_NT_HEADERS64* nt)
 #include "gh_launcher_sites.h"
 #endif
 #if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
-static void GhCheckpointLauncherRead(ghsession::Reason reason, uint32_t code, uint16_t site) noexcept;
+static void GhCheckpointRead(ghsession::Reason reason, uint32_t code, uint16_t site) noexcept;
 #endif
 static ghsession::Reason GhReadFaultOwner(const void* instruction, bool beforeEntry, std::string_view& api, uint16_t& siteId)
 {
@@ -53226,7 +53241,8 @@ static bool MapAndRun(std::vector<uint8_t>& file)
                 uint16_t site = 0;
                 fault.reason = GhReadFaultOwner(fault.readInstruction, !startup.entryStarted, api, site);
 #if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
-                if (site) GhCheckpointLauncherRead(fault.reason, static_cast<uint32_t>(rc), site);
+                if (site || fault.reason == ghsession::Reason::ReadGameEngine)
+                    GhCheckpointRead(fault.reason, static_cast<uint32_t>(rc), site);
 #endif
                 if (fault.reason == ghsession::Reason::AccessRead && glUnavailable)
                     fault.reason = ghsession::Reason::ReadAfterGlProbe;

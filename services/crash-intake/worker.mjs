@@ -53,6 +53,12 @@ function validEvents(events, report) {
   let hasSite = false;
   for (const event of events) {
     if (logEvents.has(event)) continue;
+    if (event === 'window_class_registered' || event === 'window_handle_returned') {
+      if (events.indexOf(event) !== events.lastIndexOf(event) ||
+          report.title !== 'geometry-dash' || report.architecture !== 'x64' ||
+          (report.phase !== 'guest_execution' && report.phase !== 'frame_presented')) return false;
+      continue;
+    }
     if (hasSite || !event || typeof event !== 'object' || Array.isArray(event) ||
         Object.keys(event).length !== 1 || !Object.hasOwn(event, 'launcherSite') ||
         !Number.isInteger(event.launcherSite) || event.launcherSite < 1 || event.launcherSite > 65535 ||
