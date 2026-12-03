@@ -120,8 +120,14 @@ inline void GhUiGuideMenu(int selected, bool remapOn, bool hasInvite)
     if (hasInvite) GhUiGuideRow(276.f, rowH, selected == 2, L"Invite friends");
     GhUiGuideRow(hasInvite ? 344.f : 276.f, rowH, selected == 3,
                  GhUiGuideNexia() ? L"Return to Nexia PC" : L"Return to " GH_PRODUCT_NAME_W);
-    const GhUiHint hints[] = { { GH_GLYPH_A, L"Select" }, { GH_GLYPH_B, L"Close" } };
-    GhUiGuideHints(hints, 2);
+    const GhUiHint hints[] = {
+        { GH_GLYPH_A, L"Select" },
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        { GH_GLYPH_X, L"Downloads" },
+#endif
+        { GH_GLYPH_B, L"Close" }
+    };
+    GhUiGuideHints(hints, static_cast<int>(std::size(hints)));
 }
 
 inline void GhUiGuideInputHub(int selected, bool showRoster)

@@ -55631,7 +55631,16 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 picked = LuiModsRecoverAtStart();
                 if (picked.empty()) picked = GhLaunchMarkerConsume();
                 else DeleteFileW(GhLaunchMarkerPath().c_str());
-                LuiRestoreTransfer(picked.empty() ? 0 : g_launcherSelectedApp);
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+                if (!picked.empty()) {
+                    // Recovery skipped the picker. Both consumers need the same signed-in library.
+                    const auto library = LuiEnumerate();
+                    OverlayPrepareDownloads(library, g_launcherSelectedApp);
+                    LuiRestoreTransfer(g_launcherSelectedApp, &library);
+                } else {
+                    LuiRestoreTransfer(0);
+                }
+#endif
             }
             if (picked.empty()) {
                 picked = LauncherPickGuest(loginStatus);

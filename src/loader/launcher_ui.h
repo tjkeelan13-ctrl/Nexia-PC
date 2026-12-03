@@ -123,6 +123,9 @@ struct LauncherGfx {
     com_ptr<ID3D11Texture2D>      ovlStHost, ovlStSent, ovlStFail;
     com_ptr<ID3D11Texture2D>      ovlInputHub[3];
     com_ptr<ID3D11Texture2D>      ovlPadRoster[6];   // connection masks 0..3, claim confirmations 4..5
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    com_ptr<ID3D11Texture2D>      ovlDownloadsChrome;
+#endif
     com_ptr<ID3D11Texture2D>      ovlProfilesChrome, ovlLayoutChrome, ovlOptionsChrome;
     com_ptr<ID3D11Texture2D>      ovlBindChrome, ovlDelAsk;
     com_ptr<ID2D1Bitmap1>         uiTarget;   // D2D target wrapping uiTex
@@ -2793,7 +2796,7 @@ static std::vector<LauncherItem> LuiEnumerate()
 // A guest may request a fresh launcher process for its compatibility profile.
 // Recover a single interrupted transfer only on the same signed-in account,
 // after its source has enumerated a positive ownership row for this app.
-static void LuiRestoreTransfer(uint32_t launching)
+static void LuiRestoreTransfer(uint32_t launching, const std::vector<LauncherItem>* library = nullptr)
 {
 #ifdef GH_PACKAGED_STEAM_LIBRARY
     if (g_luiTransfer.Active()) return;
@@ -2807,9 +2810,10 @@ static void LuiRestoreTransfer(uint32_t launching)
         return;
     }
     if (app == launching) return;
-    auto all = LuiEnumerate();
+    std::vector<LauncherItem> owned;
+    if (!library) { owned = LuiEnumerate(); library = &owned; }
     if (std::find(g_luiArtOwned.begin(), g_luiArtOwned.end(), app) == g_luiArtOwned.end()) return;
-    for (const auto& it : all) {
+    for (const auto& it : *library) {
         if (it.app != app || !it.acq) continue;
         if (it.kind == LauncherItem::kLaunch && !it.incomplete) {
             DeleteFileW(path.c_str());
@@ -5754,7 +5758,7 @@ static bool LuiModsStreakGate(const std::wstring& guest)
 static const int   kOvlFriendVis = 5;
 enum { kOvlMenu = 0, kOvlFriends = 1, kOvlIncoming = 2,
        kOvlInputHub = 3, kOvlProfiles = 4, kOvlLayout = 5,
-       kOvlOptions = 6, kOvlBind = 7 };
+       kOvlOptions = 6, kOvlBind = 7, kOvlDownloads = 8 };
 enum { kOvlStNone = 0, kOvlStHostFirst, kOvlStSent, kOvlStFail };
 static volatile int  g_ovlSel = 0;       // menu: 0 remap, 1 input, 2 friends, 3 quit
 // Whether the BAKED menu panels carry the "Invite friends" row. Navigation reads
@@ -5763,7 +5767,7 @@ static volatile int  g_ovlSel = 0;       // menu: 0 remap, 1 input, 2 friends, 3
 // known, and a cursor that follows the live flag lands on a row the picture
 // does not have -- selectable and invisible.
 static bool  g_ovlMenuHasInvite = false;
-static int   g_ovlPage = kOvlMenu;
+static std::atomic<int> g_ovlPage{kOvlMenu};
 static int   g_ovlFriendSel = 0;
 static int   g_ovlFriendScroll = 0;
 static WORD  g_ovlPrev = 0xFFFF;
@@ -5807,6 +5811,72 @@ struct OvlKey {
 };
 static OvlKey g_ovlKeys[kOvlKeyMax];
 static int g_ovlKeyN = 0;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+#include "gh_guide_downloads.h"
+
+struct OvlDownloadGame {
+    uint32_t app;
+    std::wstring name;
+    const LibrarySource* source;
+    bool resume;
+};
+// All catalog state is UI-thread only. The game presentation thread receives
+// just the visible textures and selection through an immutable snapshot.
+static std::vector<OvlDownloadGame> g_ovlDownloadGames;
+static std::map<const LibrarySource*, std::string> g_ovlDownloadAccounts;
+static ghguidedl::Cursor g_ovlDownloadCursor;
+static std::weak_ptr<LuiTransferJob> g_ovlDownloadLastSettled;
+static std::wstring g_ovlDownloadFeedback;
+static ULONGLONG g_ovlDownloadFeedbackUntil = 0, g_ovlDownloadRefreshAt = 0;
+struct OvlDownloadTile {
+    uint32_t app = 0;
+    std::wstring label;
+    com_ptr<ID3D11Texture2D> idle, focus;
+};
+struct OvlDownloadFrame {
+    std::array<OvlDownloadTile, ghguidedl::Visible> games;
+    int selected = 0;
+    bool ready = true;
+    std::wstring message;
+    com_ptr<ID3D11Texture2D> status;
+};
+static std::mutex g_ovlDownloadFrameMu;
+static std::shared_ptr<const OvlDownloadFrame> g_ovlDownloadFrame;
+
+static void OverlayPrepareDownloads(const std::vector<LauncherItem>& all, uint32_t playing)
+{
+    // This is the last signed-in enumeration before guest startup. A console
+    // with a large library keeps lightweight rows; textures are made on demand.
+    std::unordered_set<uint32_t> eligible(g_luiArtOwned.begin(), g_luiArtOwned.end());
+    for (const auto& it : all)
+        if (it.kind == LauncherItem::kLaunch && !it.incomplete && strcmp(it.source, "custom"))
+            eligible.erase(it.app);
+    g_ovlDownloadGames.clear();
+    g_ovlDownloadAccounts.clear();
+    for (const auto& it : all) {
+        if (!ghguidedl::Eligible(it.app, playing, eligible.contains(it.app),
+            it.kind == LauncherItem::kAcquire, it.incomplete, it.acq && it.acq->acquire,
+            !strcmp(it.source, "custom"))) continue;
+        auto [account, unseen] = g_ovlDownloadAccounts.try_emplace(it.acq);
+        if (unseen) (void)LuiBackgroundProvider(it, account->second);
+        if (account->second.empty()) continue;
+        g_ovlDownloadGames.push_back({it.app, it.display, it.acq, it.incomplete});
+        eligible.erase(it.app);
+    }
+    std::sort(g_ovlDownloadGames.begin(), g_ovlDownloadGames.end(), [](const auto& a, const auto& b) {
+        const int order = _wcsicmp(a.name.c_str(), b.name.c_str());
+        return order ? order < 0 : a.app < b.app;
+    });
+    g_ovlDownloadCursor = {};
+    g_ovlDownloadLastSettled.reset();
+    g_ovlDownloadFeedback.clear();
+    g_ovlDownloadRefreshAt = 0;
+    std::lock_guard lock(g_ovlDownloadFrameMu);
+    g_ovlDownloadFrame.reset();
+}
+
+static void OverlayDownloadTick(int step, bool start, bool open);
+#endif
 static void OverlayDraw();
 static void OverlayRefreshProfRows();
 static void OverlayRefreshLayRows();
@@ -6300,6 +6370,27 @@ static void OverlayTick()
         return;
     }
 
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (g_ovlPage == kOvlDownloads) {
+        if (pressed & XINPUT_GAMEPAD_B) {
+            g_ovlPage = kOvlMenu;
+        } else {
+            const bool up = (pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate);
+            const bool down = (pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate);
+            if (up || down) g_ovlLastNav = now;
+            OverlayDownloadTick(int(down) - int(up), (pressed & XINPUT_GAMEPAD_A) != 0, false);
+        }
+        OverlayDraw();
+        return;
+    }
+    if (g_ovlPage == kOvlMenu && (pressed & XINPUT_GAMEPAD_X)) {
+        OverlayDownloadTick(0, false, true);
+        g_ovlPage = kOvlDownloads;
+        OverlayDraw();
+        return;
+    }
+#endif
+
     // menu
     if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) {
         if (g_ovlSel > 0) g_ovlSel--;
@@ -6714,6 +6805,91 @@ static bool OverlayBakeRowAny(const wchar_t* name, bool on, com_ptr<ID3D11Textur
     return OverlayGdiBakeRow(name, on, out);
 }
 
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+static void OverlayDownloadTick(int step, bool start, bool open)
+{
+    const ULONGLONG now = GetTickCount64();
+    if (!open && !step && !start && now < g_ovlDownloadRefreshAt) return;
+    g_ovlDownloadRefreshAt = now + 750;
+    auto& games = g_ovlDownloadGames;
+    auto& cursor = g_ovlDownloadCursor;
+    const auto job = g_luiTransfer.Current();
+    bool busy = false, catalogChanged = false;
+    if (job) {
+        const auto result = job->Read().first;
+        busy = result == ghdownload::Result::Running;
+        if (!busy && g_ovlDownloadLastSettled.lock() != job) {
+            g_ovlDownloadLastSettled = job;
+            // The job remains current until another starts. Remember completed
+            // installs and partial retries across guide closes during this game.
+            auto it = std::find_if(games.begin(), games.end(), [&](const auto& g) { return g.app == job->app; });
+            if (it != games.end()) {
+                catalogChanged = true;
+                if (result == ghdownload::Result::Installed) {
+                    const auto index = static_cast<int>(it - games.begin());
+                    games.erase(it);
+                    if (cursor.Removing(index)) start = false;
+                } else {
+                    it->resume = true;
+                }
+            }
+        }
+    }
+    cursor.Move(step, static_cast<int>(games.size()));
+    if (start && !games.empty()) {
+        const auto& row = games[cursor.selected];
+        LuiStartDl result = LuiStartDl::Busy;
+        if (!busy && row.app != g_launcherSelectedApp) {
+            LauncherItem item;
+            item.app = row.app;
+            item.acq = row.source;
+            item.display = row.name;
+            item.incomplete = row.resume;
+            item.kind = row.resume ? LauncherItem::kLaunch : LauncherItem::kAcquire;
+            result = LuiStartTransfer(std::move(item), row.resume, g_ovlDownloadAccounts.at(row.source));
+        }
+        switch (result) {
+        case LuiStartDl::Started: g_ovlDownloadFeedback.clear(); break;
+        case LuiStartDl::Busy: g_ovlDownloadFeedback = L"A download is already running"; break;
+        case LuiStartDl::Unsupported: g_ovlDownloadFeedback = L"Open Packages to check Steam sign-in"; break;
+        case LuiStartDl::Failed: g_ovlDownloadFeedback = L"Could not start this download"; break;
+        }
+        g_ovlDownloadFeedbackUntil = now + 3000;
+    }
+    auto message = !g_ovlDownloadFeedback.empty() && now < g_ovlDownloadFeedbackUntil ?
+        g_ovlDownloadFeedback : LuiTransferStatus(games.empty() ? L"No owned games to install" : L"");
+    std::shared_ptr<const OvlDownloadFrame> previous;
+    { std::lock_guard lock(g_ovlDownloadFrameMu); previous = g_ovlDownloadFrame; }
+    if (!open && !step && !start && !catalogChanged && previous && previous->ready &&
+        previous->message == message) return;
+    auto frame = std::make_shared<OvlDownloadFrame>();
+    frame->selected = cursor.selected - cursor.first;
+    frame->message = std::move(message);
+    if (!frame->message.empty()) {
+        if (previous && frame->message == previous->message) frame->status = previous->status;
+        if (!frame->status) OverlayBakeRowAny(frame->message.c_str(), false, frame->status);
+        frame->ready = static_cast<bool>(frame->status);
+    }
+    for (int slot = 0; slot < ghguidedl::Visible && cursor.first + slot < static_cast<int>(games.size()); ++slot) {
+        const auto& game = games[cursor.first + slot];
+        auto& tile = frame->games[slot];
+        tile.app = game.app;
+        tile.label = game.resume ? L"Resume   " + game.name : game.name;
+        if (previous) for (const auto& cached : previous->games) {
+            if (cached.app != tile.app || cached.label != tile.label) continue;
+            tile.idle = cached.idle;
+            tile.focus = cached.focus;
+            break;
+        }
+        if (!tile.idle) OverlayBakeRowAny(tile.label.c_str(), false, tile.idle);
+        if (!tile.focus) OverlayBakeRowAny(tile.label.c_str(), true, tile.focus);
+        if (!tile.idle || !tile.focus) frame->ready = false;
+    }
+    // A presenting thread can finish using the old textures outside the lock.
+    { std::lock_guard lock(g_ovlDownloadFrameMu); g_ovlDownloadFrame = std::move(frame); }
+}
+#endif
+
 static void OverlayRefreshFriendRows()
 {
     // After the guest is pumping Steam, persona names fill in. Rasterize via
@@ -7079,6 +7255,15 @@ static void OverlayBakePanels()
             }
         }
     }
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlDownloadsChrome)) {
+        static const GhUiHint hints[] = {
+            { GH_GLYPH_A, L"Install or resume" }, { GH_GLYPH_UPDOWN, L"Scroll" }, { GH_GLYPH_B, L"Back" },
+        };
+        OverlayPaintListChrome(L"Downloads  ·  owned games", hints, 3);
+        ++ok;
+    }
+#endif
     if (OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlProfilesChrome)) {
         OverlayPaint p;
         GhUiGuideProfilesChrome();
@@ -7436,6 +7621,9 @@ static void OverlayBlit(ID3D11Resource* dst)
         focusTop = 148 + 80 * s;
         focusHeight = 72;
     } else if (g_ovlPage == kOvlProfiles) src = g_lui.ovlProfilesChrome.get();
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    else if (g_ovlPage == kOvlDownloads) src = g_lui.ovlDownloadsChrome.get();
+#endif
     else if (g_ovlPage == kOvlLayout)   src = g_lui.ovlLayoutChrome.get();
     else if (g_ovlPage == kOvlOptions)  src = g_lui.ovlOptionsChrome.get();
     else if (g_ovlPage == kOvlBind)     src = g_lui.ovlBindChrome.get();
@@ -7484,6 +7672,22 @@ static void OverlayBlit(ID3D11Resource* dst)
                 (UINT)(px + 28), (UINT)(py + 424), 0, status, 0, nullptr);
     }
 
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (!g_ovlConfirm && g_ovlPage == kOvlDownloads) {
+        std::shared_ptr<const OvlDownloadFrame> frame;
+        { std::lock_guard lock(g_ovlDownloadFrameMu); frame = g_ovlDownloadFrame; }
+        if (frame) {
+            for (int slot = 0; slot < ghguidedl::Visible; ++slot) {
+                const auto& tile = frame->games[slot];
+                if (!tile.app) continue;
+                copyItem(tile.idle.get(), tile.focus.get(), static_cast<int>(tile.app), slot == frame->selected,
+                         px + (int)kOvlRowX, py + (int)kOvlRowY0 + slot * (int)kOvlRowH, kOvlRowW, kOvlRowPh);
+            }
+            if (frame->status) g_gfx.d11ctx->CopySubresourceRegion(dst, 0, px + (int)kOvlRowX,
+                py + (int)kOvlRowY0 + ghguidedl::Visible * (int)kOvlRowH, 0, frame->status.get(), 0, nullptr);
+        }
+    }
+#endif
     if (!g_ovlConfirm && g_ovlPage == kOvlFriends && !g_ovlFriends.empty()) {
         int n = (int)g_ovlFriends.size();
         int last = g_ovlFriendScroll + kOvlFriendVis;
@@ -8970,6 +9174,9 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                     Diag("LAUNCHER play from the browser id=" + rid);
                     g_launcherSelectedApp = 0;
                     g_launcherSelectedName = it.display;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+                    OverlayPrepareDownloads(all, 0);
+#endif
                     PickerOskHide();
                     return it.guest;
                 }
@@ -9304,6 +9511,9 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             LuiWorkshopSync(it);
             g_launcherSelectedApp = it.app;
             g_launcherSelectedName = it.display;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+            OverlayPrepareDownloads(all, it.app);
+#endif
             PickerOskHide();
             return it.guest;
         }
