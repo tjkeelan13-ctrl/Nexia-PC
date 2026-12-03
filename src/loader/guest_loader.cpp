@@ -1434,13 +1434,17 @@ static BOOL WINAPI Bed_WaitNamedPipeW(LPCWSTR name, DWORD ms)
     return WaitNamedPipeW(GhPipeLocal(name, local) ? local.c_str() : name, ms);
 }
 
+static std::wstring GhResolveGuestFilePath(const wchar_t* name)
+{
+    const std::wstring redirected = name ? RedirectDriveRootSave(name) : L"";
+    return MapToReal(redirected.empty() ? name : redirected.c_str());
+}
+
 static HANDLE WINAPI Bed_CreateFileW(LPCWSTR name, DWORD acc, DWORD share, LPSECURITY_ATTRIBUTES sa,
                                      DWORD disp, DWORD flags, HANDLE tmpl){
     std::wstring pipe;
     if (GhPipeLocal(name, pipe)) return CreateFileW(pipe.c_str(), acc, share, sa, disp, flags, tmpl);
-    std::wstring mapped = name ? RedirectDriveRootSave(name) : L"";
-    const wchar_t* use = mapped.empty() ? name : mapped.c_str();
-    std::wstring real = MapToReal(use);
+    std::wstring real = GhResolveGuestFilePath(name);
     if (GhHidePsoCache(real, acc) || GhHideCrashpad(real) || GhHideSymbolProbe(real, acc)){
         VfsTrace("CreateFileW[HIDDEN]", name, real);
         SetLastError(ERROR_FILE_NOT_FOUND);
@@ -1785,9 +1789,8 @@ static BOOL WINAPI Hook_MoveFileExW(LPCWSTR a, LPCWSTR b, DWORD flags)
     LPCWSTR pb = rb.empty() ? b : rb.c_str();
     if ((!ra.empty() || !rb.empty()) && pb) {
         EnsureParentOf(pb);
-        static int n=0; if(++n<=10) Diag(std::string("HOOK MoveFileExW ") +
-            (a?std::string(std::wstring(a).begin(),std::wstring(a).end()):"") + " -> " +
-            (pb?std::string(std::wstring(pb).begin(),std::wstring(pb).end()):""));
+        static std::atomic<unsigned> reports{0};
+        if (reports.fetch_add(1, std::memory_order_relaxed) < 10) Diag("HOOK MoveFileExW redirected save");
     }
     if (!g_realMoveFileExW) return FALSE;
     return g_realMoveFileExW(pa, pb, flags);

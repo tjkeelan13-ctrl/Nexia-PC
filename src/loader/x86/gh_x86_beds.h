@@ -4191,7 +4191,7 @@ inline void RegisterStdBeds(Machine& m)
     // Beds for the same reason as the opens below: a failed delete is logged.
     // Files go through the loader's VFS beds, as a 64-bit guest's do; a create
     // through the VFS and a delete around it name two different files.
-    FileCommitBeds<MapToReal>::Register(R);
+    FileCommitBeds<GhResolveGuestFilePath>::Register(R);
     GH_X86_BED(R, "kernel32.dll", "DeleteFileA", 4,
         [](Machine&, const uint32_t* a) -> uint64_t {
             const char* p = (const char*)(uintptr_t)a[0];
