@@ -20,7 +20,7 @@ static GhTitle* g_title=nullptr;
 static bool g_customRun=false,g_overlayOpen=false,g_guestRunning=true,g_padConnected=true,g_synSticky=false;
 static bool g_vkDown[256]{},g_kmActive=false;
 static LONG g_kmCurX=0,g_kmCurY=0,g_winW=1280,g_winH=720;
-static std::atomic<bool> g_kmRemapOn{},g_kmPadPointer{},g_guestInputReady{},g_guestCursorNull{};
+static std::atomic<bool> g_kmRemapOn{},g_kmPadPointer{},g_guestInputReady{},g_guestCursorNull{},g_guestCursorReported{};
 static std::atomic<int> g_guestCursorCount{};
 static std::wstring g_guestRootDir;
 static std::mutex g_kmMutex,g_padMutex;
@@ -42,8 +42,8 @@ static std::vector<KeyEvent> events;
 static std::vector<unsigned> rawDown;
 static void KM_Push(UINT msg,WPARAM vk,LPARAM) { events.push_back({msg,UINT(vk)}); }
 static void PushRawKeyboard(USHORT vk,USHORT,bool down,bool) { if (down) rawDown.push_back(vk); }
-static int mouse=0,wheel=0;
-static void ApplyMouseSample(unsigned buttons,short,short,short scroll) { mouse=buttons; wheel+=scroll; }
+static int mouse=0,wheel=0,lookX=0;
+static void ApplyMouseSample(unsigned buttons,short dx,short,short scroll) { mouse=buttons; wheel+=scroll; lookX+=dx; }
 #include "gh_input.h"
 
 static void launch(GhTitle& title) {
@@ -51,8 +51,8 @@ static void launch(GhTitle& title) {
     GhInputOnGuestStart(title.steamAppId,L".\\",L"game.exe");
     g_guestInputReady=true;
 }
-static void tick(WORD buttons=0,BYTE rt=0,SHORT lx=0) {
-    g_padState={}; g_padState.wButtons=buttons; g_padState.bRightTrigger=rt; g_padState.sThumbLX=lx;
+static void tick(WORD buttons=0,BYTE rt=0,SHORT lx=0,SHORT rx=0) {
+    g_padState={}; g_padState.wButtons=buttons; g_padState.bRightTrigger=rt; g_padState.sThumbLX=lx; g_padState.sThumbRX=rx;
     GhInputApply();
 }
 int wmain(int argc,wchar_t** argv)
@@ -92,6 +92,29 @@ int wmain(int argc,wchar_t** argv)
     assert(!mouse && !g_vkDown[VK_SPACE]);
     tick(XINPUT_GAMEPAD_DPAD_DOWN); tick(); tick(XINPUT_GAMEPAD_A);
     assert(!mouse && g_vkDown[VK_RETURN]); tick();
+    launch(gmod); tick(); tick(XINPUT_GAMEPAD_A); assert(mouse==1);
+    g_guestCursorReported=true;
+    tick(XINPUT_GAMEPAD_A); assert(!mouse && !g_vkDown[VK_RETURN] && !g_kmPadPointer);
+    tick(); tick(XINPUT_GAMEPAD_A); assert(!mouse && g_vkDown[VK_RETURN]);
+    tick();
+    tick(0,0,24000,-26000); assert(g_vkDown[VK_RIGHT] && !g_vkDown['D'] && !g_kmPadPointer && !lookX);
+    tick(); events.clear();
+    tick(XINPUT_GAMEPAD_LEFT_SHOULDER); assert(g_vkDown[VK_SHIFT] && g_vkDown[VK_TAB] && !wheel);
+    assert(events.size()==2 && events[0].vk==VK_SHIFT && events[1].vk==VK_TAB);
+    tick(); assert(!g_vkDown[VK_SHIFT] && !g_vkDown[VK_TAB]);
+    tick(XINPUT_GAMEPAD_RIGHT_THUMB); assert(!g_vkDown[VK_CONTROL] && g_kmPadPointer);
+    tick(); tick(XINPUT_GAMEPAD_A); assert(mouse==1 && !g_vkDown[VK_RETURN]);
+    tick(XINPUT_GAMEPAD_DPAD_LEFT); assert(!mouse && !g_kmPadPointer && g_vkDown[VK_LEFT]);
+    tick(); g_guestCursorNull=true; tick(); assert(!g_inputMenuFocus.active);
+    // Movement and camera sweeps in opposite directions must stay independent.
+    lookX=0;
+    for (int i=0;i<12;++i) {
+        const int before=lookX;
+        Sleep(8); tick(0,0,-24000,28000);
+        assert(g_vkDown['A'] && !g_vkDown['D'] && lookX>=before && g_inputFastAim);
+    }
+    assert(lookX>0);
+    tick(); assert(!g_vkDown['A'] && !g_inputFastAim);
     GhInputScope player{70,true,2};
     assert(player.Store("builtin-off",false) && player.Activate());
     launch(hl); assert(!g_kmRemapOn && g_inputPlayer==2 && !GhInputFilterMerged());

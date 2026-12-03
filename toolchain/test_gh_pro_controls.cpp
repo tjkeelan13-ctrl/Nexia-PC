@@ -55,20 +55,29 @@ static void TestChords()
 static void TestMenuTransitions()
 {
     MenuFocus menu;
-    const auto a=Bit(0), up=Bit(8);
-    menu.Update(true,false,a|up,up);
-    assert(menu.active && menu.blockedFace==a);
+    const auto a=Bit(0), up=Bit(8), r3=Bit(7);
     menu.Update(true,false,0,0);
-    assert(menu.active && !menu.blockedFace);
+    assert(!menu.active); // the initial synthetic cursor is not proof of a menu
+    menu.Update(true,false,a|up,up);
+    assert(menu.active && menu.blockedButtons==a);
+    menu.Update(true,false,0,0);
+    assert(menu.active && !menu.blockedButtons);
     menu.Update(true,false,a,a);
-    assert(menu.active && !menu.blockedFace);
+    assert(menu.active && !menu.blockedButtons);
     menu.Update(false,false,a,0);
-    assert(!menu.active && menu.blockedFace==a);
+    assert(!menu.active && menu.blockedButtons==a);
     menu.Update(false,false,0,0);
-    menu.Update(true,false,up,up);
-    assert(menu.active);
     menu.Update(true,true,0,0);
-    assert(!menu.active && !menu.blockedFace);
+    assert(menu.active); // the game showed its menu
+    menu.Update(true,true,r3,r3);
+    assert(!menu.active && menu.blockedButtons==r3);
+    menu.Update(true,true,r3,0);
+    assert(!menu.active);
+    menu.Update(true,true,up,up);
+    assert(menu.active);
+    assert(MenuStickDirection(-15000,200)==0);
+    assert(MenuStickDirection(-18000,17000)==Bit(10));
+    assert(MenuStickDirection(17000,18000)==up);
 }
 
 static void TestProfileScopes()

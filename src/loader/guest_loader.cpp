@@ -35805,6 +35805,7 @@ static std::atomic<bool> g_kmPadPointer{false};
 static std::atomic<bool> g_guestInputReady{false};
 static volatile bool     g_guestRunning = false;
 static void GhInputApply();
+static bool GhInputFilterMerged();
 static void GhInputReleaseAll();
 static void GhInputOnGuestStart(uint32_t app, const wchar_t* guestDir, const std::wstring& guest);
 static std::atomic<bool> g_guestUserQuit{false};  // skip SESSION ENDED splash
@@ -36005,6 +36006,7 @@ static void PushRawFromButtons(int buttons, int prev, int wheel, LONG dx, LONG d
 // The guest's cursor visibility, kept by Bed_ShowCursor/Bed_SetCursor below.
 static std::atomic<int>  g_guestCursorCount{0};
 static std::atomic<bool> g_guestCursorNull{false};
+static std::atomic<bool> g_guestCursorReported{false};
 
 // Stamp the cursor into `dst` (the live back buffer) at the current cursor pos.
 // No pipeline state is touched (CopySubresourceRegion only), so the guest's D3D
@@ -36425,7 +36427,10 @@ static bool FillInjectedMsg(LPMSG m, HWND h = nullptr, UINT mn = 0, UINT mx = 0,
         if (owner && owner != GetCurrentThreadId()) return false;
     }
     const bool remove = (flags & PM_REMOVE) != 0;
-    const bool scan = (mn || mx) && g_nexiaFilteredPump.load(std::memory_order_relaxed);
+    bool scan = (mn || mx) && g_nexiaFilteredPump.load(std::memory_order_relaxed);
+#ifdef GH_LAUNCHER
+    scan = scan || ((mn || mx) && GhInputFilterMerged());
+#endif
     const ghinjected::Filter filter{ reinterpret_cast<uintptr_t>(h), reinterpret_cast<uintptr_t>(kFakeHwnd), mn, mx };
     // #199 bit 16. Activation is Unity's, and cell B measured what it costs
     // Tsushima: fired at the first pump call it takes appused 4.59 -> 4.97 GiB
@@ -38010,7 +38015,6 @@ static GhWgiNavReadFn g_realWgiNavRead = nullptr;
 #ifdef GH_LAUNCHER
 static void GhInputMaskXInput(XINPUT_GAMEPAD* g);
 static void GhInputMaskWgi(GhWgiPadReading* out);
-static bool GhInputFilterMerged();
 #endif
 
 static bool GhPatchVtblSlot(void* obj, int slot, void* hook, void** origOut)
@@ -39655,9 +39659,14 @@ static BOOL  WINAPI Bed_SetCursorPos(int x, int y){
 // stamps, as Windows would hide the real cursor. Source in particular sets a NULL
 // cursor for mouse-look and an arrow in its menus; the stamp used to sit on screen
 // through gameplay, pinned to an edge.
-static int   WINAPI Bed_ShowCursor(BOOL show){ return g_guestCursorCount += show ? 1 : -1; }
+static int   WINAPI Bed_ShowCursor(BOOL show){
+    const int count = g_guestCursorCount += show ? 1 : -1;
+    g_guestCursorReported.store(true);
+    return count;
+}
 static HCURSOR WINAPI Bed_SetCursor(HCURSOR c){
     const bool was = g_guestCursorNull.exchange(c == nullptr);
+    g_guestCursorReported.store(true);
     static HCURSOR last = nullptr;
     HCURSOR prev = was ? nullptr : last;
     last = c;
@@ -55918,7 +55927,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 { UiStep _s("GhAudioTick");      GhAudioTick();      }
                 { UiStep _s("GhKeepAlivePresent"); GhKeepAlivePresent(); }   // #165
                 (void)&PollPointerOnUi;
-                Sleep(20);
+                Sleep(g_inputFastAim ? 8 : 20);
             }
             // The worker publishes its outcome before setting g_guestDone.
             // Persist it before audio shutdown, TLS detach or image cleanup:

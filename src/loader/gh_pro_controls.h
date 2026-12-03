@@ -119,20 +119,37 @@ private:
     bool sampled{};
 };
 
-// Keep A held across a menu transition from becoming a new click in gameplay.
+// Only the game can report menu focus. Once a visible cursor is reported,
+// select with the pad by default. A deliberate R3 press toggles the fallback
+// pointer. Ordinary right-stick drift or camera motion never changes the mode.
 struct MenuFocus {
-    bool active{};
-    uint16_t blockedFace{};
-    void Update(bool enabled, bool pointerMoved, uint16_t singles, uint16_t justPressed)
+    bool active{}, visible{};
+    uint16_t blockedButtons{};
+    void Update(bool eligible, bool cursorReported, uint16_t singles, uint16_t pressed)
     {
         constexpr uint16_t directions = Bit(8)|Bit(9)|Bit(10)|Bit(11);
-        constexpr uint16_t faces = Bit(0)|Bit(1);
-        const bool next = enabled && !pointerMoved && (active || (justPressed & directions));
-        blockedFace &= singles;
-        if (next!=active) blockedFace |= singles & faces;
+        constexpr uint16_t shared = Bit(0)|Bit(1)|Bit(4)|Bit(5)|Bit(7)|directions;
+        const bool nextVisible = eligible && (cursorReported || visible || (pressed & directions));
+        bool next = nextVisible && (!visible || active);
+        if (nextVisible && (pressed & Bit(7))) next = !next;
+        if (nextVisible && (pressed & directions)) next = true;
+        blockedButtons &= singles;
+        if (next != active || visible != nextVisible)
+            blockedButtons |= singles & ~pressed & shared;
+        if (nextVisible && (pressed & Bit(7))) blockedButtons |= Bit(7);
+        visible = nextVisible;
         active = next;
     }
 };
+
+// A diagonal on the stick should move one menu item per step. D-pad input
+// uses the game's four explicit directions. Preserve the full stick in play.
+inline uint16_t MenuStickDirection(int x, int y)
+{
+    if ((std::max)(std::abs(x),std::abs(y)) < 16000) return 0;
+    if (std::abs(x) > std::abs(y)) return x < 0 ? Bit(10) : Bit(11);
+    return y < 0 ? Bit(9) : Bit(8);
+}
 
 constexpr int WheelStep = 120;
 constexpr int16_t WheelDelta(int16_t ticks)
