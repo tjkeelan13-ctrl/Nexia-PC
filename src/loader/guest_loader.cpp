@@ -55383,12 +55383,18 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
         Diag("STAGE=app_activated");
 #ifdef GH_LAUNCHER
         LuiDiagnosticsStart();
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+        LuiCrashCollectionStart();
+#endif
         GhRestoreSessionOutcome();
         g_nexiaPadRosterEnabled.store(LuiFeatureOptIn(L"gh_nexia_pad_roster.txt", "GH_NEXIA_PAD_ROSTER"), std::memory_order_relaxed);
         g_uiThreadId = GetCurrentThreadId();
 #endif
         CoreWindow window = CoreWindow::GetForCurrentThread();
         window.Activate();
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+        LuiCrashCollectionAfterSession();   // recover an eligible previous run after activation
+#endif
         // #165. Ghost of Tsushima is killed ~45 s after launch, and for the ~17 s
         // before that the WHOLE process is frozen: 0% CPU at every WDP poll, a
         // frozen working set, no new diag bytes, byte-identical HDMI captures --
@@ -55721,6 +55727,9 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             NeutralizePreviousGuest();
             observeSessionFrame();
             const auto sessionOutcome = GhPublishSessionOutcome();
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            LuiCrashCollectionAfterSession();
+#endif
             const bool modRun = g_modsArmedRun;
             const bool modBad = modRun && !g_guestUserQuit &&
                 (g_guestCrashed || g_guestExitCode != 0 || !g_guestFailWhy.empty());
