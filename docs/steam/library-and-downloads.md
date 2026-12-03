@@ -70,9 +70,11 @@ Rates use decimal units and a rolling window of about two seconds. The screen sh
 
 ### Background transfers
 
-The experimental launcher runs one game install or resume at a time. Its progress screen remains available while browsing the library. Launching another Steam game can briefly wait for Steam to finish authorizing the download. Once the downloader has the manifests and keys it releases its Steam session and downloads the game data from the CDN. The downloading title stays locked against play, verify and uninstall until the worker finishes.
+The packaged Steam provider runs up to two game installs or resumes concurrently while Nexia is active. Additional requests wait in order, up to 16 running and queued games combined. Each game has its own progress, destination and stop action. Open the game from Installed to inspect its transfer. Press **X** to stop only that game. The downloading game stays locked against play, verify and uninstall until its worker has finished.
 
-If the launcher restarts mid-transfer, it restores the request only after the same signed-in account reports ownership. An explicit stop or sign-out cancels automatic recovery. Xbox can suspend or terminate the launcher when leaving Nexia. Downloads require Nexia to be running. The Windows loopback test checks a real file transfer while a separate foreground activity advances. Simultaneous live Steam sessions, network and disk contention, and UWP lifecycle behavior still require Series X hardware testing.
+Steam metadata sign-ins take turns while obtaining the manifests and keys. Starting an installed Steam game can briefly wait for that step. Each download closes its metadata session before independent CDN reads and disk writes continue. Space checks allow for data the other job still needs to write to the same drive.
+
+If the launcher restarts, it checks each pending request against the signed-in account and its owned library. An explicit stop removes that game's recovery request. Sign-out clears them all. Xbox can suspend Nexia when another Xbox application takes over. The Windows loopback fixture exercises two simultaneous installs with different data at identical relative filenames, and checks their separate completion markers. Live Steam service behavior, network and storage contention and Xbox suspension still require Series X testing.
 
 ### Steps
 

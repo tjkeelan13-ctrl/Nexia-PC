@@ -253,6 +253,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(init(&host, GH_ADDON_ABI, &api) == 0);
     assert(GH_ADDON_HAS(&api, reportsDownloadIo));
     assert(GH_ADDON_HAS(&api, backgroundGameDownloads));
+    assert(GH_ADDON_HAS(&api, simultaneousGameDownloads));
     assert(ghsteamlib::ConfigureBundledApi(api));
     wchar_t label[128]{};
     assert(api.account(label, 128) == 0);

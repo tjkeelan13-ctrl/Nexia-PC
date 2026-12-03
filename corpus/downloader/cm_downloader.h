@@ -12,6 +12,7 @@
 // Requires linking: winhttp.lib ws2_32.lib bcrypt.lib + a zlib inflate subset,
 // and zstd.exe / 7za.exe reachable via CreateProcess (the loader's surrogate).
 #pragma once
+#include <mutex>
 #ifndef GH_CM_DOWNLOADER_H
 #define GH_CM_DOWNLOADER_H
 
@@ -99,13 +100,21 @@ inline int file_write_prio(const std::string& name){
     if(dot && _stricmp(dot,".dll")==0) return 2;
     return 3;
 }
+// Keep the legacy single-file diagnostic coherent when two titles transfer.
+inline std::mutex g_traceMutex;
+inline uint64_t g_traceGeneration = 0;
+inline thread_local uint64_t g_traceOwner = 0;
 inline void trace_exe_reset(){
+    std::lock_guard lock(g_traceMutex);
+    g_traceOwner = ++g_traceGeneration;
     std::wstring p=gh_tmp(L"gh_exe_trace.txt");
     HANDLE h=CreateFileW(p.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(h!=INVALID_HANDLE_VALUE) CloseHandle(h);
 }
 inline void trace_exe(const std::string& line){
     ghlog_always(line);
+    std::lock_guard lock(g_traceMutex);
+    if (g_traceOwner != g_traceGeneration) return;
     std::wstring p=gh_tmp(L"gh_exe_trace.txt");
     HANDLE h=CreateFileW(p.c_str(),FILE_APPEND_DATA,FILE_SHARE_READ,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(h!=INVALID_HANDLE_VALUE){
@@ -986,6 +995,7 @@ inline uint64_t folder_bytes(const std::wstring& dir){
     uint64_t n=0; WIN32_FIND_DATAW fd; HANDLE f=FindFirstFileW((dir+L"\\*").c_str(),&fd);
     if(f==INVALID_HANDLE_VALUE) return 0;
     do { if(!wcscmp(fd.cFileName,L".")||!wcscmp(fd.cFileName,L"..")) continue;
+        if(fd.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) continue;
         if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) n+=folder_bytes(dir+L"\\"+fd.cFileName);
         else n+=((uint64_t)fd.nFileSizeHigh<<32)|fd.nFileSizeLow; } while(FindNextFileW(f,&fd));
     FindClose(f); return n;
@@ -993,8 +1003,58 @@ inline uint64_t folder_bytes(const std::wstring& dir){
 // Free space DownloadApp leaves on the games drive (Tsushima's spill file and the
 // Workshop live there too).
 inline uint64_t g_dlReserve = 2ull << 30;
+// Charge growing install trees against the same volume's free space. The check
+// and registration are one operation even when two downloads finish metadata together.
+class InstallSpace {
+    inline static std::mutex mutex;
+    inline static std::vector<const InstallSpace*> active;
+    std::vector<std::pair<std::wstring, uint64_t>> files;
+    wchar_t drive = 0;
+
+    uint64_t Needed() const {
+        uint64_t remaining = 0;
+        for (const auto& file : files) {
+            WIN32_FILE_ATTRIBUTE_DATA info{};
+            uint64_t used = 0;
+            if (GetFileAttributesExW(file.first.c_str(), GetFileExInfoStandard, &info) &&
+                !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
+                                            FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED)))
+                used = (uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+            const auto missing = file.second - (std::min)(file.second, used);
+            if (UINT64_MAX - remaining < missing) return UINT64_MAX;
+            remaining += missing;
+        }
+        return remaining;
+    }
+public:
+    void Add(std::wstring path, uint64_t size) {
+        if (size) files.emplace_back(std::move(path), size);
+    }
+    bool Reserve(const std::wstring& parent, uint64_t& need, uint64_t& available, bool& measured) {
+        drive = parent.size() > 1 && parent[1] == L':' ? towupper(parent[0]) : 0;
+        std::lock_guard lock(mutex);
+        need = Needed();
+        uint64_t claimed = 0;
+        for (const auto* other : active) {
+            if (drive && other->drive && drive != other->drive) continue;
+            const auto remaining = other->Needed();
+            claimed += (std::min)(UINT64_MAX - claimed, remaining);
+        }
+        ULARGE_INTEGER space{};
+        measured = GetDiskFreeSpaceExW(parent.c_str(), &space, nullptr, nullptr) != 0;
+        available = space.QuadPart;
+        if (measured && (available < g_dlReserve || available - g_dlReserve < claimed ||
+            available - g_dlReserve - claimed < need)) return false;
+        active.push_back(this);
+        return true;
+    }
+    ~InstallSpace() {
+        std::lock_guard lock(mutex);
+        active.erase(std::remove(active.begin(), active.end(), this), active.end());
+    }
+};
 // Depots DownloadApp leaves out (the title config's steamSkipDepots, set by the add-on).
-inline std::vector<uint32_t> g_dlSkipDepots;
+inline thread_local std::vector<uint32_t> g_dlSkipDepots;
 inline void mkdirs(const std::wstring& path){ std::wstring cur; for(size_t i=0;i<path.size();i++){ wchar_t c=path[i]; cur+=c; if(c==L'\\'||c==L'/') CreateDirectoryW(cur.c_str(),NULL); } }
 inline bool ensure_manifest_directory(const std::wstring& path) {
     mkdirs(path + L"\\");
@@ -1630,16 +1690,28 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
 
     // Space check before writing anything: the whole app must fit, less what a resume
     // already has on disk, with g_dlReserve left over. Each depot's size is logged.
+    InstallSpace spaceReservation;
     { uint64_t want=0;
-      for(auto& dw:work){ uint64_t b=0; for(auto& fe:dw.files) if(installable_file(fe)) b+=fe.size;
-          ghlog_always("depot "+std::to_string(dw.depot)+" bytes="+std::to_string(b)+" ("+std::to_string(b>>20)+" MB)"); want+=b; }
-      const uint64_t have=folder_bytes(outdir); const uint64_t need=want>have?want-have:0;
+      for (const auto& depot : work) {
+          uint64_t bytes = 0;
+          for (const auto& file : depot.files) {
+              if (!installable_file(file)) continue;
+              std::wstring relative = towide(file.name);
+              std::replace(relative.begin(), relative.end(), L'/', L'\\');
+              spaceReservation.Add(outdir + L"\\" + relative, file.size);
+              bytes += file.size;
+          }
+          ghlog_always("depot " + std::to_string(depot.depot) + " bytes=" + std::to_string(bytes));
+          want += bytes;
+      }
       std::wstring root=outdir; size_t cut=root.find_last_of(L"\\/"); if(cut!=std::wstring::npos) root.resize(cut+1);
-      ULARGE_INTEGER fr{}; const bool haveFree=GetDiskFreeSpaceExW(root.c_str(),&fr,nullptr,nullptr)!=0;
+      uint64_t need=0, freeBytes=0; bool haveFree=false;
+      bool fits=spaceReservation.Reserve(root,need,freeBytes,haveFree);
+      const uint64_t have=want>=need?want-need:0;
       ghlog_always("space app="+std::to_string(app)+" want="+std::to_string(want>>20)+"MB have="+std::to_string(have>>20)+
-                   "MB need="+std::to_string(need>>20)+"MB free="+(haveFree?std::to_string(fr.QuadPart>>20)+"MB":std::string("?"))+
+                   "MB need="+std::to_string(need>>20)+"MB free="+(haveFree?std::to_string(freeBytes>>20)+"MB":std::string("?"))+
                    " reserve="+std::to_string(g_dlReserve>>20)+"MB");
-      if(haveFree && need+g_dlReserve>fr.QuadPart){
+      if(!fits){
           report("storage full",0,0,totalFiles,need); trace_exe("END rc=-9 space"); return -9; } }
 
     // Pass 2: download every chunk across all depots, with a single global counter.
