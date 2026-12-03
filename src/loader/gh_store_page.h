@@ -41,11 +41,11 @@ struct LuiTitleView {
     void UpdateTransfer(GhUiModalVM& vm) {
         const auto now = GetTickCount64();
         const auto frame = LuiDisplayTransfer(transfer, now);
-        const int percent = static_cast<int>(frame.percent);
+        const int percent = ghdownload::PercentHundredths(frame.percent);
         tray.percent = static_cast<float>(frame.percent);
-        if (!nextTransferRefresh || percent != static_cast<int>(lastFrame.percent) ||
+        if (!nextTransferRefresh || percent != ghdownload::PercentHundredths(lastFrame.percent) ||
             frame.files != lastFrame.files || frame.total != lastFrame.total) {
-            tray.amount = std::to_wstring(percent) + L"%";
+            tray.amount = ghdownload::PercentLabel(percent);
             if (frame.total) tray.amount += L"  ·  " + std::to_wstring(frame.files) + L"/" +
                                            std::to_wstring(frame.total) + L" files";
         }

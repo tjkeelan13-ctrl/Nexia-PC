@@ -20,6 +20,13 @@ int main()
     constexpr size_t previousAddonSize = (previousAddonEnd + addonAlign - 1) / addonAlign * addonAlign;
     static_assert(offsetof(GhAddonApi, reportsDownloadIo) >= previousAddonSize);
 
+    GhHostApi beforePlan{};
+    beforePlan.downloadPayloadPlan = [](uint64_t) {};
+    beforePlan.size = offsetof(GhHostApi, steamMetadataFinished) + sizeof(GhHostApi::steamMetadataFinished);
+    assert(!GH_HOST_HAS(&beforePlan, downloadPayloadPlan));
+    beforePlan.size = sizeof(GhHostApi);
+    assert(GH_HOST_HAS(&beforePlan, downloadPayloadPlan));
+
     GhAddonApi addon{};
     addon.parallelGameDownloads = 1;
     addon.size = oldAddonSize;

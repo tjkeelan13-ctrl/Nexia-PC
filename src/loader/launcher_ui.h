@@ -1351,6 +1351,10 @@ struct LauncherDlProg {
     bool steamAcquire = false, hasTransferMetrics = false, hasDiskReadMetrics = false;
     ghdownload::SpeedMeter speeds;
     ghdownload::ProgressDisplay display;
+    std::optional<uint64_t> plannedPayloadBytes;
+    double PayloadPercent() const {
+        return ghdownload::PayloadPercent(percent, plannedPayloadBytes, bytes, fdone, ftot);
+    }
     ULONGLONG metricsAt = 0;
 };
 static LauncherDlProg g_dlProg;
@@ -1374,7 +1378,7 @@ static thread_local std::unique_lock<std::timed_mutex>* g_luiWorkerMetadata = nu
 static ghdownload::ProgressFrame LuiDisplayTransfer(const std::shared_ptr<LuiTransferJob>& job, uint64_t now)
 {
     return job->Present([&](ghdownload::Result state, LauncherDlProg& p) {
-        return p.display.Draw(state, job->stop.load(), p.percent, p.fdone, p.ftot, now, g_ghUiMotionEnabled);
+        return p.display.Draw(state, job->stop.load(), p.PayloadPercent(), p.fdone, p.ftot, now, g_ghUiMotionEnabled);
     });
 }
 
@@ -1455,7 +1459,7 @@ static LuiRemoteDl LuiRemoteTransfer()
             d.active = d.cancellable = true;
             d.app = job->app; d.name = ghrepo::Narrow(p.name);
             d.op = "install"; d.phase = ghrepo::Narrow(p.phase);
-            d.pct = std::clamp(p.percent, 0, 99); d.done = p.bytes; d.total = p.total;
+            d.pct = static_cast<int>(p.PayloadPercent()); d.done = p.bytes; d.total = p.total;
             d.rate = p.rate; d.eta = p.eta;
             return d;
         }
@@ -1489,7 +1493,7 @@ static void LuiDlTick()
     g_remDlPushed = now;
     std::lock_guard<std::mutex> lk(g_remDlMu);
     g_remDl.phase = ghrepo::Narrow(d.phase);
-    g_remDl.pct = d.percent; g_remDl.done = d.bytes; g_remDl.total = d.total;
+    g_remDl.pct = d.steamAcquire ? static_cast<int>(d.PayloadPercent()) : d.percent; g_remDl.done = d.bytes; g_remDl.total = d.total;
     g_remDl.rate = d.rate; g_remDl.eta = d.eta;
 }
 static std::wstring LuiEtaText(int eta)
@@ -1530,7 +1534,7 @@ static void LuiDrawProgress(const LauncherDlProg& d = g_dlProg, const ghdownload
                          ? L"Finishing" : d.phase.c_str());
     // Legacy foreground providers render only from callbacks. Show each
     // observed count immediately there, without scheduling extra repaints.
-    const double percent = shown ? shown->percent : std::clamp(d.percent, 0, d.steamAcquire ? 99 : 100);
+    const double percent = shown ? shown->percent : d.steamAcquire ? d.PayloadPercent() : std::clamp(d.percent, 0, 100);
     const int whole = static_cast<int>(percent);
     vm.frac = static_cast<float>(percent / 100.0);
 
@@ -2534,6 +2538,12 @@ static bool LuiInitAddon(LuiAddon& a, const std::string& label)
     a.host.steamFastDownloads = []() -> int { return g_luiWorkerTransfer ? g_luiWorkerTransfer->fast : g_dlProg.fastSteamAcquire; };
     a.host.downloadMetrics = LuiAddonDownloadMetrics;
     a.host.downloadIoMetrics = LuiAddonDownloadIoMetrics;
+    a.host.downloadPayloadPlan = [](uint64_t bytes) {
+        if (g_luiWorkerTransfer)
+            g_luiWorkerTransfer->Update([&](auto& p) { p.plannedPayloadBytes = bytes; });
+        else if (LuiAddonUiLive("downloadPayloadPlan"))
+            g_dlProg.plannedPayloadBytes = bytes;
+    };
     a.host.steamMetadataFinished = [] {
         if (g_luiWorkerTransfer) {
             g_luiWorkerTransfer->metadataFinished = true;

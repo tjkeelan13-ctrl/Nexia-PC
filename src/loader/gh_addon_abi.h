@@ -103,6 +103,11 @@ typedef struct GhHostApi {
     /* The game acquire has released its authenticated CM connection. Remaining
      * work uses authorized CDN content, so the host may now start the game engine. */
     void (*steamMetadataFinished)(void);
+
+    /* Once the installable manifest is resolved, this is its full uncompressed
+     * file size, including already installed files, across all depots. Subsequent
+     * progressFiles.bytes is the cumulative payload confirmed for the same job. */
+    void (*downloadPayloadPlan)(uint64_t bytes);
 } GhHostApi;
 
 /* True when the host's struct carries field f (an older host leaves it out). */

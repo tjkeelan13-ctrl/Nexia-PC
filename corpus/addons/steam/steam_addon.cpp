@@ -501,7 +501,8 @@ static int Acquire(const GhAddonRow* row, int mode)
     if (reuseCdnConnection) Log("reusing the CDN connection for game chunks");
     int rc = ghdl::DownloadApp(row->app, dir, branch, c.token, c.sid, c.account, DlProgress, metrics,
                                verify, reuseCdnConnection, metrics,
-                               GH_HOST_HAS(g_host, steamMetadataFinished) ? g_host->steamMetadataFinished : nullptr);
+                               GH_HOST_HAS(g_host, steamMetadataFinished) ? g_host->steamMetadataFinished : nullptr,
+                               GH_HOST_HAS(g_host, downloadPayloadPlan) ? g_host->downloadPayloadPlan : nullptr);
     ghdl::g_cancelFn = nullptr;
     Scrub(c.token);
     if (rc != 0 && HostCancelled()) {
