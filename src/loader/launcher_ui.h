@@ -2465,7 +2465,8 @@ static bool GhReadBundledBlob(const std::wstring& wname, std::vector<uint8_t>& o
 static std::wstring GhSteamExePath()
 {
     const std::wstring d = GhSteamRuntimeDir();
-    if (d.empty() || d == std::wstring(kDevRoot) + ghsteamrt::kDirectory) return {};
+    if (d.empty() || d == std::wstring(kDevRoot) + ghsteamrt::kDirectory ||
+        d == std::wstring(kDevRoot) + ghsteamrt::kRepairDirectory) return {};
     const std::wstring p = d + L"steam.exe";
     return GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES ? std::wstring() : p;
 }
@@ -2870,6 +2871,7 @@ static bool LuiServiceProvided(const std::string& service)
 struct LuiSteamRuntime {
     std::wstring dir, shim;
     bool installed = false;
+    ghsteamrt::Failure failure = ghsteamrt::Failure::None;
 };
 
 #ifdef GH_PACKAGED_STEAM_LIBRARY
@@ -2879,13 +2881,12 @@ struct LuiRuntimePreparation {
     volatile LONG64 downloaded = 0;
     std::atomic<bool> fetching{false};
     LuiSteamRuntime result;
-    ghsteamrt::Failure failure = ghsteamrt::Failure::None;
 };
 
 static void LuiPrepareRuntime(LuiRuntimePreparation& job, const ghrepo::Config& cfg, const std::wstring& shim)
 {
     if (shim.empty() || GetFileAttributesW(shim.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        job.failure = ghsteamrt::Failure::Storage;
+        job.result.failure = ghsteamrt::Failure::BridgeMissing;
         return;
     }
     // Retain a valid registered package (including older separated providers).
@@ -2896,19 +2897,20 @@ static void LuiPrepareRuntime(LuiRuntimePreparation& job, const ghrepo::Config& 
         const auto dir = LuiVerifiedSteamDir(*installed);
         if (!dir.empty()) { job.result = {dir, shim, true}; return; }
     }
-    const auto cache = std::wstring(kDevRoot) + ghsteamrt::kDirectory;
+    std::wstring cache;
     auto c = cfg;
     c.cancel = &job.cancel;
     c.progDone = &job.downloaded;
-    job.failure = ghsteamrt::Prepare(cache, ghsteamrt::kLibraries, ghsteamrt::PreviousInstalls(c.addonRoot), job.cancel,
+    job.result.failure = ghsteamrt::PrepareRuntime(kDevRoot, ghsteamrt::kLibraries, ghsteamrt::PreviousInstalls(c.addonRoot), job.cancel,
         [&](const ghsteamrt::Member& member, const std::wstring& part) {
             job.fetching = true;
             std::string why;
-            if (ghrepo::FetchFrom(c, ghsteamrt::Source(member), part, why)) return true;
+            ghrepo::FetchProblem problem{};
+            if (ghrepo::FetchFrom(c, ghsteamrt::Source(member), part, why, &problem)) return ghsteamrt::Failure::None;
             if (!job.cancel) Diag("STEAMRT official download failed for " + std::string(member.name) + ": " + why);
-            return false;
-        });
-    if (job.failure == ghsteamrt::Failure::None) job.result = {cache, shim, true};
+            return ghsteamrt::FetchFailure(problem);
+        }, cache);
+    if (job.result.failure == ghsteamrt::Failure::None) job.result = {std::move(cache), shim, true};
 }
 
 #else
@@ -5548,23 +5550,27 @@ static bool LuiCheckOrPrepareSteamRuntime(LuiSteamRuntime& runtime)
     WORD previous = 0xffff;
     for (;;) {
         if (!working) {
-            working = std::make_shared<LuiRuntimePreparation>();
             try {
+                working = std::make_shared<LuiRuntimePreparation>();
                 std::thread([job = working, cfg, package] {
                     try {
                         LuiPrepareRuntime(*job, cfg, package.empty() ? L"" : package + L"steam_api64.dll");
-                    } catch (...) { job->failure = ghsteamrt::Failure::Storage; }
+                    } catch (const std::bad_alloc&) { job->result.failure = ghsteamrt::Failure::Memory; }
+                    catch (...) { job->result.failure = ghsteamrt::Failure::Worker; }
                     job->done.store(true);
                 }).detach();
-            } catch (...) { working.reset(); return false; }
+            } catch (...) {
+                working.reset();
+                runtime.failure = ghsteamrt::Failure::Worker;
+                return true;
+            }
         }
         if (working->done.load()) {
             auto finished = std::move(working);
             if (finished->cancel) continue;
             runtime = std::move(finished->result);
-            if (finished->failure != ghsteamrt::Failure::None)
-                Diag(finished->failure == ghsteamrt::Failure::Storage ?
-                     "STEAMRT setup needs writable development storage" : "STEAMRT setup could not verify official libraries");
+            if (runtime.failure != ghsteamrt::Failure::None)
+                Diag("STEAMRT " + LuiNarrow(ghsteamrt::SetupMessage(runtime.failure)));
             return true;
         }
         if (LuiPadPressed(previous) & XINPUT_GAMEPAD_B) {
@@ -5625,7 +5631,8 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
                 changed = !n || n >= 32768 || _wcsicmp(ghsteamlib::RuntimePathKey(previous).c_str(), shimKey.c_str());
             }
         }
-        const auto route = ghsteamlib::CheckPlay(steam, required, !runtime.shim.empty(), changed);
+        const auto route = ghsteamlib::CheckPlay(steam, required, !runtime.shim.empty(), changed, false,
+                                                 runtime.failure != ghsteamrt::Failure::None);
         if (route == RuntimeRoute::Restart) return LuiRecoverSteamForPlay(guest, steamRestarted);
         if (route != RuntimeRoute::Play) {
             GhUiModalVM vm;
@@ -5638,8 +5645,8 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
             vm.note.set(runtime.installed ? L"Open Updates, remove the damaged runtime, then install Steam again."
                                             : L"Open Steam in Updates to install the runtime.");
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-            vm.body.set(L"Steam runtime setup could not finish.");
-            vm.note.set(L"Check your connection to Valve and available development storage.");
+            vm.body.set(ghsteamrt::SetupMessage(runtime.failure));
+            vm.note.set(L"Retry reuses Steam files that already passed verification.");
             vm.addChoice(L"A  Retry setup");
 #else
             vm.addChoice(L"A  Open Updates");
@@ -5682,13 +5689,19 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
             GhUiModalVM vm;
             vm.overPage = false;
             vm.heading.set(L"Steam could not start");
-            vm.body.set(L"Reopen Nexia PC and check the Steam package.");
+            const auto detail = L"Windows could not load the Steam bridge (error " + std::to_wstring(error) + L").";
+            vm.body.set(detail.c_str());
+            vm.addChoice(L"A  Retry");
             vm.addChoice(L"B  Back");
             WORD prev = 0xffff;
-            do {
-                g_lui.dc->BeginDraw(); GhUiPageModal(vm); g_lui.dc->EndDraw(); LuiPresent(); Sleep(16);
-            } while (!(LuiPadPressed(prev) & XINPUT_GAMEPAD_B));
-            return false;
+            for (;;) {
+                g_lui.dc->BeginDraw(); GhUiPageModal(vm); g_lui.dc->EndDraw(); LuiPresent();
+                const WORD key = LuiPadPressed(prev);
+                if (key & XINPUT_GAMEPAD_B) return false;
+                if (key & XINPUT_GAMEPAD_A) break;
+                Sleep(16);
+            }
+            continue;
         }
         activeShim = shimKey; activeDir = dirKey; activeAccountGeneration = g_luiSteamAccountGeneration;
         PatchModuleForGuest(mod, "steam_api64.dll");

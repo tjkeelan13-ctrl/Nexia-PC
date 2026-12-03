@@ -4,6 +4,7 @@
 #include <cassert>
 
 int wmain(int argc, wchar_t** argv) {
+    using ghsteamrt::Failure;
     assert(argc >= 2);
     const std::wstring root = std::wstring(argv[1]) + L"\\";
     const auto cache = root + L"runtime\\";
@@ -18,6 +19,7 @@ int wmain(int argc, wchar_t** argv) {
         {"fixture-three.dll", 12, 6, 6, hash.c_str()}
     };
     assert(ghrepo::WriteFileAtomic(previous + L"fixture-one.dll", valid));
+    assert(SetFileAttributesW((previous + L"fixture-one.dll").c_str(), FILE_ATTRIBUTE_READONLY));
     const auto dirs = ghsteamrt::PreviousInstalls(root + L"packages\\");
     assert(dirs.size() == 1 && dirs[0] == previous);
     volatile LONG cancel = 0;
@@ -25,30 +27,53 @@ int wmain(int argc, wchar_t** argv) {
     bool corrupt = true;
     auto fetch = [&](const ghsteamrt::Member& m, const std::wstring& part) {
         ++calls;
-        return ghrepo::WriteFileAtomic(part, corrupt && m.offset == 12 ? "broken" : valid);
+        return ghrepo::WriteFileAtomic(part, corrupt && m.offset == 12 ? "broken" : valid) ? Failure::None : Failure::Storage;
     };
     auto setup = [&] { return ghsteamrt::Prepare(cache, files, dirs, cancel, fetch); };
-    using ghsteamrt::Failure;
-    assert(setup() == Failure::Download && calls == 2);
+    assert(setup() == Failure::Integrity && calls == 2);
+    assert(GetFileAttributesW((previous + L"fixture-one.dll").c_str()) & FILE_ATTRIBUTE_READONLY);
+    assert(!(GetFileAttributesW((cache + L"fixture-one.dll").c_str()) & FILE_ATTRIBUTE_READONLY));
     assert(GetFileAttributesW((cache + L"fixture-three.dll").c_str()) == INVALID_FILE_ATTRIBUTES);
     assert(GetFileAttributesW((cache + L"fixture-three.dll.part").c_str()) == INVALID_FILE_ATTRIBUTES);
     corrupt = false;
     assert(setup() == Failure::None && calls == 3);
     assert(setup() == Failure::None && calls == 3);  // subsequent update, no network
     assert(ghrepo::WriteFileAtomic(cache + L"fixture-two.dll", "broken"));
+    assert(SetFileAttributesW((cache + L"fixture-two.dll").c_str(), FILE_ATTRIBUTE_READONLY));
+    const auto interrupted = cache + L"fixture-two.dll.part";
+    assert(ghrepo::WriteFileAtomic(interrupted, "stale"));
+    assert(SetFileAttributesW(interrupted.c_str(), FILE_ATTRIBUTE_READONLY));
     cancel = 1;
     assert(setup() == Failure::Cancelled && calls == 3);
     cancel = 0;
     assert(setup() == Failure::None && calls == 4);
     assert(ghrepo::WriteFileAtomic(cache + L"unknown.dll", valid));
-    assert(setup() == Failure::Storage && calls == 4);
+    assert(setup() == Failure::CacheContents && calls == 4);
     assert(DeleteFileW((cache + L"unknown.dll").c_str()));
     assert(DeleteFileW((cache + L"fixture-three.dll").c_str()));
     assert(ghsteamrt::Prepare(cache, files, dirs, cancel, [&](auto&, const auto& staging) {
         cancel = 1;
-        return ghrepo::WriteFileAtomic(staging, valid);
+        return ghrepo::WriteFileAtomic(staging, valid) ? Failure::None : Failure::Storage;
     }) == Failure::Cancelled);
     assert(GetFileAttributesW((cache + L"fixture-three.dll").c_str()) == INVALID_FILE_ATTRIBUTES);
+    cancel = 0;
+    const auto managed = root + ghsteamrt::kDirectory;
+    assert(ghrepo::MakeDirs(managed));
+    assert(ghrepo::WriteFileAtomic(managed + L"unrelated.txt", "leave this alone"));
+    assert(ghrepo::WriteFileAtomic(managed + L"fixture-one.dll", valid));
+    std::wstring selected;
+    calls = 0;
+    auto recover = [&] { return ghsteamrt::PrepareRuntime(root, files, {}, cancel, fetch, selected); };
+    assert(recover() == Failure::None && calls == 2 && selected == root + ghsteamrt::kRepairDirectory);
+    assert(recover() == Failure::None && calls == 2);
+    std::vector<uint8_t> preserved;
+    assert(ghrepo::ReadFileAll(managed + L"unrelated.txt", preserved, 16) &&
+           std::string(preserved.begin(), preserved.end()) == "leave this alone");
+    assert(ghrepo::WriteFileAtomic(selected + L"unknown.dll", valid));
+    assert(recover() == Failure::CacheContents && selected.empty() && calls == 2);
+    for (auto failure : {Failure::Download, Failure::Integrity, Failure::Memory, Failure::Storage}) {
+        assert(ghsteamrt::Prepare(cache, files, {}, cancel, [&](auto&, const auto&) { return failure; }) == failure);
+    }
     for (const auto& member : ghsteamrt::kLibraries) {
         auto source = ghsteamrt::Source(member);
         assert(source.from.url.starts_with("https://client-update.steamstatic.com/") &&

@@ -44,10 +44,12 @@ int MergePackageRows(std::vector<Row>& rows, bool library, int signOutSlot)
 enum class RuntimeRoute { Play, OfferInstall, RequireInstall, Restart, LoginUnavailable };
 
 inline RuntimeRoute CheckPlay(bool steamGame, bool required, bool verified, bool mappedDifferent,
-                              bool loginFailed = false)
+                              bool loginFailed = false, bool setupFailed = false)
 {
     if (!steamGame && !required) return RuntimeRoute::Play;
-    if (mappedDifferent) return RuntimeRoute::Restart;
+    // A setup failure has no verified path to compare against a resident DLL.
+    // Retry provisioning before a restart, and prevent offline use of the stale module.
+    if (mappedDifferent) return setupFailed ? RuntimeRoute::RequireInstall : RuntimeRoute::Restart;
     if (verified) return loginFailed ? RuntimeRoute::LoginUnavailable : RuntimeRoute::Play;
     return required ? RuntimeRoute::RequireInstall : RuntimeRoute::OfferInstall;
 }

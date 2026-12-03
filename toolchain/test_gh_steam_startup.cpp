@@ -68,6 +68,9 @@ static void checkSteamPackagesAndPlay() {
     assert(CheckPlay(true, false, true, false) == RuntimeRoute::Play);
     assert(CheckPlay(true, true, true, true) == RuntimeRoute::Restart);
     assert(CheckPlay(true, false, false, true) == RuntimeRoute::Restart);
+    assert(CheckPlay(true, false, false, true, false, true) == RuntimeRoute::RequireInstall);
+    assert(CheckPlay(true, true, false, true, false, true) == RuntimeRoute::RequireInstall);
+    assert(CheckPlay(true, false, false, false, false, true) == RuntimeRoute::OfferInstall);
     assert(CheckPlay(true, true, true, false, true) == RuntimeRoute::LoginUnavailable);
     assert(CheckPlay(true, true, true, true, true) == RuntimeRoute::Restart);
     assert(RestartForPlay(false, false) == RestartAction::Automatic);

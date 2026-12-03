@@ -17,6 +17,7 @@ inline constexpr Member kLibraries[] = {
 };
 // Content revision, independent of launcher/package version and account.
 inline constexpr wchar_t kDirectory[] = L"nexia_steam_7ae579f51378\\";
+inline constexpr wchar_t kRepairDirectory[] = L"nexia_steam_7ae579f51378_repair\\";
 
 inline bool Directory(const std::wstring& dir) {
     const auto attr = GetFileAttributesW(dir.c_str());
@@ -88,21 +89,66 @@ inline bool ExpectedFiles(const std::wstring& dir, std::span<const Member> membe
     return ok;
 }
 
-enum class Failure { None, Storage, Download, Cancelled };
+enum class Failure { None, BridgeMissing, Storage, CacheContents, Download, Integrity, Memory, Worker, Cancelled };
+
+inline Failure FetchFailure(ghrepo::FetchProblem reason)
+{
+    switch (reason) {
+    case ghrepo::FetchProblem::Network: return Failure::Download;
+    case ghrepo::FetchProblem::Integrity: return Failure::Integrity;
+    case ghrepo::FetchProblem::Storage: return Failure::Storage;
+    case ghrepo::FetchProblem::Memory: return Failure::Memory;
+    }
+    return Failure::Download;
+}
+
+inline const wchar_t* SetupMessage(Failure failure)
+{
+    switch (failure) {
+    case Failure::BridgeMissing: return L"The Steam bridge is missing from this Nexia PC package. Install a fresh copy of the MSIX.";
+    case Failure::Storage: return L"Nexia PC could not write the Steam runtime. Check free space on development storage, then retry.";
+    case Failure::CacheContents: return L"Both Steam runtime folders contain unexpected items. Check the runtime folders on development storage.";
+    case Failure::Download: return L"The download from Valve did not finish. Check the network connection and retry.";
+    case Failure::Integrity: return L"The Steam runtime file failed verification. Retry to download a fresh copy.";
+    case Failure::Memory: return L"There was too little memory to prepare Steam. Close other running apps and retry.";
+    case Failure::Worker: return L"Nexia PC could not start Steam setup. Retry to start a new attempt.";
+    default: return L"Steam runtime setup could not finish.";
+    }
+}
+
+// CopyFile preserves the source's read-only bit. Restrict repair to ordinary
+// files at known cache member names. Previous packages and unknown files stay intact.
+inline bool AllowCacheWrite(const std::wstring& path, DWORD& original)
+{
+    original = GetFileAttributesW(path.c_str());
+    if (original == INVALID_FILE_ATTRIBUTES) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    if (original & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    if (!(original & FILE_ATTRIBUTE_READONLY)) return true;
+    const auto writable = original & ~FILE_ATTRIBUTE_READONLY;
+    return SetFileAttributesW(path.c_str(), writable ? writable : FILE_ATTRIBUTE_NORMAL);
+}
+
+inline bool RemovePart(const std::wstring& path)
+{
+    DWORD original;
+    return AllowCacheWrite(path, original) && (original == INVALID_FILE_ATTRIBUTES || DeleteFileW(path.c_str()));
+}
 
 // Only return a path to the caller after every final file matches. Atomic
 // per-file replacement allows a retry to reuse the completed files.
 template<class Fetch>
 Failure Prepare(const std::wstring& dir, std::span<const Member> members,
                 const std::vector<std::wstring>& previous, volatile LONG& cancel, Fetch fetch) {
-    if (!ghrepo::MakeDirs(dir) || !Directory(dir) || !ExpectedFiles(dir, members)) return Failure::Storage;
+    if (cancel) return Failure::Cancelled;
+    if (!Directory(dir) && (!ghrepo::MakeDirs(dir) || !Directory(dir))) return Failure::Storage;
+    if (!ExpectedFiles(dir, members)) return Failure::CacheContents;
     for (const auto& m : members) {
         if (cancel) return Failure::Cancelled;
         const auto name = ghrepo::Widen(m.name);
         const auto final = dir + name;
         if (Verified(final, m)) continue;
         const auto part = final + L".part";
-        if (!DeleteFileW(part.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) return Failure::Storage;
+        if (!RemovePart(part)) return Failure::Storage;
         bool copied = false;
         for (const auto& old : previous) {
             // Copy to staging first: only the verified copy will be published.
@@ -115,17 +161,45 @@ Failure Prepare(const std::wstring& dir, std::span<const Member> members,
                 copied = true;
                 break;
             }
-            if (!DeleteFileW(part.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) return Failure::Storage;
+            if (!RemovePart(part)) return Failure::Storage;
         }
-        if (!copied && (cancel || !fetch(m, part) || !Verified(part, m))) {
-            DeleteFileW(part.c_str());
-            return cancel ? Failure::Cancelled : Failure::Download;
+        if (!copied) {
+            const auto fetched = cancel ? Failure::Cancelled : fetch(m, part);
+            if (fetched != Failure::None || !Verified(part, m)) {
+                RemovePart(part);
+                if (cancel) return Failure::Cancelled;
+                return fetched == Failure::None ? Failure::Integrity : fetched;
+            }
         }
-        if (cancel || !MoveFileExW(part.c_str(), final.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            DeleteFileW(part.c_str());
+        DWORD partAttrs = INVALID_FILE_ATTRIBUTES, previousAttrs = INVALID_FILE_ATTRIBUTES;
+        if (cancel || !AllowCacheWrite(part, partAttrs) || !AllowCacheWrite(final, previousAttrs) ||
+            !MoveFileExW(part.c_str(), final.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            if (previousAttrs != INVALID_FILE_ATTRIBUTES && (previousAttrs & FILE_ATTRIBUTE_READONLY) &&
+                !(previousAttrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+                SetFileAttributesW(final.c_str(), previousAttrs);
+            RemovePart(part);
             return cancel ? Failure::Cancelled : Failure::Storage;
         }
     }
     return Failure::None;
+}
+
+// Do not load a directory containing unexpected files or remove user data to
+// unblock setup. Salvage only the named, hash-verified members into a clean sibling.
+template<class Fetch>
+Failure PrepareRuntime(const std::wstring& root, std::span<const Member> members,
+                       std::vector<std::wstring> previous, volatile LONG& cancel, Fetch fetch,
+                       std::wstring& selected)
+{
+    selected.clear();
+    auto dir = root + kDirectory;
+    auto failure = Prepare(dir, members, previous, cancel, fetch);
+    if (failure == Failure::CacheContents) {
+        previous.insert(previous.begin(), dir);
+        dir = root + kRepairDirectory;
+        failure = Prepare(dir, members, previous, cancel, fetch);
+    }
+    if (failure == Failure::None) selected = std::move(dir);
+    return failure;
 }
 } // namespace ghsteamrt

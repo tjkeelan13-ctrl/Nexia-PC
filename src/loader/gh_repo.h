@@ -908,18 +908,23 @@ inline std::string HostOf(const std::string& url)
 // patch, check the final hash, then write <part>. Nothing is written unless
 // every check passed. Holds compressed + output in memory (the largest today is
 // steamclient64.dll: 9.8 MB in, 25.5 MB out).
-inline bool FetchFrom(const Config& c, const FileEntry& f, const std::wstring& part, std::string& why)
+enum class FetchProblem { Network, Integrity, Storage, Memory };
+inline bool FetchFrom(const Config& c, const FileEntry& f, const std::wstring& part, std::string& why,
+                      FetchProblem* problem = nullptr)
 {
+    if (problem) *problem = FetchProblem::Memory;
     const FromSource& s = f.from;
     std::vector<uint8_t> in;
     try { in.reserve((size_t)s.length); } catch (...) { why = "out of memory"; return false; }
     uint64_t n = 0;
+    if (problem) *problem = FetchProblem::Network;
     if (!HttpGet(s.url, s.length, &in, nullptr, nullptr, &n, why, c.cancel, s.offset, s.length, c.progDone)) return false;
+    if (problem) *problem = FetchProblem::Integrity;
     if (n != s.length){ why = "the vendor server sent " + std::to_string(n) + " of " + std::to_string(s.length) + " bytes"; return false; }
     std::vector<uint8_t> out;
     if (s.method == "store") out.swap(in);
     else {
-        try { out.resize((size_t)f.size); } catch (...) { why = "out of memory"; return false; }
+        try { out.resize((size_t)f.size); } catch (...) { if (problem) *problem = FetchProblem::Memory; why = "out of memory"; return false; }
         if (!ghinflate::Inflate(in.data(), in.size(), out.data(), out.size())){ why = "the vendor bytes do not inflate to the expected size"; return false; }
         std::vector<uint8_t>().swap(in);
     }
@@ -929,6 +934,7 @@ inline bool FetchFrom(const Config& c, const FileEntry& f, const std::wstring& p
         memcpy(out.data() + p.offset, p.neu.data(), p.neu.size());
     }
     if (Sha256Hex(out.data(), out.size()) != f.sha256){ why = "size/sha256 do not match the manifest after patching"; return false; }
+    if (problem) *problem = FetchProblem::Storage;
     HANDLE h = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE){ why = "cannot write " + Narrow(part); return false; }
     DWORD w = 0; bool ok = true;
