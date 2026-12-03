@@ -1198,6 +1198,7 @@ inline uint64_t wait_many(uint32_t n, uint32_t harr, BOOL all, DWORD ms, BOOL al
 }
 
 inline void RegisterWaveBeds(Machine& m);    // gh_x86_wave.h, included at the end
+inline void StopSessionWaveVoices();
 
 inline void RegisterNativeBeds(Machine& m)
 {
@@ -1215,6 +1216,9 @@ inline void RegisterNativeBeds(Machine& m)
     // Under the bed lock: it grows Machine::threads and allocates a stack.
     GH_X86_BED(R, "kernel32.dll", "CreateThread", 24,
         [](Machine& m, const uint32_t* a) -> uint64_t {
+            // Shutdown snapshots S.live under this same lock. A thread that
+            // was already in a host call must not spawn work after that point.
+            if (S.exitState.Requested()) { SetLastError(ERROR_PROCESS_ABORTED); return 0; }
             uint32_t bytes = a[1] ? a[1] : S.default_stack;
             if (bytes < 0x40000) bytes = 0x40000;
             bytes = (bytes + 0xFFFF) & ~0xFFFFu;
@@ -1236,11 +1240,15 @@ inline void RegisterNativeBeds(Machine& m)
             // needs the gil before it reads anything we fill in below, and this
             // bed holds it. (Suspend + resume cost ~30 ms of start latency.)
             nt->created_us = now_us();
-            HANDLE h = CreateThread(nullptr, host_stack_bytes(), NativeThreadProc, nt,
-                                    (a[4] & CREATE_SUSPENDED) | STACK_SIZE_PARAM_IS_A_RESERVATION, &tid);
-            if (!h) { t.state = GuestThread::St::Done; return 0; }
-            DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &nt->own, 0, FALSE,
-                            DUPLICATE_SAME_ACCESS);
+            nt->own = CreateThread(nullptr, host_stack_bytes(), NativeThreadProc, nt,
+                                   (a[4] & CREATE_SUSPENDED) | STACK_SIZE_PARAM_IS_A_RESERVATION, &tid);
+            if (!nt->own) { t.state = GuestThread::St::Done; return 0; }
+            HANDLE h = nullptr;
+            if (!DuplicateHandle(GetCurrentProcess(), nt->own, GetCurrentProcess(), &h, 0, FALSE,
+                                 DUPLICATE_SAME_ACCESS)) {
+                request_exit(GetLastError(), ghsession::NativeEnd::RuntimeFailure, ghsession::Reason::NativeThreadSetup);
+                return 0;
+            }
             t.id = tid;
             t.handle = G(h);
             if (a[5]) put32(a[5], tid);
@@ -1639,6 +1647,8 @@ inline void reset_run()
 inline void end_run(Machine& m)
 {
     S.exitState.Request(ghsession::NativeEnd::RuntimeFailure, 0);
+    if (S.exit_event) SetEvent(S.exit_event);
+    StopSessionWaveVoices();
     std::vector<std::pair<HANDLE, NativeThread*>> alive;
     S.gil.lock();
     for (NativeThread* nt : S.live)
@@ -1661,12 +1671,15 @@ inline void end_run(Machine& m)
                 log("X86N teardown: tid " + std::to_string(GetThreadId(h)) + " TerminateThread=" +
                     std::to_string(tk) + " err=" + std::to_string(e) + " wait=" + hex(w2));
             }
+        } else if (w != WAIT_OBJECT_0) {
+            S.stuck = true;
+            log("X86N teardown: guest thread wait failed " + hex(w));
         }
     }
     if (killed) log("X86N teardown: terminated " + std::to_string(killed) + " guest thread(s)");
+    if (S.stuck) { log("X86N teardown: unable to confirm all threads ended; retaining the guest runtime"); return; }
     // A thread killed inside a locked call took the gil with it.
     if (S.gil.owner.load()) { new (&S.gil) Gil(); log("X86N teardown: gil was held by a dead thread"); }
-    if (S.stuck) { log("X86N teardown: a guest thread would not die; the runtime stays as it is"); return; }
 
     for (NativeThread* nt : S.live) { if (nt->own) CloseHandle(nt->own); delete nt; }
     S.live.clear();

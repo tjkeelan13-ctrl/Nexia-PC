@@ -123,7 +123,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           tar -xf "$env:RUNNER_TEMP/launcher-stage.tar.gz" -C $env:RUNNER_TEMP
           python toolchain/nexia/check-payload.py "$env:RUNNER_TEMP/stage" $env:MSIX_VERSION --profile $env:STAGE_PROFILE --verify-sha256 "$env:RUNNER_TEMP/PAYLOAD-SHA256SUMS.txt"
-      - name: Test x86 native dispatch and x64 guest exception handling
+      - name: Test x86 native dispatch, audio teardown and x64 guest exceptions
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -136,6 +136,8 @@ jobs:
           & "$env:RUNNER_TEMP/entry.exe"
           & cl.exe /nologo /std:c++20 /EHsc /MT /O1 /I src/loader tests/x86/test_native_dispatch.cpp "/Fo$env:RUNNER_TEMP/dispatch.obj" "/Fe$env:RUNNER_TEMP/dispatch.exe"
           & "$env:RUNNER_TEMP/dispatch.exe"
+          & cl.exe /nologo /std:c++20 /EHsc /MT /O1 /I src/loader tests/x86/test_native_wave.cpp "/Fo$env:RUNNER_TEMP/wave.obj" "/Fe$env:RUNNER_TEMP/wave.exe"
+          & "$env:RUNNER_TEMP/wave.exe"
       - name: Test Steam add-on startup and loopback downloads
         if: env.STAGE_PROFILE == 'steam-library'
         shell: pwsh
