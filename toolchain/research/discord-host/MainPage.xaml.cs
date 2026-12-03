@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
 using Microsoft.Web.WebView2.Core;
@@ -19,6 +20,7 @@ namespace Nexia.DiscordResearch
         private Button returnFocus;
         private readonly DispatcherTimer backPoll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(35) };
         private bool backWasDown;
+        private long backHandledAt;
 
         public MainPage()
         {
@@ -45,7 +47,10 @@ namespace Nexia.DiscordResearch
             confirm = dialog;
             try
             {
-                if (await dialog.ShowAsync() == ContentDialogResult.Primary && confirm == dialog)
+                var choice = await dialog.ShowAsync();
+                if (confirm != dialog) return;
+                confirm = null;
+                if (choice == ContentDialogResult.Primary)
                     await OpenAsync(SurfaceKind.ClearSignIn, ClearSignIn);
             }
             finally { if (confirm == dialog) confirm = null; }
@@ -71,12 +76,24 @@ namespace Nexia.DiscordResearch
             bool down = BackDown();
             bool pressed = down && !backWasDown;
             backWasDown = down;
-            if (pressed && browser != null) CloseBrowser();
+            if (pressed && browser != null)
+            {
+                backHandledAt = Stopwatch.GetTimestamp();
+                CloseBrowser();
+            }
         }
 
         private void SystemBack(object sender, BackRequestedEventArgs args)
         {
-            if (browser == null) return;
+            if (browser == null)
+            {
+                // A system Back event can follow the same button edge already
+                // handled by the WebView-focus fallback.
+                if (backHandledAt != 0 && Stopwatch.GetTimestamp() - backHandledAt < Stopwatch.Frequency / 3)
+                    args.Handled = true;
+                backHandledAt = 0;
+                return;
+            }
             args.Handled = true;
             CloseBrowser();
         }
@@ -88,6 +105,13 @@ namespace Nexia.DiscordResearch
             try
             {
                 view = new WebView2();
+                if (kind == SurfaceKind.Discord)
+                {
+                    // Xbox maps left stick / A / right stick to point, click
+                    // and scroll once the user engages this web control.
+                    view.IsFocusEngagementEnabled = true;
+                    view.RequiresPointer = RequiresPointer.WhenEngaged;
+                }
                 browser = view;
                 currentKind = kind;
                 returnFocus = trigger;
@@ -164,7 +188,9 @@ namespace Nexia.DiscordResearch
                     Notice.Text = "This page could not load in the research host.";
                 return;
             }
-            Notice.Text = "Press B to return to tests and close this session.";
+            Notice.Text = currentKind == SurfaceKind.Discord ?
+                "A to engage the page  ·  Left stick to point  ·  A to select  ·  Right stick to scroll  ·  B to return" :
+                "Press B to return to tests and close this session.";
             browser.Focus(FocusState.Programmatic);
         }
 
