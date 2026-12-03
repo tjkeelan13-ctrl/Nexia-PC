@@ -2,6 +2,9 @@
 
 ## Experimental integration builds
 
+- The Nexia Console theme opens on a tiled Home, Games and System dashboard. Original console illustrations, action icons and owned game artwork share one controller focus grid.
+- Diagnostics and the game failure screen can send a private crash report and display the inbox receipt. A report can contain up to 16 observed loader events. A separate **Capture next launch** option records the last stage seen if a game closes the entire launcher. [Crash reporting](docs/launcher/crash-report.md)
+
 - Owned Steam games now have one scrolling page for the artwork, playtime, primary action, description, reviews and available trailers. The controller returns from trailer playback to the same position on the page.
 - The experimental launcher can restore a valid Steam session after reinstall on the same console, Windows user and package identity when protected storage is available. Confirmed sign-out clears the recovery copy. [Steam account storage](docs/steam/sign-in.md)
 - The MSIX includes Nexia's Steam game bridge. Play reuses verified runtime files from the development volume, or downloads the three pinned libraries directly from Valve. Game sign-in shows its current step and accepts **B** to return to the library. A timeout preserves the saved account.

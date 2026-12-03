@@ -193,6 +193,8 @@ For the experimental `steam-library` profile, check startup with an empty test p
 | Turn the active controller off and on at the dashboard and during gameplay. | Confirm the launcher and guest regain input and no button or stick direction stays held. |
 | Open an owned Steam title page and scroll below the playtime and Play button using the D-pad. | Check description scrolling, review counts and available trailers. Record whether a trailer plays on the console. |
 | Run **Verify files** on Geometry Dash installed by the earlier build, then attempt one launch each of Geometry Dash and Half-Life. | Record verification and game outcomes separately. If a guest fails, check whether the launcher still responds using the controller. |
+| Navigate the Home, Games and System hubs at TV distance with the controller. | Confirm highlighted tiles and their labels remain readable and activate their indicated action. |
+| Arm **Capture next launch** before playing a title that can close Nexia. | Record whether the initial checkpoint is acknowledged. If the launcher stays open after a game failure, send from the failure screen and confirm the inbox receipt. If it closes, check the privately received launch phase independently. |
 
 These checks are pending on Series X.
 

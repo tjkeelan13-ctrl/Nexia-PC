@@ -1,6 +1,14 @@
 # Crash screen and crash report
 
-The Nexia experimental build also supports **Diagnostics → X Crash sharing**. It can send a bounded session summary after a failure or on the next launch following an interruption. Reports expire after about three days. Sharing is off by default. The upstream, manually confirmed report described below uses its own destination. [Nexia inbox and data fields](../../services/crash-intake/README.md)
+## Sending a report to Nexia PC
+
+Open **Diagnostics → Send crash report**, or press **Y** on a game failure screen. You can send one report with automatic sharing turned off. The screen shows the upload in progress and displays a receipt when the private Nexia inbox acknowledges the report. If the connection drops, retry from the same screen. Retrying a delivered report returns its original receipt. Reports expire after three days.
+
+Reports include the game’s recorded outcome, the loader phase, error codes and up to 16 observed loader events. The full local ZIP stays on the console. Nexia maintainers can inspect the received report through the connected private workspace. [Inbox fields and retention](../../services/crash-intake/README.md)
+
+For a game that closes Nexia entirely, open **Diagnostics → Sharing settings → Capture next launch** before pressing Play. Waiting for the checkpoint confirmation lets the inbox record the launch before handing control to the game. If the launcher disappears, the inbox can retain the last stage it received. A checkpoint alone cannot identify the cause or show that a crash occurred.
+
+## Upstream crash reporting
 
 What this covers: what the launcher does when a game crashes or fails to start (the crash
 observer, the crash screen, the modded-crash screen drawn by a restarted host and its "Start
