@@ -48,8 +48,11 @@ int wmain(int argc, wchar_t** argv)
     std::ofstream(working, std::ios::binary) << synthetic;
     assert(perform(Action::Save) == Result::Done && HasReceipt(local.wstring()));
     assert(read(slot).size() > 0 && read(slot).find("dummy-value") == std::string::npos);
+    const std::string replacement = "new-fixture\n43\nsecond-synthetic-value\n";
+    std::ofstream(working, std::ios::binary) << replacement;
+    assert(perform(Action::Save) == Result::Done); // atomic replacement in an existing private directory
     assert(fs::remove_all(local) >= 2 && fs::create_directory(local)); // simulate clear/uninstall
-    assert(perform(Action::Restore) == Result::Done && read(working) == synthetic && HasReceipt(local.wstring()));
+    assert(perform(Action::Restore) == Result::Done && read(working) == replacement && HasReceipt(local.wstring()));
     std::ofstream(working, std::ios::binary) << "current";
     assert(perform(Action::Restore) == Result::Done && read(working) == "current");
 
