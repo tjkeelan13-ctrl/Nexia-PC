@@ -1345,7 +1345,7 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     if (page == "report")      { GhUiPageModal(MakeReportFixture()); return true; }
     if (page == "report-fail") { GhUiPageModal(MakeReportFailFixture()); return true; }
     if (page == "inbox-sharing") {
-        ghreportmetro::Sharing(1,false,L"Armed",L"Disarm next launch",false);
+        GhUiPageReportSharing(1, false, L"Armed", L"Disarm next launch", true, false);
         return true;
     }
     if (page == "inbox-ready" || page == "inbox-sending" || page == "inbox-sent" || page == "inbox-retry") {

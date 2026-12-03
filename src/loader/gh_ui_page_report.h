@@ -156,7 +156,7 @@ inline void Sharing(int selected, bool sharing, const wchar_t* capture, const wc
         failed ? ghreportui::Mark::Warning : ghreportui::Mark::Envelope);
     Copy(selected
         ? L"Share checkpoints and any failure summary for one game launch. If Nexia closes, the inbox keeps its last stage for three days. A checkpoint alone does not confirm a crash."
-        : L"Send a summary of failed games to the private Nexia PC inbox. Includes build, known title, stage and error codes. Raw logs stay on this console. Reports expire after three days.",
+        : L"Send a summary of failed games to the private Nexia PC inbox. Shares the build, known title, error codes and available loader events. Raw logs stay here. Reports expire after three days.",
         Type::Detail, in, 0xD6E8ED);
     Tile(Button(f, 0, 2), sharing ? L"Disable auto reports" : L"Enable auto reports",
         GhMetroGlyph::Diagnostics, selected == 0, 920, f.unit);
@@ -164,11 +164,50 @@ inline void Sharing(int selected, bool sharing, const wchar_t* capture, const wc
 }
 } // namespace ghreportmetro
 
+inline void GhUiPageReportSharing(int selected, bool sharing, const wchar_t* captureState, const wchar_t* captureAction,
+                                  bool canArm, bool failed)
+{
+    if (GhDashboardSteelTheme()) {
+        ghreportmetro::Sharing(selected, sharing, captureState, captureAction, failed);
+        return;
+    }
+    struct Settings { bool sharing; const wchar_t* capture; } settings{sharing, captureState};
+    GhUiListVM vm;
+    vm.chrome.title.set(L"Sharing settings");
+    vm.chrome.addHint(GH_GLYPH_UPDOWN, L"Move");
+    if (!selected || canArm)
+        vm.chrome.addHint(GH_GLYPH_A, !selected ? (sharing ? L"Turn off" : L"Turn on")
+            : captureAction);
+    vm.chrome.addHint(GH_GLYPH_B, L"Back");
+    vm.count = 2;
+    vm.sel = selected;
+    vm.ctx = &settings;
+    vm.fill = [](void* context, int row, GhUiRow& item) {
+        const auto& s = *static_cast<const Settings*>(context);
+        if (row == 0) {
+            item.title.set(L"Automatic crash reports");
+            item.right.set(s.sharing ? L"On" : L"Off");
+        } else {
+            item.title.set(L"Capture next launch");
+            item.right.set(s.capture);
+        }
+    };
+    if (failed) vm.chrome.status.set(L"Could not save that change.");
+    if (selected == 0) {
+        vm.detail.set(L"Send failure summaries to the private Nexia PC inbox. Reports expire after three days.");
+        vm.detail2.set(L"Shares the build, known title, error codes and available loader events. Raw logs stay on the console.");
+    } else {
+        vm.detail.set(L"Share checkpoints and any failure summary during one launch. The inbox keeps the latest stage for three days.");
+        vm.detail2.set(L"If Nexia closes, the last checkpoint may help locate the failure. A checkpoint alone does not confirm a crash.");
+    }
+    GhUiPageList(vm);
+}
+
 inline void GhUiPageCrashReport(const ghcollect::DeliveryView& view, ghreportui::Action selected,
                                 bool exportEnabled, const wchar_t* localStatus = nullptr)
 {
     if (GhDashboardSteelTheme()) {
-        ghreportmetro::Report(view,selected,exportEnabled,localStatus);
+        ghreportmetro::Report(view, selected, exportEnabled, localStatus);
         return;
     }
     using namespace ghreportui;
