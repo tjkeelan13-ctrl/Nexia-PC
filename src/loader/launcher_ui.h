@@ -94,6 +94,7 @@ static bool LuiDiagnosticsAvailable() noexcept
 #include "../../corpus/downloader/cm_install_marker.h"
 #include "gh_download_speeds.h"
 #include "gh_steam_library_source.h"
+#include "gh_steam_game_login.h"
 #include "gh_ui_layout.h"
 #include "gh_ui_layouts.h"
 #include "gh_ui_page_dashboard.h" // shared with the native UI preview harness
@@ -138,13 +139,6 @@ struct LauncherGfx {
 };
 static LauncherGfx g_lui;
 
-// Steam-login state, wired by the loader from the preloaded shim (steam_api64.dll):
-//   GhLoginSteamID() -> real SteamID once the QR/cached login completes, else 0
-//   GhLoginDone()    -> true once the login attempt has finished (success OR give-up)
-// Both null when no engine is staged in this slot -> the launcher skips the login
-// screen entirely and the game path does its own login exactly as before.
-static uint64_t (*g_ghLoginSteamID)() = nullptr;
-static bool     (*g_ghLoginDone)()    = nullptr;
 // Overlay invite exports (steam_api64.dll). Resolved after the shim preload.
 static int      (*g_ghFriendCount)() = nullptr;
 static int      (*g_ghFriendAt)(int, unsigned long long*, char*, int, int*) = nullptr;
@@ -1355,6 +1349,12 @@ static ghdownload::BackgroundDownload<LauncherDlProg> g_luiTransfer;
 static thread_local LuiTransferJob* g_luiWorkerTransfer = nullptr;
 static bool LuiTransferOwns(uint32_t app) { return app && g_luiTransfer.Active(app); }
 static std::timed_mutex g_luiSteamMetadataMutex;
+static std::atomic<std::shared_ptr<ghsteamlogin::Attempt>> g_luiGameLogin;
+static bool LuiSteamLoginStalled()
+{
+    const auto login = g_luiGameLogin.load();
+    return login && login->Status() == ghsteamlogin::Phase::TimedOut;
+}
 static bool LuiWaitForTransferMetadata(std::unique_lock<std::timed_mutex>& lease,
     const wchar_t* status = L"Steam is preparing download files. Your game will start shortly.   B  Back");
 static thread_local std::unique_lock<std::timed_mutex>* g_luiWorkerMetadata = nullptr;
@@ -2629,8 +2629,14 @@ static LuiStartDl LuiStartTransfer(LauncherItem it, bool resume, const std::stri
             std::unique_lock<std::timed_mutex> metadata(g_luiSteamMetadataMutex, std::defer_lock);
             if (!ghdownload::WaitForSession(metadata, [&] {
                 Sleep(100);
-                return !job.stop.load();
-            })) return false;
+                return !job.stop.load() && !LuiSteamLoginStalled();
+            })) {
+                if (!job.stop.load()) {
+                    job.Update([](LauncherDlProg& progress) { progress.phase = L"Steam sign-in timed out. Restart Nexia PC to retry."; });
+                    GhRecordDiagnostic(ghdiag::Cause::LaunchRefused);
+                }
+                return false;
+            }
             if (job.stop) return false;
             wchar_t current[128]{};
             const auto count = api->account(current, 128);
@@ -2665,11 +2671,14 @@ static LuiStartDl LuiStartTransfer(LauncherItem it, bool resume, const std::stri
 // Starting a fresh game-engine login while the same account is fetching depot
 // keys can displace that session. Only metadata needs the CM socket. CDN reads
 // and disk writes continue during the guest as soon as the add-on releases it.
-#define GH_PLAY_TRANSFER_METADATA_GATE 1
 static bool LuiWaitForTransferMetadata(std::unique_lock<std::timed_mutex>& lease, const wchar_t* status)
 {
     WORD previous = 0xffff;
     return ghdownload::WaitForSession(lease, [&] {
+        if (LuiSteamLoginStalled()) {
+            LuiDrawStatus(L"Steam sign-in timed out. Restart Nexia PC to retry."); LuiPresent();
+            return false;
+        }
         if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
         PollGamepadOnUi();
         PollSyntheticPad();
@@ -2953,43 +2962,6 @@ static std::wstring LauncherAddonsSignIn()
     }
     g_remSignedIn = signedIn;            // §66: a phone is told yes/no, never the label
     return header.empty() ? std::wstring(L"not signed in") : header;
-}
-
-// After the Steam engine's login was started (GhStartQrLoginAsync): it signs in
-// from gh_cred.txt, which the Steam add-on wrote, so no scan happens here. Wait
-// for it on a status screen (B skips) so a game picked at once does not race it.
-// If the engine refuses the saved sign-in it starts its OWN QR session and writes
-// gh_qr_url.txt -- nothing draws that any more, so stop waiting and say so.
-static uint64_t LauncherEngineWait(int timeoutSec)
-{
-    if (!g_ghLoginSteamID) return 0;
-    if (!g_gfx.ready) { try { BuildBridgeOnUi(); } catch (...) {} }
-    const bool ui = LuiInit();
-    const std::wstring qrUrl = std::wstring(kLocalState) + L"gh_qr_url.txt";
-    WORD prev = 0xFFFF; const DWORD start = GetTickCount();
-    for (;;) {
-        if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-        PollGamepadOnUi();
-        PollSyntheticPad();
-        if (uint64_t sid = g_ghLoginSteamID()) {
-            Diag("LAUNCHER steam engine signed in after " +
-                 std::to_string(GetTickCount() - start) + " ms");
-            return sid;
-        }
-        if (g_ghLoginDone && g_ghLoginDone()) { Diag("LAUNCHER steam engine: finished, not signed in"); return 0; }
-        if (GetFileAttributesW(qrUrl.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            Diag("LAUNCHER steam engine refused the saved sign-in (it wants its own QR) -- not waiting");
-            return 0;
-        }
-        WORD b; { std::lock_guard<std::mutex> lk(g_padMutex); b = g_padState.wButtons; }
-        WORD pressed = b & ~prev; prev = b;
-        if (pressed & XINPUT_GAMEPAD_B) { Diag("LAUNCHER steam engine wait skipped"); return 0; }
-        if (timeoutSec > 0 && GetTickCount() - start > (DWORD)timeoutSec * 1000) {
-            Diag("LAUNCHER steam engine wait timeout"); return 0;
-        }
-        if (ui) { LuiDrawStatus(L"Starting Steam\u2026"); LuiPresent(); }
-        Sleep(30);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3524,7 +3496,9 @@ static void LauncherWorkshop(const GhTitle& title)
         busy = more ? L"Loading more…" : L"Loading " + std::wstring(kTabName[t]) + L"…";
         std::thread([job = job, api, app, sort, pg, q] {
             std::unique_lock session(g_luiSteamMetadataMutex, std::defer_lock);
-            if (!strcmp(api.id, "steam")) session.lock();
+            if (!strcmp(api.id, "steam") && !ghdownload::WaitForSession(session, [] {
+                Sleep(50); return !LuiSteamLoginStalled();
+            })) { job->rc = -1; job->done = true; return; }
             job->rc = api.workshopQuery(app, sort, pg, q.c_str(), job.get(), [](void* c, const GhWorkshopItem* w) {
                 Item it;
                 it.id = w->id; it.bytes = w->bytes; it.flags = w->flags; it.subs = w->subscriptions; it.updated = w->updated;
@@ -3544,7 +3518,9 @@ static void LauncherWorkshop(const GhTitle& title)
         const uint64_t id = it.id;
         std::thread([j, api, app, id, to] {
             std::unique_lock session(g_luiSteamMetadataMutex, std::defer_lock);
-            if (!strcmp(api.id, "steam")) session.lock();
+            if (!strcmp(api.id, "steam") && !ghdownload::WaitForSession(session, [] {
+                Sleep(50); return !LuiSteamLoginStalled();
+            })) { j->rc = -1; j->done = true; return; }
             j->rc = api.workshopSubscribe(app, id, to ? 1 : 0);
             j->done = true;
         }).detach();
@@ -5364,6 +5340,110 @@ static bool LauncherPackages(bool forSteamPlay = false)
     }
 }
 
+static void LuiRestartForSteam(const std::wstring& guest)
+{
+    if (!GhLaunchMarkerWrite(guest, GhTitleAppFor(guest))) return;
+    try {
+        CoreApplication::RequestRestartAsync(L"");
+        const auto start = GetTickCount64();
+        while (GetTickCount64() - start < 8000) {
+            if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+            Sleep(30);
+        }
+    } catch (...) {}
+    DeleteFileW(GhLaunchMarkerPath().c_str());
+}
+
+static ghsteamlogin::Phase LuiRunGameLogin(HMODULE mod, ghsteamlogin::Attempt& attempt)
+{
+    using ghsteamlogin::Phase;
+    using LoginFn = int(*)(void(*)(void*, int), void*);
+    if (auto cached = reinterpret_cast<LoginFn>(GetProcAddress(mod, "GhRunCachedGameLogin"))) {
+        const auto progress = [](void* ctx, int stage) {
+            static_cast<ghsteamlogin::Attempt*>(ctx)->Progress(stage == 1 ? Phase::SigningIn : Phase::Preparing);
+        };
+        return cached(progress, &attempt) ? Phase::Ready : Phase::Failed;
+    }
+    // A legacy bridge can resume an existing real session. Invoking its old
+    // launcher-login entry starts an invisible QR flow after a transient timeout.
+    const auto sid = reinterpret_cast<uint64_t(*)()>(GetProcAddress(mod, "GhLoginSteamID"));
+    return sid && sid() ? Phase::Ready : Phase::UpdateBridge;
+}
+
+static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool required)
+{
+    using ghsteamlogin::Phase;
+    auto attempt = g_luiGameLogin.load();
+    if (!attempt && (GhEngineOff() || GetFileAttributesW((std::wstring(kLocalState) + L"gh_cred.txt").c_str())
+                                       == INVALID_FILE_ATTRIBUTES)) return true;
+    WORD previous = 0xffff;
+    Phase last = Phase::Cancelled;
+    bool restartReturned = false;
+    for (;;) {
+        if (!attempt || attempt->phase == Phase::Cancelled) {
+            attempt = ghsteamlogin::Attempt::Start(g_luiSteamMetadataMutex, [mod](auto& a) { return LuiRunGameLogin(mod, a); });
+            g_luiGameLogin.store(attempt);
+        }
+        const Phase phase = attempt->Status();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+            ghsteamlogin::Attempt::Clock::now() - attempt->began).count();
+        const wchar_t* text = L"Connecting to Steam";
+        switch (phase) {
+        case Phase::Ready: text = L"Ready"; break;
+        case Phase::WaitingForTransfers: text = L"Waiting for Steam downloads to finish preparing files"; break;
+        case Phase::SigningIn: text = L"Signing in with the saved Steam account"; break;
+        case Phase::Preparing: text = L"Preparing Steam game services"; break;
+        case Phase::Failed: text = L"Steam could not sign in for this game."; break;
+        case Phase::TimedOut: text = L"The Steam game runtime did not finish signing in."; break;
+        case Phase::UpdateBridge: text = L"This Steam bridge needs an update for saved game sign-in."; break;
+        case Phase::Busy: text = L"A Steam download is still preparing its files."; break;
+        default: break;
+        }
+        if (phase != last) {
+            Diag("STEAMRT " + LuiNarrow(text) + " elapsed=" + std::to_string(elapsed) + "s");
+            if (phase == Phase::Failed || phase == Phase::TimedOut || phase == Phase::UpdateBridge) {
+                if (!attempt->diagnosed.exchange(true)) GhRecordDiagnostic(ghdiag::Cause::LaunchRefused);
+            }
+            last = phase;
+        }
+        if (phase == Phase::Ready) return true;
+        const WORD key = LuiPadPressed(previous);
+        if (key & XINPUT_GAMEPAD_B) {
+            attempt->CancelIfQueued();
+            if (phase == Phase::Busy) g_luiGameLogin.store(nullptr);
+            return false;
+        }
+        if (ghsteamlogin::Active(phase)) {
+            LuiDrawStatus(std::wstring(text) + L"  ·  " + std::to_wstring(elapsed) + L"s     B  Back");
+        } else {
+            const bool busy = phase == Phase::Busy;
+            const bool update = phase == Phase::UpdateBridge;
+            // Login errors permit the existing optional-game offline route once
+            // the worker has finished. A hung engine must not race guest startup.
+            const bool offline = phase == Phase::Failed &&
+                ghsteamlib::CanPlayOffline(ghsteamlib::RuntimeRoute::LoginUnavailable, required);
+            GhUiModalVM vm;
+            vm.overPage = false;
+            vm.heading.set(L"Steam sign-in");
+            vm.body.set(text);
+            vm.note.set(restartReturned ? L"Close and reopen Nexia PC, then choose Play." : busy ?
+                L"Return to the library or check again." : update ? L"Update the Steam runtime in Packages, then restart Nexia PC." : L"Restarting closes this session and interrupts active downloads.");
+            if (!update) vm.addChoice(busy ? L"A  Check again" : L"A  Restart and retry sign-in");
+            if (offline) vm.addChoice(L"X  Play offline");
+            vm.addChoice(L"B  Back");
+            g_lui.dc->BeginDraw(); GhUiPageModal(vm); g_lui.dc->EndDraw();
+            if (!update && (key & XINPUT_GAMEPAD_A)) {
+                if (busy) { attempt.reset(); continue; }
+                LuiRestartForSteam(guest);
+                restartReturned = true;
+                previous = 0xffff;
+            }
+            if ((key & XINPUT_GAMEPAD_X) && offline) return true;
+        }
+        LuiPresent(); Sleep(30);
+    }
+}
+
 // A guest can enter from Home, the library, a saved launch marker, or recovery.
 // All routes reach this check immediately before handing the game to the loader.
 static bool LuiSteamBeforePlay(const std::wstring& guest)
@@ -5377,7 +5457,7 @@ static bool LuiSteamBeforePlay(const std::wstring& guest)
     using ghsteamlib::RuntimeRoute;
     static std::wstring activeShim, activeDir;
     static unsigned activeAccountGeneration = 0;
-    static bool loginFailed = false;
+    static HMODULE activeModule = nullptr;
     for (;;) {
         if (!LuiInit()) return false;
         LuiDrawStatus(L"Checking Steam runtime…"); LuiPresent();
@@ -5403,26 +5483,22 @@ static bool LuiSteamBeforePlay(const std::wstring& guest)
                 changed = !n || n >= 32768 || _wcsicmp(previous, shim.c_str());
             }
         }
-        if (loginFailed && g_ghLoginSteamID && g_ghLoginSteamID()) loginFailed = false;
-        const auto route = ghsteamlib::CheckPlay(steam, required, !runtime.shim.empty(), changed, loginFailed);
+        const auto route = ghsteamlib::CheckPlay(steam, required, !runtime.shim.empty(), changed);
         if (route != RuntimeRoute::Play) {
             GhUiModalVM vm;
             vm.overPage = false;
-            const bool loginUnavailable = route == RuntimeRoute::LoginUnavailable;
-            const bool restart = route == RuntimeRoute::Restart || loginUnavailable;
+            const bool restart = route == RuntimeRoute::Restart;
             const bool offline = ghsteamlib::CanPlayOffline(route, required);
-            vm.heading.set(loginUnavailable ? L"Steam sign-in" : L"Steam game runtime");
-            vm.body.set(loginUnavailable ? L"The game runtime could not sign in to Steam."
-                        : route == RuntimeRoute::Restart ? L"Restart Nexia PC to apply the current Steam runtime and account."
+            vm.heading.set(L"Steam game runtime");
+            vm.body.set(restart ? L"Restart Nexia PC to apply the current Steam runtime and account."
                         : runtime.installed ? L"The installed Steam runtime needs repair."
                         : required ? L"This game needs the Steam runtime."
                                    : L"The Steam runtime is unavailable. This game may support offline play.");
             vm.note.set(restart ? L"Restarting closes this session and interrupts active downloads."
                         : runtime.installed ? L"Choose Repair runtime on the Steam package."
                                             : L"Open Steam in Packages to install the runtime.");
-            vm.addChoice(loginUnavailable ? L"A  Restart and retry sign-in" :
-                         restart ? L"A  Restart Nexia PC" : L"A  Open Steam package");
-            if (offline) vm.addChoice(loginUnavailable ? L"X  Play offline" : L"X  Play without runtime");
+            vm.addChoice(restart ? L"A  Restart Nexia PC" : L"A  Open Steam package");
+            if (offline) vm.addChoice(L"X  Play without runtime");
             vm.addChoice(L"B  Back");
             WORD prev = 0xffff;
             bool recheck = false;
@@ -5430,23 +5506,9 @@ static bool LuiSteamBeforePlay(const std::wstring& guest)
                 g_lui.dc->BeginDraw(); GhUiPageModal(vm); g_lui.dc->EndDraw(); LuiPresent();
                 const WORD key = LuiPadPressed(prev);
                 if (key & XINPUT_GAMEPAD_B) return false;
-                if (loginUnavailable && g_ghLoginSteamID && g_ghLoginSteamID()) {
-                    loginFailed = false;
-                    break;
-                }
                 if (key & XINPUT_GAMEPAD_A) {
                     if (restart) {
-                        if (GhLaunchMarkerWrite(guest, GhTitleAppFor(guest))) {
-                            try {
-                                CoreApplication::RequestRestartAsync(L"");
-                                const auto start = GetTickCount64();
-                                while (GetTickCount64() - start < 8000) {
-                                    if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-                                    Sleep(30);
-                                }
-                            } catch (...) {}
-                            DeleteFileW(GhLaunchMarkerPath().c_str());
-                        }
+                        LuiRestartForSteam(guest);
                         vm.note.set(L"Close and reopen Nexia PC, then select Play.");
                         prev = 0xffff;
                         continue;
@@ -5460,11 +5522,7 @@ static bool LuiSteamBeforePlay(const std::wstring& guest)
             }
             if (recheck) continue;
         }
-        if (!activeShim.empty()) return true;
-#ifdef GH_PLAY_TRANSFER_METADATA_GATE
-        std::unique_lock<std::timed_mutex> loginLease(g_luiSteamMetadataMutex, std::defer_lock);
-        if (!runtime.shim.empty() && !LuiWaitForTransferMetadata(loginLease)) return false;
-#endif
+        if (activeModule) return runtime.shim.empty() || LuiSteamGameSignIn(activeModule, guest, required);
         // Publish before loading so the engine's dependency lookups use this
         // attempt's verified files. Failed loading leaves no runtime capability.
         {
@@ -5493,22 +5551,8 @@ static bool LuiSteamBeforePlay(const std::wstring& guest)
         activeShim = shim; activeDir = runtime.dir; activeAccountGeneration = g_luiSteamAccountGeneration;
         PatchModuleForGuest(mod, "steam_api64.dll");
         GhResolveOverlayExports(mod);
-        if (g_ghSteamRuntimeProvided && !GhEngineOff() &&
-            GetFileAttributesW((std::wstring(kLocalState) + L"gh_cred.txt").c_str()) != INVALID_FILE_ATTRIBUTES) {
-            g_ghLoginSteamID = (uint64_t(*)())GetProcAddress(mod, "GhLoginSteamID");
-            g_ghLoginDone = (bool(*)())GetProcAddress(mod, "GhLoginDone");
-            auto startLogin = (void(*)())GetProcAddress(mod, "GhStartQrLoginAsync");
-            // The upstream engine's worker starts once per process. Repeating
-            // the export here cannot start a second attempt after a timeout.
-            loginFailed = true;
-            if (startLogin && g_ghLoginSteamID) {
-                DeleteFileW((std::wstring(kLocalState) + L"gh_qr_url.txt").c_str());
-                startLogin();
-                loginFailed = !LauncherEngineWait(90);
-            }
-            if (loginFailed) continue;
-        }
-        return true;
+        activeModule = mod;
+        return runtime.shim.empty() || LuiSteamGameSignIn(activeModule, guest, required);
     }
 }
 

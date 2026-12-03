@@ -1,4 +1,5 @@
 #include "gh_steam_library_source.h"
+#include "gh_steam_game_login.h"
 #include "cm_saved_login.h"
 #include "cm_owned_library.h"
 
@@ -194,6 +195,55 @@ static void checkLibraryMembership() {
     assert(ghdl::cached_library_rows(12, ghdl::owned_library_header(12)).empty());
 }
 
+static void checkGameLoginWait() {
+    using namespace std::chrono_literals;
+    using namespace ghsteamlogin;
+    static std::timed_mutex metadata;
+    auto await = [](const auto& condition) {
+        const auto until = Attempt::Clock::now() + 3s;
+        while (!condition()) {
+            assert(Attempt::Clock::now() < until);
+            std::this_thread::sleep_for(1ms);
+        }
+    };
+
+    // Both a queued cancellation and a busy timeout must leave the provider untouched.
+    std::unique_lock occupied(metadata);
+    auto neverStart = [](Attempt&) { assert(false); return Phase::Failed; };
+    auto cancelled = Attempt::Start(metadata, neverStart);
+    cancelled->CancelIfQueued();
+    assert(cancelled->Status() == Phase::Cancelled);
+    auto busy = Attempt::Start(metadata, neverStart, 5ms);
+    await([&] { return busy->Status() == Phase::Busy; });
+    occupied.unlock();
+
+    // The SDK can stall inside a foreign call. Back detaches the UI, and a
+    // reopened game sees the same attempt; nobody else gets its metadata lease.
+    std::atomic<int> starts{0};
+    std::atomic<bool> release{false};
+    auto slow = Attempt::Start(metadata, [&](Attempt& login) {
+        ++starts;
+        login.Progress(Phase::SigningIn);
+        while (!release) std::this_thread::sleep_for(1ms);
+        login.Progress(Phase::Preparing);
+        return Phase::Ready;
+    }, 1s, 70ms);
+    await([&] { return slow->phase == Phase::SigningIn; });
+    slow->CancelIfQueued();
+    auto reopened = slow;
+    await([&] { return reopened->Status() == Phase::TimedOut; });
+    assert(!metadata.try_lock() && starts == 1);
+    release = true;
+    await([&] { return reopened->Status() == Phase::Ready; });
+    assert(metadata.try_lock()); metadata.unlock();
+    assert(starts == 1);
+
+    auto failed = Attempt::Start(metadata, [](Attempt&) -> Phase { throw 1; });
+    await([&] { return failed->Status() == Phase::Failed; });
+    auto old = Attempt::Start(metadata, [](Attempt&) { return Phase::UpdateBridge; });
+    await([&] { return old->Status() == Phase::UpdateBridge; });
+}
+
 static void checkSavedLoginResults() {
     for (int transient : {0, 2, 3, 10, 84}) assert(!ghdl::saved_login_needs_qr(transient));
     for (int rejected : {5, 26, 27}) assert(ghdl::saved_login_needs_qr(rejected));
@@ -219,6 +269,7 @@ int wmain(int argc, wchar_t** argv) {
     checkProviderSelection();
     checkGameTransfers();
     checkSavedLoginResults();
+    checkGameLoginWait();
     assert(argc == 3);
     // Never read an existing user's desktop or console data.
     assert(CreateDirectoryW(argv[2], nullptr));
@@ -276,6 +327,7 @@ int main() {
     checkProviderSelection();
     checkGameTransfers();
     checkSavedLoginResults();
+    checkGameLoginWait();
     std::puts("Steam source selection and saved-session result tests passed.");
 }
 #endif

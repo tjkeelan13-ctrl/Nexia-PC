@@ -109,3 +109,7 @@ served separately: with the engine build of the shim, Valve's client runtime mak
 using the same saved credential. The loader starts it only when an installed source provides
 `steam-runtime`, the `gh_engine_off` knob is not set, and `gh_cred.txt` exists. See
 [in-game.md](in-game.md).
+
+On Play, the packaged engine bridge tries only the saved account. An engine timeout preserves the library sign-in. The title screen shows whether the engine is waiting for transfer metadata, connecting, signing in, or preparing game services. **B** returns to the library. Selecting Play again observes the same attempt. The queue wait expires after 25 seconds and the engine shows a recovery prompt after 90 seconds. Steam can still complete a slow login in the background. A worker inside a stalled provider retains its same-account lease until it returns. New operations report the stall and existing CDN transfers can finish. Restarting is offered explicitly. A completed failure can offer offline play for an eligible title.
+
+A legacy engine without the saved-sign-in entry can use an existing signed-in session. If it needs to log in, the launcher asks for the updated bridge. Interactive QR sign-in belongs to the account screen.

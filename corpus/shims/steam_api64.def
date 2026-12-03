@@ -1182,3 +1182,4 @@ EXPORTS
     SteamInternal_GameServer_Init_V2
     SteamInternal_SteamAPI_Init
     g_pSteamClientGameServer=steam_stub
+    GhRunCachedGameLogin

@@ -82,7 +82,6 @@ static void ghq_write_url(const char* url){ gh_shim_write_qr_url(url); }
 void gh_shim_save_credentials(const char* account, unsigned long long steamid, const char* token);
 bool gh_shim_load_credentials(char* acctOut, size_t acctSz, unsigned long long* sidOut,
                               char* tokOut, size_t tokSz);
-void gh_shim_clear_credentials();
 
 // SEH-isolated: IClientUnifiedMessages = engine vtbl slot [52]. Kept in its own
 // function so gh_qr_upgrade has NO inline __try (an inline __try followed by a
@@ -104,14 +103,14 @@ static void* ghq_get_ium(void* engine){
 // through to the QR flow (no cache, expired token, revoked session...).
 //
 // The token is read into a local, handed straight to SetLoginToken, and scrubbed. It is never logged —
-// only the account name and the public SteamID appear in diagnostics.
+// the login result is sufficient for diagnostics.
 __declspec(noinline) static uint64_t ghq_try_cached_login(void* clientUser, void** cuvt){
     char acct[128] = {0}; char tok[2048] = {0}; unsigned long long sid = 0;
     if (!gh_shim_load_credentials(acct, sizeof(acct), &sid, tok, sizeof(tok))) {
         GH_ENGINE_LOG("GHQR no cached credentials — QR scan required\n");
         return 0;
     }
-    GH_ENGINE_LOG("GHQR cached credentials for \"%s\" steamid=%llu — trying login without QR\n", acct, sid);
+    GH_ENGINE_LOG("GHQR trying saved sign-in\n");
 
     ghq_iu_logoff(clientUser);
     for(int w=0; w<40;  ++w){ if(gh_call_i(clientUser,cuvt[5],"GetLogonState")==0) break; Sleep(100); }
@@ -124,11 +123,11 @@ __declspec(noinline) static uint64_t ghq_try_cached_login(void* clientUser, void
 
     uint64_t got = 0;
     for(int w=0; w<150; ++w){ if(gh_call_i(clientUser,cuvt[4],"BLoggedOn")==1){ got = gh_iu_getsteamid(clientUser); break; } Sleep(100); }
-    if (got) { GH_ENGINE_LOG("GHQR *** LOGGED IN from cache: SteamID=%llu (no scan) ***\n",(unsigned long long)got); return got; }
+    if (got) { GH_ENGINE_LOG("GHQR saved sign-in accepted\n"); return got; }
 
-    // Stale/revoked token: drop it so we do not retry a dead credential on every launch.
-    GH_ENGINE_LOG("GHQR cached login did not reach BLoggedOn — discarding cache, falling back to QR\n");
-    gh_shim_clear_credentials();
+    // BLoggedOn supplies no rejection reason. A slow or offline CM must not
+    // erase the library provider's saved sign-in.
+    GH_ENGINE_LOG("GHQR saved sign-in did not complete\n");
     return 0;
 }
 
@@ -140,7 +139,7 @@ __declspec(noinline) static uint64_t gh_qr_upgrade(int runSeconds){
 
     // Try the stored token first — a successful cache hit skips the QR entirely.
     uint64_t cached = ghq_try_cached_login(clientUser, cuvt);
-    if (cached) return cached;
+    if (cached || runSeconds == 0) return cached;
 
     void* ium = ghq_get_ium(engine);
     GH_ENGINE_LOG("GHQR IClientUnifiedMessages = %p\n", ium);
