@@ -17,6 +17,16 @@ int main()
             peak = (std::max)(peak, std::abs(int(clip.samples[i])));
         assert(peak > 1500 && peak < 7000 && lengths.insert(clip.count).second);
     }
+    PlaybackDeadlines playback;
+    unsigned checks = 0;
+    auto focusQueued = [&](unsigned i) { ++checks; return i == static_cast<unsigned>(Cue::Focus); };
+    playback.Submitted(Cue::Focus, 100);
+    playback.Submitted(Cue::Tab, 500);
+    assert(!playback.Stalled(1099, focusQueued) && checks == 0);
+    assert(playback.Stalled(1100, focusQueued)); // A new Tab must notice the old Focus buffer.
+    assert(!playback.Stalled(1501, [](unsigned) { return false; }));
+    checks = 0;
+    assert(!playback.Stalled(5000, focusQueued) && checks == 0); // Drained voices incur no polling.
     Mailbox queue;
     Cue cue;
     assert(!queue.Take(cue));

@@ -43,6 +43,25 @@ inline Clip Render(Cue cue)
     return clip;
 }
 
+// A different cue may be the first input after an endpoint disappears.
+struct PlaybackDeadlines {
+    std::array<uint64_t, 4> checkAt{};
+
+    void Submitted(Cue cue, uint64_t now) {
+        checkAt[static_cast<unsigned>(cue)] = now + 1000; // Longest cue is under 200 ms.
+    }
+
+    template<class IsQueued>
+    bool Stalled(uint64_t now, IsQueued queued) {
+        for (unsigned i = 0; i < checkAt.size(); ++i) {
+            if (!checkAt[i] || now < checkAt[i]) continue;
+            if (queued(i)) return true;
+            checkAt[i] = 0;
+        }
+        return false;
+    }
+};
+
 // Coalesce rapid mouse-motion events. A pending click/back/sweep takes priority
 // over a later hover while the audio device is being acquired.
 struct Mailbox {
