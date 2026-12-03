@@ -1,0 +1,24 @@
+name: Verify native crash report receipt
+on:
+  push:
+    branches: [nexia/inbox-native-check]
+permissions:
+  contents: read
+jobs:
+  post:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify new and repeated native submissions with synthetic data
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          & cl.exe /nologo /std:c++20 /EHsc /MT /O1 /Isrc/loader toolchain/nexia/test-real-inbox.cpp "/Fe$env:RUNNER_TEMP/receipt.exe" /link winhttp.lib
+          & "$env:RUNNER_TEMP/receipt.exe" ([guid]::NewGuid().ToString())
