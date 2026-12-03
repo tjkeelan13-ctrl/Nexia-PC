@@ -2,6 +2,7 @@
 #pragma once
 #include "gh_repo.h"
 #include <span>
+#include <array>
 
 namespace ghsteamrt {
 struct Member {
@@ -19,8 +20,110 @@ inline constexpr Member kLibraries[] = {
 inline constexpr wchar_t kDirectory[] = L"nexia_steam_7ae579f51378\\";
 inline constexpr wchar_t kRepairDirectory[] = L"nexia_steam_7ae579f51378_repair\\";
 
+// Last resort for a development volume containing unrelated files. Both
+// locations are outside the add-on version tree traversed by CleanOrphans.
+inline constexpr wchar_t kPrivateDirectory[] = L"nexia_steam_7ae579f51378_libs\\";
+inline constexpr wchar_t kDataDirectory[] = L"nexia_steam_state\\";
+
+inline bool TakePrefix(std::wstring_view& path, std::wstring_view prefix)
+{
+    if (path.size() < prefix.size() || _wcsnicmp(path.data(), prefix.data(), prefix.size())) return false;
+    path.remove_prefix(prefix.size());
+    return true;
+}
+
+inline bool TakeDirectory(std::wstring_view& path, std::wstring_view directory)
+{
+    const auto name = directory.substr(0, directory.size() - 1);
+    auto tail = path;
+    if (!TakePrefix(tail, name) || (!tail.empty() && tail.front() != L'\\')) return false;
+    if (!tail.empty()) tail.remove_prefix(1);
+    path = tail;
+    return true;
+}
+
+// Only exact managed folders have this layout. Full signed packages may
+// include other verified files and retain their own path handling.
+inline bool ManagedSuffix(std::wstring_view& path, std::wstring_view devRoot, std::wstring_view localRoot)
+{
+    auto tail = path;
+    if (TakePrefix(tail, devRoot) && (TakeDirectory(tail, kDirectory) || TakeDirectory(tail, kRepairDirectory))) {
+        path = tail;
+        return true;
+    }
+    tail = path;
+    if (TakePrefix(tail, localRoot) && TakeDirectory(tail, kPrivateDirectory)) {
+        path = tail;
+        return true;
+    }
+    return false;
+}
+
+inline bool Relative(std::wstring_view path)
+{
+    return !path.empty() && path.front() != L'\\' && path.front() != L'/' && !(path.size() > 1 && path[1] == L':');
+}
+
+inline std::wstring AccountDataDirectory(std::wstring_view localRoot, std::wstring_view account)
+{
+    std::string key = account.empty() ? "anonymous" : ghrepo::Sha256Hex(account.data(), account.size() * sizeof(wchar_t));
+    if (!account.empty() && key.size() != 64) return {};
+    return std::wstring(localRoot) + kDataDirectory + ghrepo::Widen(key) + L"\\";
+}
+
+// Steam writes these trees alongside its binaries on a normal installation.
+// The launcher binds the active managed code directory and private account
+// root before guest entry. This VFS path lookup performs no filesystem I/O.
+inline std::wstring WorkingDataPath(std::wstring_view path, std::wstring_view cwd,
+                                    std::wstring_view active, std::wstring_view accountRoot)
+{
+    if (path.empty() || active.empty() || accountRoot.empty()) return {};
+    std::wstring resolved;
+    if (Relative(path)) {
+        if (!TakeDirectory(cwd, active)) return {};
+        resolved = cwd;
+        if (!resolved.empty() && resolved.back() != L'\\') resolved += L'\\';
+        resolved += path;
+        path = resolved;
+    } else if (!TakeDirectory(path, active)) return {};
+    if (path.empty() || path.find_first_of(L":/") != path.npos) return {};
+    std::vector<std::wstring_view> parts;
+    while (!path.empty()) {
+        const auto slash = path.find(L'\\');
+        const auto part = path.substr(0, slash);
+        if (part == L"..") {
+            if (parts.empty()) return {};
+            parts.pop_back();
+        } else if (!part.empty() && part != L".") {
+            if (part.back() == L'.' || part.back() == L' ') return {};
+            parts.push_back(part);
+        }
+        if (slash == path.npos) break;
+        path.remove_prefix(slash + 1);
+    }
+    if (parts.empty()) return {};
+    const auto top = parts.front();
+    for (const std::wstring_view name : {L"config", L"appcache", L"userdata", L"logs"}) {
+        if (top.size() != name.size() || _wcsnicmp(top.data(), name.data(), top.size())) continue;
+        std::wstring data(accountRoot);
+        for (const auto part : parts) { data += part; data += L'\\'; }
+        data.pop_back();
+        return data;
+    }
+    return {};
+}
+
+inline DWORD DirectoryAttributes(const std::wstring& dir, DWORD* error = nullptr) {
+    // Remove the separator so a file at a reserved folder name is identifiable.
+    auto path = dir;
+    if (path.size() > 3 && path.back() == L'\\') path.pop_back();
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (error) *error = attrs == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+    return attrs;
+}
+
 inline bool Directory(const std::wstring& dir) {
-    const auto attr = GetFileAttributesW(dir.c_str());
+    const auto attr = DirectoryAttributes(dir);
     return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) &&
            !(attr & FILE_ATTRIBUTE_REPARSE_POINT);
 }
@@ -71,22 +174,40 @@ inline std::vector<std::wstring> PreviousInstalls(const std::wstring& addonRoot)
 
 // This directory is a DLL search location. Do not hand the loader a cache
 // containing unrecognised files or redirected entries.
-inline bool ExpectedFiles(const std::wstring& dir, std::span<const Member> members) {
+enum class Contents { Absent, Clean, Unexpected, Inaccessible };
+
+// Each nonterminal Find call can fail independently. Classify an I/O error
+// separately from a successfully observed unrelated file.
+inline Contents Inspect(const std::wstring& dir, std::span<const Member> members) {
+    DWORD error;
+    const auto attr = DirectoryAttributes(dir, &error);
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? Contents::Absent : Contents::Inaccessible;
+    }
+    if (!(attr & FILE_ATTRIBUTE_DIRECTORY) || (attr & FILE_ATTRIBUTE_REPARSE_POINT)) return Contents::Unexpected;
     WIN32_FIND_DATAW fd{};
-    HANDLE scan = FindFirstFileW((dir + L"*").c_str(), &fd);
-    if (scan == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
-    bool ok = true;
-    do {
-        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
-        ok = !(fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
-             std::any_of(members.begin(), members.end(), [&](const Member& m) {
-                 const auto name = ghrepo::Widen(m.name);
-                 return !_wcsicmp(fd.cFileName, name.c_str()) || !_wcsicmp(fd.cFileName, (name + L".part").c_str());
-             });
-    } while (ok && FindNextFileW(scan, &fd));
-    ok = ok && GetLastError() == ERROR_NO_MORE_FILES;
+    HANDLE scan = FindFirstFileExW((dir + L"*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+    if (scan == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_NO_MORE_FILES ? Contents::Clean : Contents::Inaccessible;
+    }
+    Contents result = Contents::Clean;
+    for (;;) {
+        if (wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L"..")) {
+            const bool allowed = !(fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+                std::any_of(members.begin(), members.end(), [&](const Member& m) {
+                    const auto name = ghrepo::Widen(m.name);
+                    return !_wcsicmp(fd.cFileName, name.c_str()) || !_wcsicmp(fd.cFileName, (name + L".part").c_str());
+                });
+            if (!allowed) { result = Contents::Unexpected; break; }
+        }
+        if (!FindNextFileW(scan, &fd)) {
+            if (GetLastError() != ERROR_NO_MORE_FILES) result = Contents::Inaccessible;
+            break;
+        }
+    }
     FindClose(scan);
-    return ok;
+    return result;
 }
 
 enum class Failure { None, BridgeMissing, Storage, CacheContents, Download, Integrity, Memory, Worker, Cancelled };
@@ -106,8 +227,8 @@ inline const wchar_t* SetupMessage(Failure failure)
 {
     switch (failure) {
     case Failure::BridgeMissing: return L"The Steam bridge is missing from this Nexia PC package. Install a fresh copy of the MSIX.";
-    case Failure::Storage: return L"Nexia PC could not write the Steam runtime. Check free space on development storage, then retry.";
-    case Failure::CacheContents: return L"Both Steam runtime folders contain unexpected items. Check the runtime folders on development storage.";
+    case Failure::Storage: return L"Nexia PC could not write the Steam runtime. Check available storage and access, then retry.";
+    case Failure::CacheContents: return L"Each Steam runtime location contains unexpected items. Nexia PC preserved those files.";
     case Failure::Download: return L"The download from Valve did not finish. Check the network connection and retry.";
     case Failure::Integrity: return L"The Steam runtime file failed verification. Retry to download a fresh copy.";
     case Failure::Memory: return L"There was too little memory to prepare Steam. Close other running apps and retry.";
@@ -141,7 +262,8 @@ Failure Prepare(const std::wstring& dir, std::span<const Member> members,
                 const std::vector<std::wstring>& previous, volatile LONG& cancel, Fetch fetch) {
     if (cancel) return Failure::Cancelled;
     if (!Directory(dir) && (!ghrepo::MakeDirs(dir) || !Directory(dir))) return Failure::Storage;
-    if (!ExpectedFiles(dir, members)) return Failure::CacheContents;
+    const auto contents = Inspect(dir, members);
+    if (contents != Contents::Clean) return contents == Contents::Unexpected ? Failure::CacheContents : Failure::Storage;
     for (const auto& m : members) {
         if (cancel) return Failure::Cancelled;
         const auto name = ghrepo::Widen(m.name);
@@ -184,44 +306,45 @@ Failure Prepare(const std::wstring& dir, std::span<const Member> members,
     return Failure::None;
 }
 
-// Do not load a directory containing unexpected files or remove user data to
-// unblock setup. Salvage only the named, hash-verified members into a clean sibling.
+// A dirty directory may donate one of the three known members, never a
+// search path. Prefer an already-complete installation across process starts.
+// Only one fixed app-private destination exists, even across repeated retries.
 template<class Fetch>
-Failure PrepareRuntime(const std::wstring& root, std::span<const Member> members,
+Failure PrepareRuntime(const std::wstring& root, const std::wstring& localRoot, std::span<const Member> members,
                        std::vector<std::wstring> previous, volatile LONG& cancel, Fetch fetch,
                        std::wstring& selected)
 {
     selected.clear();
-    if (cancel) return Failure::Cancelled;
-    auto dir = root + kDirectory;
-    const auto repair = root + kRepairDirectory;
-    if (Directory(repair) && ExpectedFiles(repair, members)) {
-        // A previous session may have repaired into the sibling. Keep using
-        // its verified files even if the original directory disappeared.
-        const auto complete = [&](const std::wstring& path) {
-            return std::all_of(members.begin(), members.end(), [&](const Member& m) {
-                return !cancel && Verified(path + ghrepo::Widen(m.name), m);
-            });
-        };
-        if (Directory(dir) && ExpectedFiles(dir, members) && complete(dir)) {
-            selected = dir;
-            return Failure::None;
-        }
-        if (complete(repair)) {
-            selected = repair;
-            return Failure::None;
-        }
+    const std::array<std::wstring, 3> slots{root + kDirectory, root + kRepairDirectory, localRoot + kPrivateDirectory};
+    std::array<Contents, 3> contents;
+    for (size_t i = 0; i < slots.size(); ++i) {
         if (cancel) return Failure::Cancelled;
-        previous.insert(previous.begin(), repair);
+        contents[i] = Inspect(slots[i], members);
+        if (contents[i] == Contents::Clean &&
+            std::all_of(members.begin(), members.end(), [&](const Member& m) {
+                return !cancel && Verified(slots[i] + ghrepo::Widen(m.name), m);
+            }) && Inspect(slots[i], members) == Contents::Clean) {
+            selected = slots[i];
+            return Failure::None;
+        }
     }
-    auto failure = Prepare(dir, members, previous, cancel, fetch);
-    if (failure == Failure::CacheContents) {
-        previous.insert(previous.begin(), dir);
-        dir = repair;
-        std::erase(previous, repair); // never try to repair a staging file from its own directory
-        failure = Prepare(dir, members, previous, cancel, fetch);
+    auto failure = Failure::CacheContents;
+    for (size_t i = 0; i < slots.size(); ++i) {
+        if (cancel) return Failure::Cancelled;
+        if (contents[i] == Contents::Inaccessible) { failure = Failure::Storage; continue; }
+        if (contents[i] == Contents::Unexpected) continue;
+        auto sources = previous;
+        for (size_t j = slots.size(); j-- > 0;)
+            if (j != i && Directory(slots[j])) sources.insert(sources.begin(), slots[j]);
+        auto result = Prepare(slots[i], members, sources, cancel, fetch);
+        if (result == Failure::None) {
+            const auto ready = Inspect(slots[i], members);
+            if (ready == Contents::Clean) { selected = slots[i]; return Failure::None; }
+            result = ready == Contents::Unexpected ? Failure::CacheContents : Failure::Storage;
+        }
+        if (result == Failure::Storage) failure = result;
+        else if (result != Failure::CacheContents) return result;
     }
-    if (failure == Failure::None) selected = std::move(dir);
     return failure;
 }
 } // namespace ghsteamrt

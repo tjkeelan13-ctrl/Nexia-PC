@@ -2376,6 +2376,16 @@ static std::mutex g_luiRuntimeDirMu;
 static std::wstring g_luiRuntimeDir;
 static constexpr uint64_t kLuiMaxSteamModule = 64ull << 20;   // largest pinned file is under 32 MiB
 
+static std::wstring g_luiRuntimeAccountDir;
+
+static std::wstring GhSteamWorkingDataPath(std::wstring_view path, std::wstring_view cwd)
+{
+    auto candidate = ghsteamrt::Relative(path) ? cwd : path;
+    if (!ghsteamrt::ManagedSuffix(candidate, kDevRoot, kLocalState)) return {};
+    std::lock_guard lock(g_luiRuntimeDirMu);
+    return ghsteamrt::WorkingDataPath(path, cwd, g_luiRuntimeDir, g_luiRuntimeAccountDir);
+}
+
 static std::wstring GhSteamRuntimeDir()
 {
     std::lock_guard<std::mutex> lock(g_luiRuntimeDirMu);
@@ -2493,8 +2503,8 @@ static bool GhReadBundledBlob(const std::wstring& wname, std::vector<uint8_t>& o
 static std::wstring GhSteamExePath()
 {
     const std::wstring d = GhSteamRuntimeDir();
-    if (d.empty() || d == std::wstring(kDevRoot) + ghsteamrt::kDirectory ||
-        d == std::wstring(kDevRoot) + ghsteamrt::kRepairDirectory) return {};
+    std::wstring_view suffix = d;
+    if (d.empty() || (ghsteamrt::ManagedSuffix(suffix, kDevRoot, kLocalState) && suffix.empty())) return {};
     const std::wstring p = d + L"steam.exe";
     return GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES ? std::wstring() : p;
 }
@@ -2504,6 +2514,7 @@ static std::wstring GhSteamRuntimeFor(const std::wstring& base)
 {
     for (const auto& pin : kSteamRuntimePin)
         if (_wcsicmp(base.c_str(), pin.name) == 0) {
+            if (pin.opt) return GhSteamExePath();
             std::wstring d = GhSteamRuntimeDir();
             return d.empty() ? std::wstring() : d + pin.name;
         }
@@ -2936,7 +2947,7 @@ static void LuiPrepareRuntime(LuiRuntimePreparation& job, const ghrepo::Config& 
     auto c = cfg;
     c.cancel = &job.cancel;
     c.progDone = &job.downloaded;
-    job.result.failure = ghsteamrt::PrepareRuntime(kDevRoot, ghsteamrt::kLibraries, ghsteamrt::PreviousInstalls(c.addonRoot), job.cancel,
+    job.result.failure = ghsteamrt::PrepareRuntime(kDevRoot, kLocalState, ghsteamrt::kLibraries, ghsteamrt::PreviousInstalls(c.addonRoot), job.cancel,
         [&](const ghsteamrt::Member& member, const std::wstring& part) {
             job.fetching = true;
             std::string why;
@@ -5889,18 +5900,33 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
             if (recheck) continue;
         }
         if (activeModule) return runtime.shim.empty() || LuiSteamGameSignIn(activeModule, guest, required, steamRestarted);
+        std::wstring accountDir;
+        std::wstring_view managed = runtime.dir;
+        if (ghsteamrt::ManagedSuffix(managed, kDevRoot, kLocalState) && managed.empty()) {
+            const auto* provider = LuiSteamSource();
+            wchar_t account[128]{};
+            const auto n = provider && GH_ADDON_HAS(provider, account) ? provider->account(account, 128) : 0;
+            if (n < 128) accountDir = ghsteamrt::AccountDataDirectory(kLocalState, {account, n});
+            SecureZeroMemory(account, sizeof(account));
+            if (accountDir.empty()) {
+                LuiDrawStatus(L"Steam could not select private account storage. Press Play to retry.");
+                LuiPresent();
+                return false;
+            }
+        }
         // Publish before loading so the engine's dependency lookups use this
         // attempt's verified files. Failed loading leaves no runtime capability.
         {
             std::lock_guard<std::mutex> lock(g_luiRuntimeDirMu);
             g_luiRuntimeDir = runtime.dir;
+            g_luiRuntimeAccountDir = std::move(accountDir);
         }
         g_ghSteamRuntimeProvided = !runtime.shim.empty();
         HMODULE mod = LoadLibraryExW(shim.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (!mod) {
             const DWORD error = GetLastError();
             g_ghSteamRuntimeProvided = false;
-            { std::lock_guard<std::mutex> lock(g_luiRuntimeDirMu); g_luiRuntimeDir.clear(); }
+            { std::lock_guard<std::mutex> lock(g_luiRuntimeDirMu); g_luiRuntimeDir.clear(); g_luiRuntimeAccountDir.clear(); }
             Diag("STEAMRT failed to load game shim err=" + std::to_string(error));
 #ifdef GH_PACKAGED_STEAM_LIBRARY
             LuiReportSteamSetupFailure(steamApp, ghsession::Reason::SteamSetupBridgeLoad);
