@@ -118,9 +118,12 @@ const insertReport = `INSERT INTO reports (received_at,package_version,title,out
   SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM reports) < 2048
   ON CONFLICT(receipt) DO NOTHING`;
 
+function validReceiptId(id) {
+  return typeof id === 'string' && id.length === 36 &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id);
+}
 async function storeReport(db, now, r, id) {
-  if (!validReport(r) || (id !== null && (id.length !== 36 ||
-      !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)))) return response(400);
+  if (!validReport(r) || (id !== null && !validReceiptId(id))) return response(400);
   const values = fields.slice(1).map(k => r[k]);
   const events = r.events ? JSON.stringify(r.events) : null;
   const hash = id === null ? null : await sha256(JSON.stringify([...values, events]));
@@ -173,20 +176,72 @@ async function storeCheckpoint(db, now, r) {
   return response(acknowledged ? 204 : 409);
 }
 
+// Temporary synthetic experiment. Keep the wire fields paired with the private table
+// so adding another metric always requires both a schema review and a migration.
+const memoryMetrics = {
+  logicalTargetBytes: 'logical_target_bytes', evictedBytes: 'evicted_bytes', verifiedBytes: 'verified_bytes',
+  storageWrittenBytes: 'storage_written_bytes', storageReadBytes: 'storage_read_bytes',
+  peakArenaCommitBytes: 'peak_arena_commit_bytes', bookkeepingBytes: 'bookkeeping_bytes',
+  lz4Pages: 'lz4_pages', rawPages: 'raw_pages', appUsageBeforeBytes: 'app_usage_before_bytes',
+  sampledPeakAppUsageBytes: 'sampled_peak_app_usage_bytes', appLimitBytes: 'app_limit_bytes',
+  evictionMs: 'eviction_ms', restoreMs: 'restore_ms', slowestVerifiedWindowUs: 'slowest_verified_window_us'
+};
+const metricNames = Object.keys(memoryMetrics);
+const terminalStatuses = new Set(['verified', 'cancelled', 'storage_unavailable', 'storage_headroom',
+  'memory_unavailable', 'short_read', 'write_failed', 'integrity_failure', 'invalid_size']);
+const pruneExperiments = 'DELETE FROM memory_experiments WHERE received_at <= ?';
+const insertExperiment = `INSERT INTO memory_experiments
+    (receipt,received_at,submitting_package_version,status,${Object.values(memoryMetrics).join(',')},content_hash)
+  SELECT ?,?,?,?,${metricNames.map(() => '?').join(',')},? WHERE (SELECT count(*) FROM memory_experiments) < 2048
+  ON CONFLICT(receipt) DO NOTHING`;
+
+export function validMemoryExperiment(r) {
+  if (!r || typeof r !== 'object' || Array.isArray(r) || Object.keys(r).length !== metricNames.length + 2 ||
+      r.schema !== 'nexia.memory-experiment/1' || !terminalStatuses.has(r.status) ||
+      !metricNames.every(k => Object.hasOwn(r, k) && Number.isSafeInteger(r[k]) && r[k] >= 0)) return false;
+  const mib = 1024 * 1024;
+  const quick = r.logicalTargetBytes === 128 * mib;
+  if ((!quick && r.logicalTargetBytes !== 6144 * mib) ||
+      r.verifiedBytes > r.evictedBytes || r.evictedBytes > r.logicalTargetBytes ||
+      r.storageReadBytes > r.storageWrittenBytes || r.storageWrittenBytes > (quick ? 16 : 512) * mib ||
+      r.peakArenaCommitBytes > 4 * mib || r.lz4Pages + r.rawPages > r.logicalTargetBytes / 65536) return false;
+  return r.status !== 'verified' || (r.verifiedBytes === r.logicalTargetBytes &&
+    r.storageReadBytes === r.storageWrittenBytes && r.storageReadBytes > 0 &&
+    r.lz4Pages + r.rawPages === r.logicalTargetBytes / 65536);
+}
+
+async function storeMemoryExperiment(db, now, r, id, version) {
+  if (!validReceiptId(id) || !validVersion(version) || !validMemoryExperiment(r)) return response(400);
+  const values = [version, r.status, ...metricNames.map(k => r[k])];
+  const hash = await sha256(JSON.stringify(values));
+  const [, inserted, found] = await db.batch([
+    db.prepare(pruneExperiments).bind(now - retentionSeconds),
+    db.prepare(insertExperiment).bind(id, now, ...values, hash),
+    db.prepare('SELECT content_hash FROM memory_experiments WHERE receipt = ?').bind(id)
+  ]);
+  if (inserted.meta.changes === 1) return response(201, id);
+  if (!found.results?.length) return response(429);
+  return found.results[0].content_hash === hash ? response(200, id) : response(409);
+}
+
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
-    if (!['/v1/crashes', '/v1/checkpoints', '/v1/expire'].includes(path)) return response(404);
+    const experiment = path === '/v1/memory-experiments';
+    if (experiment && env.NEXIA_MEMORY_EXPERIMENT_INTAKE !== '1') return response(404);
+    if (!experiment && !['/v1/crashes', '/v1/checkpoints', '/v1/expire'].includes(path)) return response(404);
     if (request.method !== 'POST') return response(405);
     const now = Math.floor(Date.now() / 1000);
     try {
       if (path === '/v1/expire') {
-        await env.DB.batch([pruneSql, pruneCheckpoints].map(sql => env.DB.prepare(sql).bind(now - retentionSeconds)));
+        await env.DB.batch([pruneSql, pruneCheckpoints, pruneExperiments].map(sql => env.DB.prepare(sql).bind(now - retentionSeconds)));
         return response(204);
       }
       if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return response(415);
       if (Number(request.headers.get('Content-Length')) > maxBodyBytes) return response(413);
       const r = await parseBody(request);
+      if (experiment) return await storeMemoryExperiment(env.DB, now, r,
+        request.headers.get('X-Nexia-Report-ID'), request.headers.get('X-Nexia-Package-Version'));
       return path === '/v1/checkpoints' ? await storeCheckpoint(env.DB, now, r)
         : await storeReport(env.DB, now, r, request.headers.get('X-Nexia-Report-ID'));
     } catch { return response(503); }
