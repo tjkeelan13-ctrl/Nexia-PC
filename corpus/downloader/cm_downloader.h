@@ -75,14 +75,14 @@ inline std::wstring gh_tmp(const wchar_t* name){ return g_tempDir.empty()? std::
 // Optional diagnostic sink (loader sets to Diag). Throttled by the caller.
 typedef void(*LogFn)(const char* msg);
 inline LogFn g_logFn = nullptr;
-inline int g_logBudget = 0;
+inline thread_local int g_logBudget = 0;
 inline void ghlog(const std::string& s){ if(g_logFn && g_logBudget>0){ g_logBudget--; g_logFn(("GHDL "+s).c_str()); } }
 // Unbudgeted sink for the 20XX.exe experiment (plan: never rely on g_logBudget).
 inline void ghlog_always(const std::string& s){ if(g_logFn) g_logFn(("GHDL "+s).c_str()); }
 // Cancel hook: the host's "user pressed B" query. Polled before each CDN request,
 // chunk and workshop item; a request already in flight runs to its timeout.
 typedef int(*CancelFn)();
-inline CancelFn g_cancelFn = nullptr;
+inline thread_local CancelFn g_cancelFn = nullptr;
 inline bool cancelled(){ return g_cancelFn && g_cancelFn(); }
 inline bool is_20xx_exe(const std::string& rel){
     size_t sl=rel.find_last_of("/\\"); const char* b=(sl==std::string::npos)?rel.c_str():rel.c_str()+sl+1;
@@ -233,9 +233,14 @@ inline bool sym_decrypt(const uint8_t key[32],const Bytes& ct,Bytes& out){
     Bytes plain; if(!aes256(key,1,false,iv.data(),Bytes(ct.begin()+16,ct.end()),plain))return false; if(!pkcs7_unpad(plain))return false; out=std::move(plain); return true;
 }
 inline Bytes b64decode(const std::string& s){
-    static int T[256]; static bool init=false;
-    if(!init){ for(int i=0;i<256;i++)T[i]=-1; const char* a="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; for(int i=0;i<64;i++)T[(uint8_t)a[i]]=i; init=true; }
-    Bytes out; int val=0,bits=-8;
+    static constexpr auto T = []{
+        std::array<int, 256> table{};
+        table.fill(-1);
+        constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for(int i=0;i<64;++i) table[static_cast<uint8_t>(alphabet[i])] = i;
+        return table;
+    }();
+    Bytes out; unsigned val=0; int bits=-8;
     for(unsigned char c:s){ if(c=='=')break; int d=T[c]; if(d<0)continue; val=(val<<6)|d; bits+=6; if(bits>=0){out.push_back((uint8_t)((val>>bits)&0xff)); bits-=8;} }
     return out;
 }
@@ -555,8 +560,12 @@ struct CmClient {
         }
         return 1;
     }
+    bool winsockStarted = false;
     bool connect_and_secure(){
-        WSADATA wsa; WSAStartup(MAKEWORD(2,2),&wsa); Bytes jb;
+        WSADATA wsa{};
+        winsockStarted = WSAStartup(MAKEWORD(2,2), &wsa) == 0;
+        if (!winsockStarted) return false;
+        Bytes jb;
         { HINTERNET hS=WinHttpOpen(L"gh",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,0,0,0); HINTERNET hC=WinHttpConnect(hS,L"api.steampowered.com",443,0);
           HINTERNET hR=WinHttpOpenRequest(hC,L"GET",L"/ISteamDirectory/GetCMList/v1/?cellid=0&format=json",NULL,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE);
           DWORD sf=SECURITY_FLAG_IGNORE_UNKNOWN_CA|SECURITY_FLAG_IGNORE_CERT_CN_INVALID|SECURITY_FLAG_IGNORE_CERT_DATE_INVALID|SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE; WinHttpSetOption(hR,WINHTTP_OPTION_SECURITY_FLAGS,&sf,sizeof(sf));
@@ -1393,26 +1402,43 @@ inline int DownloadDepot(uint32_t app,uint32_t depot,uint64_t manifest,const std
 // full success, >0 = chunk failures, <0 = a setup failure (negated phase).
 inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string& branch,
                        const std::string& token,uint64_t token_sid,const std::string& account,
-                       ProgressFn cb,void* ctx,bool verify=false,bool reuseCdnConnection=false,TransferMetrics* metrics=nullptr){
+                       ProgressFn cb,void* ctx,bool verify=false,bool reuseCdnConnection=false,TransferMetrics* metrics=nullptr,
+                       void (*metadataFinished)()=nullptr){
     #define GHDL_CB(ph,pc,fd,ft,by) do{ if(cb) cb(ctx,ph,pc,fd,ft,by); }while(0)
     GHDL_CB("connecting",0,0,0,0);
     trace_exe_reset();
     { std::string dest(outdir.begin(), outdir.end());
       trace_exe(std::string("BEGIN dest=")+dest+" app="+std::to_string(app)+" verify="+std::to_string((int)verify)); }
     CmClient c;
+    struct Connection {
+        CmClient& client;
+        void close() {
+            if (client.s != INVALID_SOCKET) {
+                closesocket(client.s);
+                client.s = INVALID_SOCKET;
+            }
+            if (client.winsockStarted) {
+                WSACleanup();
+                client.winsockStarted = false;
+            }
+        }
+        ~Connection() { close(); }
+    } connection{c};
+    if(cancelled()) return -1;
     if(!c.connect_and_secure()){ GHDL_CB("error-connect",0,0,0,0); trace_exe("END rc=-1 connect"); return -1; }
     GHDL_CB("signing in",1,0,0,0);
     bool ok = (!token.empty()&&token_sid) ? c.login_token(token_sid,token,account) : c.login_anon();
-    if(!ok){ GHDL_CB("error-logon",0,0,0,0); closesocket(c.s); trace_exe("END rc=-2 logon"); return -2; }
+    if(!ok){ GHDL_CB("error-logon",0,0,0,0); trace_exe("END rc=-2 logon"); return -2; }
     GHDL_CB("finding files",1,0,0,0);
     std::vector<DepotInfo> depots;
-    if(!c.get_app_depots(app,branch,depots)){ GHDL_CB("error-appinfo",0,0,0,0); closesocket(c.s); return -3; }
-    std::vector<std::string> servers; if(!c.get_content_servers(servers)){ GHDL_CB("error-servers",0,0,0,0); closesocket(c.s); return -4; }
+    if(!c.get_app_depots(app,branch,depots)){ GHDL_CB("error-appinfo",0,0,0,0); return -3; }
+    std::vector<std::string> servers; if(!c.get_content_servers(servers)){ GHDL_CB("error-servers",0,0,0,0); return -4; }
 
     // Pass 1: per-depot key + manifest; build the work list and count chunks.
     struct DW { uint32_t depot; Bytes key; std::vector<FileEntry> files; };
     std::vector<DW> work; int totalChunks=0,totalFiles=0;
     for(auto& d:depots){
+        if(cancelled()) return -1;
         if(std::find(g_dlSkipDepots.begin(),g_dlSkipDepots.end(),d.depot)!=g_dlSkipDepots.end()){
             ghlog_always("depot "+std::to_string(d.depot)+" skipped (title config)"); continue; }
         uint32_t kapp=d.app?d.app:app;   // depotfromapp: key + manifest code belong to the owner
@@ -1448,7 +1474,11 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
         DW dw; dw.depot=d.depot; dw.key=std::move(key); dw.files=std::move(files); work.push_back(std::move(dw));
         GHDL_CB("finding files",2,0,totalFiles,0);
     }
-    if(work.empty()){ GHDL_CB("error-nodepots",0,0,0,0); closesocket(c.s); trace_exe("END rc=-8 nodepots"); return -8; }
+    // All authorized manifests and keys are now in memory. The remaining
+    // transfer uses CDN HTTP only; release the CM session before playing.
+    connection.close();
+    if (metadataFinished) metadataFinished();
+    if(work.empty()){ GHDL_CB("error-nodepots",0,0,0,0); trace_exe("END rc=-8 nodepots"); return -8; }
 
     // Space check before writing anything: the whole app must fit, less what a resume
     // already has on disk, with g_dlReserve left over. Each depot's size is logged.
@@ -1462,7 +1492,7 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
                    "MB need="+std::to_string(need>>20)+"MB free="+(haveFree?std::to_string(fr.QuadPart>>20)+"MB":std::string("?"))+
                    " reserve="+std::to_string(g_dlReserve>>20)+"MB");
       if(haveFree && need+g_dlReserve>fr.QuadPart){
-          GHDL_CB("storage full",0,0,totalFiles,need); closesocket(c.s); trace_exe("END rc=-9 space"); return -9; } }
+          GHDL_CB("storage full",0,0,totalFiles,need); trace_exe("END rc=-9 space"); return -9; } }
 
     // Pass 2: download every chunk across all depots, with a single global counter.
     // Exes first: LocalState quota fills mid-walk (ERROR_DISK_FULL 112) and used to
@@ -1481,7 +1511,6 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
     const bool verifyExisting = !completed_install(outdir,app);
     if(!write_install_marker(outdir, app, false)){
         GHDL_CB("error-install-marker",0,0,totalFiles,0);
-        closesocket(c.s); WSACleanup();
         return -11;
     }
     int nchunks=0,nfiles=0,failures=0; unsigned long long totbytes=0;
@@ -1536,7 +1565,6 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
     else if(failures) phase = "error-chunks";
     const int percent = failures || disk_full ? transfer_percent(nchunks,totalChunks) : 100;
     GHDL_CB(phase,percent,nfiles,totalFiles,totbytes);
-    closesocket(c.s); WSACleanup();
     trace_exe(std::string("END rc=")+std::to_string(failures)+" nfiles="+std::to_string(nfiles)+" nchunks="+std::to_string(nchunks)+" disk_full="+std::to_string(disk_full)+" verify="+std::to_string((int)verify));
     #undef GHDL_CB
     return disk_full ? (failures?failures:1) : failures;
