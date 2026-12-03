@@ -782,16 +782,37 @@ struct WinHttpCdnTransport {
                                  WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) ||
             status != 200) return {};
 
+        return readBody(request.get());
+    }
+
+    Bytes readBody(Handle request) const {
+        if (stop && stop->load()) return {};
+        auto read = [&](uint8_t* dest, size_t capacity) -> ptrdiff_t {
+            DWORD received = 0;
+            if ((stop && stop->load()) ||
+                !WinHttpReadData(request, dest, static_cast<DWORD>(capacity), &received)) return -1;
+            if (received && metrics) metrics->AddNetworkBytes(received);
+            return received;
+        };
+        if (bodyLimit != SIZE_MAX && !legacy) {
+            DWORD length = 0, size = sizeof(length);
+            if (WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                    WINHTTP_HEADER_NAME_BY_INDEX, &length, &size, WINHTTP_NO_HEADER_INDEX)) {
+                return read_sized_chunk(length, bodyLimit, read);
+            }
+        }
+
+        // Unknown-length and legacy responses still stream through a scratch
+        // buffer. ReadData until EOF; QueryDataAvailable can report zero early.
         Bytes body;
         if (bodyLimit != SIZE_MAX) body.reserve(bodyLimit);
         uint8_t buffer[16384];
-        DWORD received = 0;
-        // ReadData until EOF. QueryDataAvailable can report zero before a chunk is complete.
-        while ((!stop || !stop->load()) && WinHttpReadData(request.get(), buffer, sizeof(buffer), &received)) {
-            if (!received) return body;
-            if (metrics) metrics->AddNetworkBytes(received);
-            if (received > bodyLimit - body.size()) return {};
-            body.insert(body.end(), buffer, buffer + received);
+        for (;;) {
+            const auto count = read(buffer, sizeof(buffer));
+            if (!count) return body;
+            if (count < 0) break;
+            if (static_cast<size_t>(count) > bodyLimit - body.size()) return {};
+            body.insert(body.end(), buffer, buffer + count);
         }
         // Legacy callers validate what they received. The reusable path retries
         // read errors immediately, including errors after a partial body.

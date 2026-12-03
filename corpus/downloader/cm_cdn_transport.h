@@ -7,6 +7,28 @@
 
 namespace ghdl {
 
+// For bounded depot responses with Content-Length, WinHTTP can fill the final
+// chunk buffer directly. Keep individual reads bounded so slow transfers
+// continue to check the acquisition's cancellation flag between reads.
+template<class Read>
+std::vector<uint8_t> read_sized_chunk(size_t length, size_t limit, Read read) {
+    if (!length || length > limit) return {};
+    std::vector<uint8_t> body(length);
+    size_t offset = 0;
+    constexpr size_t block = 64 * 1024;
+    while (offset < length) {
+        const size_t remaining = length - offset;
+        const size_t capacity = remaining < block ? remaining : block;
+        const auto count = read(body.data() + offset, capacity);
+        if (count <= 0 || static_cast<size_t>(count) > capacity) return {};
+        offset += static_cast<size_t>(count);
+    }
+    // Reject an overlong response or read error just as we reject an early EOF.
+    uint8_t extra;
+    if (read(&extra, 1) != 0) return {};
+    return body;
+}
+
 // Owns one session and at most one host connection for a single download.
 // Individual requests still complete synchronously on the acquisition thread.
 template<class Transport>
