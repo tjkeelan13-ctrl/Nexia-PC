@@ -2796,7 +2796,7 @@ static std::vector<LauncherItem> LuiEnumerate()
 // A guest may request a fresh launcher process for its compatibility profile.
 // Recover a single interrupted transfer only on the same signed-in account,
 // after its source has enumerated a positive ownership row for this app.
-static void LuiRestoreTransfer(uint32_t launching, const std::vector<LauncherItem>* library = nullptr)
+static void LuiRestoreTransfer(uint32_t launching, const std::vector<LauncherItem>* known = nullptr)
 {
 #ifdef GH_PACKAGED_STEAM_LIBRARY
     if (g_luiTransfer.Active()) return;
@@ -2810,10 +2810,10 @@ static void LuiRestoreTransfer(uint32_t launching, const std::vector<LauncherIte
         return;
     }
     if (app == launching) return;
-    std::vector<LauncherItem> owned;
-    if (!library) { owned = LuiEnumerate(); library = &owned; }
+    const auto fetched = known ? std::vector<LauncherItem>{} : LuiEnumerate();
+    const auto& all = known ? *known : fetched;
     if (std::find(g_luiArtOwned.begin(), g_luiArtOwned.end(), app) == g_luiArtOwned.end()) return;
-    for (const auto& it : *library) {
+    for (const auto& it : all) {
         if (it.app != app || !it.acq) continue;
         if (it.kind == LauncherItem::kLaunch && !it.incomplete) {
             DeleteFileW(path.c_str());

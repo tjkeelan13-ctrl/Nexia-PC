@@ -55632,8 +55632,9 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 if (picked.empty()) picked = GhLaunchMarkerConsume();
                 else DeleteFileW(GhLaunchMarkerPath().c_str());
 #ifdef GH_PACKAGED_STEAM_LIBRARY
+                // Recovery launches bypass the picker. One pre-guest enumeration
+                // serves both the guide and any transfer interrupted by restart.
                 if (!picked.empty()) {
-                    // Recovery skipped the picker. Both consumers need the same signed-in library.
                     const auto library = LuiEnumerate();
                     OverlayPrepareDownloads(library, g_launcherSelectedApp);
                     LuiRestoreTransfer(g_launcherSelectedApp, &library);
