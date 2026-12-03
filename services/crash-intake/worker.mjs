@@ -3,6 +3,10 @@ const retentionSeconds = 3 * 24 * 3600;
 const maxBodyBytes = 1024;
 const fields = ['schema', 'packageVersion', 'title', 'outcome', 'phase', 'architecture', 'reason', 'exitCode', 'exceptionCode', 'missingApi'];
 const titles = new Set(['other', 'half-life', 'geometry-dash']);
+const logEvents = new Set(['steam_bridge_loaded', 'steam_engine_begin', 'steam_engine_returned',
+  'guest_read', 'x86_begin', 'x86_failed', 'x86_returned', 'image_allocated', 'image_relocated',
+  'imports_bound', 'protections_set', 'tls_callbacks', 'entry_called', 'guest_exception',
+  'entry_returned', 'guest_exit']);
 const outcomes = new Set(['interrupted', 'error_exit', 'launch_failed', 'runtime_failed', 'crash', 'unknown']);
 const phases = new Set(['starting', 'resolving_executable', 'reading_executable', 'mapping_image', 'guest_execution', 'frame_presented']);
 const architectures = new Set(['unknown', 'x86_interpreter', 'x86_native', 'x64']);
@@ -33,13 +37,30 @@ function code(value) {
   return value === null || (Number.isInteger(value) && value >= 0 && value <= 0xffffffff);
 }
 
+function validVersion(value) {
+  return typeof value === 'string' && /^\d{1,5}(\.\d{1,5}){3}$/.test(value) &&
+    value.split('.').every(s => String(Number(s)) === s && Number(s) <= 65535);
+}
+
 export function validReport(r) {
-  return r !== null && typeof r === 'object' && !Array.isArray(r) &&
-    Object.keys(r).length === fields.length && fields.every(k => Object.hasOwn(r, k)) &&
-    r.schema === 'nexia.session-outcome/1' && typeof r.packageVersion === 'string' &&
-    /^\d{1,5}(\.\d{1,5}){3}$/.test(r.packageVersion) && r.packageVersion.split('.').every(s => String(Number(s)) === s && Number(s) <= 65535) &&
+  if (r === null || typeof r !== 'object' || Array.isArray(r)) return false;
+  const hasEvents = Object.hasOwn(r, 'events');
+  return Object.keys(r).length === fields.length + Number(hasEvents) && fields.every(k => Object.hasOwn(r, k)) &&
+    (!hasEvents || (Array.isArray(r.events) && r.events.length > 0 && r.events.length <= 16 && r.events.every(e => logEvents.has(e)))) &&
+    r.schema === 'nexia.session-outcome/1' && validVersion(r.packageVersion) &&
     titles.has(r.title) && outcomes.has(r.outcome) && phases.has(r.phase) && architectures.has(r.architecture) &&
     reasons.has(r.reason) && matchesReason(r) && code(r.exitCode) && code(r.exceptionCode) && typeof r.missingApi === 'boolean';
+}
+
+const checkpointPhases = ['starting', 'guest_execution', 'frame_presented'];
+const checkpointFields = ['schema', 'run', 'packageVersion', 'title', 'phase', 'architecture', 'event'];
+function validCheckpoint(r) {
+  return r !== null && typeof r === 'object' && !Array.isArray(r) &&
+    Object.keys(r).length === checkpointFields.length && checkpointFields.every(k => Object.hasOwn(r, k)) &&
+    r.schema === 'nexia.launch-checkpoint/1' && typeof r.run === 'string' &&
+    r.run.length === 32 && /^[a-f0-9]{32}$/.test(r.run) && validVersion(r.packageVersion) &&
+    titles.has(r.title) && checkpointPhases.includes(r.phase) && architectures.has(r.architecture) &&
+    (r.event === 'open' || r.event === 'close');
 }
 
 async function parseBody(request) {
@@ -59,34 +80,86 @@ async function parseBody(request) {
   } catch { return null; }
 }
 
-const response = status => new Response(null, {status, headers: {'Cache-Control': 'no-store'}});
+function response(status, receipt) {
+  const headers = {'Cache-Control': 'no-store'};
+  if (receipt) headers['X-Nexia-Receipt'] = receipt;
+  return new Response(null, {status, headers});
+}
 export const pruneSql = 'DELETE FROM reports WHERE received_at <= ?';
-const insertSql = `INSERT INTO reports (received_at,package_version,title,outcome,phase,architecture,reason,exit_code,exception_code,missing_api)
-  SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM reports) < 2048`;
+const pruneCheckpoints = 'DELETE FROM launch_checkpoints WHERE received_at <= ?';
+async function sha256(value) {
+  const data = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(data), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+const insertReport = `INSERT INTO reports (received_at,package_version,title,outcome,phase,architecture,reason,
+    exit_code,exception_code,missing_api,receipt,content_hash,events)
+  SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM reports) < 2048
+  ON CONFLICT(receipt) DO NOTHING`;
+
+async function storeReport(db, now, r, id) {
+  if (!validReport(r) || (id !== null && (id.length !== 36 ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)))) return response(400);
+  const values = fields.slice(1).map(k => r[k]);
+  const events = r.events ? JSON.stringify(r.events) : null;
+  const hash = id === null ? null : await sha256(JSON.stringify([...values, events]));
+  const statements = [
+    db.prepare(pruneSql).bind(now - retentionSeconds),
+    db.prepare(insertReport).bind(now, r.packageVersion, r.title, r.outcome, r.phase, r.architecture,
+      r.reason, r.exitCode, r.exceptionCode, Number(r.missingApi), id, hash, events)
+  ];
+  if (id !== null) statements.push(db.prepare('SELECT content_hash FROM reports WHERE receipt = ?').bind(id));
+  const [, inserted, found] = await db.batch(statements);
+  if (inserted.meta.changes === 1) return response(201, id);
+  const previous = found?.results?.[0];
+  if (!previous) return response(429);
+  return previous.content_hash === hash ? response(200, id) : response(409);
+}
+
+// Phase updates can arrive after a newer phase, or after the OS has sent the close.
+// Store a short-lived hash-only tombstone on close. The original retention clock never moves.
+const upsertCheckpoint = `INSERT INTO launch_checkpoints
+    (run_hash,received_at,closed,package_version,title,phase,architecture)
+  SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM launch_checkpoints WHERE run_hash = ?)
+    OR (SELECT count(*) FROM launch_checkpoints) < 2048
+  ON CONFLICT(run_hash) DO UPDATE SET
+    closed = excluded.closed, package_version = excluded.package_version, title = excluded.title,
+    phase = excluded.phase, architecture = excluded.architecture
+  WHERE launch_checkpoints.closed = 0 AND (excluded.closed = 1 OR (
+    launch_checkpoints.package_version = excluded.package_version AND launch_checkpoints.title = excluded.title
+    AND (CASE excluded.phase WHEN 'frame_presented' THEN 2 WHEN 'guest_execution' THEN 1 ELSE 0 END) >=
+        (CASE launch_checkpoints.phase WHEN 'frame_presented' THEN 2 WHEN 'guest_execution' THEN 1 ELSE 0 END)
+    AND (excluded.architecture != 'unknown' OR launch_checkpoints.architecture = 'unknown')))`;
+
+async function storeCheckpoint(db, now, r) {
+  if (!validCheckpoint(r)) return response(400);
+  const key = await sha256(r.run);
+  const close = r.event === 'close';
+  const [, , row] = await db.batch([
+    db.prepare(pruneCheckpoints).bind(now - retentionSeconds),
+    db.prepare(upsertCheckpoint).bind(key, now, Number(close), close ? null : r.packageVersion,
+      close ? null : r.title, close ? null : r.phase, close ? null : r.architecture, key),
+    db.prepare('SELECT 1 AS present FROM launch_checkpoints WHERE run_hash = ?').bind(key)
+  ]);
+  return response(row.results?.length ? 204 : 429);
+}
 
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
-    if (path !== '/v1/crashes' && path !== '/v1/expire') return response(404);
+    if (!['/v1/crashes', '/v1/checkpoints', '/v1/expire'].includes(path)) return response(404);
     if (request.method !== 'POST') return response(405);
     const now = Math.floor(Date.now() / 1000);
     try {
-      // This route can only remove expired rows. A scheduled caller invokes it even when consoles are idle.
       if (path === '/v1/expire') {
-        await env.DB.prepare(pruneSql).bind(now - retentionSeconds).run();
+        await env.DB.batch([pruneSql, pruneCheckpoints].map(sql => env.DB.prepare(sql).bind(now - retentionSeconds)));
         return response(204);
       }
       if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return response(415);
       if (Number(request.headers.get('Content-Length')) > maxBodyBytes) return response(413);
       const r = await parseBody(request);
-      if (!validReport(r)) return response(400);
-      // Both statements execute in one D1 transaction. The cap holds across concurrent submissions.
-      const [, inserted] = await env.DB.batch([
-        env.DB.prepare(pruneSql).bind(now - retentionSeconds),
-        env.DB.prepare(insertSql).bind(now, r.packageVersion, r.title, r.outcome, r.phase,
-          r.architecture, r.reason, r.exitCode, r.exceptionCode, Number(r.missingApi))
-      ]);
-      return response(inserted.meta.changes === 1 ? 201 : 429);
+      return path === '/v1/checkpoints' ? await storeCheckpoint(env.DB, now, r)
+        : await storeReport(env.DB, now, r, request.headers.get('X-Nexia-Report-ID'));
     } catch { return response(503); }
   }
 };
