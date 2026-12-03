@@ -26,6 +26,7 @@
 #include <dwrite.h>
 #include <wincodec.h>
 #include <algorithm>
+#include <memory>
 #include <vector>
 #include <winrt/windows.ui.text.core.h>
 #include <winrt/windows.ui.viewmanagement.h>
@@ -54,11 +55,18 @@
 // Shipped in the package and updatable as a signed `compat` package; nothing here
 // ever reports anything back.
 #include "gh_compat.h"
-// The one-button crash report (§64). This is the ONLY outbound path the console
-// has, and it never opens by itself: the user presses Y on a crash screen, sees
-// what will be sent, and confirms. gh_compat.h above is read-only by design --
-// this is the deliberate, consented exception to it, not a contradiction.
+// The original Greenhouse crash report is confirmed separately on each use.
 #include "gh_crash.h"
+#include "gh_crash_collection.h"
+
+static bool LuiDiagnosticsAvailable() noexcept
+{
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    return true;
+#else
+    return GhDiagnosticsEnabled();
+#endif
+}
 #include "gh_custom.h"       // §65: your own games, uploaded from a browser (gh_web.h server)
 // §66: manage the library from a phone, through the site's relay. Compiled OUT
 // unless GH_REMOTE_RELAY is defined: the relay's poll was authorised by a console
@@ -1221,7 +1229,7 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
         if (up > 0) pk += L" · " + std::to_wstring(up) + (up == 1 ? L" update" : L" updates");
         ch.addHint(GH_GLYPH_START, pk.c_str());
     }
-    if (GhDiagnosticsEnabled() && !g_pickOskOpen)
+    if (LuiDiagnosticsAvailable() && !g_pickOskOpen)
         ch.addHint(GH_GLYPH_VIEW, L"Diagnostics");
     if (LuiDashboardEnabled() && !g_pickOskOpen && !ws.inDrawers && query.empty() && !promptKind)
         ch.addHint(GH_GLYPH_B, L"Dashboard");
@@ -4415,6 +4423,137 @@ static WORD LuiPadPressed(WORD& prev)
     return p;
 }
 
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+// The UI owns preference changes. Workers only read the active consent and
+// carry a copy of the typed report. A new opt-in invalidates older workers.
+static std::atomic<uint64_t> g_luiCrashConsent{};
+static std::atomic<unsigned> g_luiCrashReportsInFlight{};
+static constexpr unsigned kLuiCrashReportWorkerLimit = 2;
+static constexpr auto kLuiCrashConsentFile = L"NexiaCrashSharing.txt";
+
+static uint64_t LuiCrashCollectionClock() noexcept
+{
+    FILETIME time{};
+    GetSystemTimeAsFileTime(&time);
+    return (uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime;
+}
+
+static bool LuiCrashCollectionAllowed(uint64_t consent) noexcept
+{
+    return consent == g_luiCrashConsent.load() && ghcollect::ConsentActive(consent, LuiCrashCollectionClock());
+}
+
+static void LuiCrashCollectionStart() noexcept
+{
+    try {
+        std::vector<uint8_t> data;
+        if (ghrepo::ReadFileAll(std::wstring(kLocalState) + kLuiCrashConsentFile, data, 64) && !data.empty()) {
+            const auto consent = ghcollect::ParseConsent({reinterpret_cast<const char*>(data.data()), data.size()});
+            if (ghcollect::ConsentActive(consent, LuiCrashCollectionClock()))
+                g_luiCrashConsent.store(consent);
+        }
+    } catch (...) {}
+    GhSetSessionSharingArmed(LuiCrashCollectionAllowed(g_luiCrashConsent.load()));
+}
+
+struct LuiCrashReportJob {
+    ghsession::Result report;
+    uint64_t consent;
+};
+
+static DWORD WINAPI LuiCrashReportWorker(void* context)
+{
+    const std::unique_ptr<LuiCrashReportJob> job(static_cast<LuiCrashReportJob*>(context));
+    try {
+        auto body = ghsession::ToJson(job->report);
+        ghcollect::Post(body, LuiCrashCollectionAllowed, job->consent);
+    } catch (...) {}
+    g_luiCrashReportsInFlight.fetch_sub(1);
+    return 0;
+}
+
+static void LuiCrashCollectionAfterSession() noexcept
+{
+    const auto consent = g_luiCrashConsent.load();
+    if (!LuiCrashCollectionAllowed(consent)) return;
+    const auto last = GhLastSessionOutcome();
+    if (!last || !last->shareArmed || !ghcollect::Reportable(last->outcome)) return;
+    if (g_luiCrashReportsInFlight.fetch_add(1) >= kLuiCrashReportWorkerLimit) {
+        g_luiCrashReportsInFlight.fetch_sub(1);
+        return;
+    }
+    try {
+        if (const auto claimed = GhClaimLastSessionForSharing()) {
+            auto job = std::make_unique<LuiCrashReportJob>(LuiCrashReportJob{*claimed, consent});
+            const auto raw = job.release();
+            if (const HANDLE worker = CreateThread(nullptr, 0, &LuiCrashReportWorker, raw, 0, nullptr)) {
+                CloseHandle(worker);
+                return;
+            }
+            delete raw;
+        }
+    } catch (...) {}
+    g_luiCrashReportsInFlight.fetch_sub(1);
+}
+
+static bool LuiSaveCrashConsent(bool enable) noexcept
+{
+    // Change the live gate first when turning sharing off. A failed disk write
+    // must not leave this process uploading.
+    if (!enable) {
+        g_luiCrashConsent.store(0);
+        GhSetSessionSharingArmed(false);
+    }
+    try {
+        const auto path = std::wstring(kLocalState) + kLuiCrashConsentFile;
+        if (!enable) {
+            if (DeleteFileW(path.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND) return true;
+            return ghrepo::WriteFileAtomic(path, "off\n");
+        }
+        const uint64_t consent = LuiCrashCollectionClock();
+        if (!consent || !ghrepo::WriteFileAtomic(path, "nexia.crash-sharing/1\n" + std::to_string(consent) + '\n'))
+            return false;
+        g_luiCrashConsent.store(consent);
+        GhSetSessionSharingArmed(true);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+static void LuiCrashCollectionSettings(std::atomic<ULONGLONG>* crashHeartbeat)
+{
+    bool failed = false;
+    WORD last = 0xFFFF;
+    for (;;) {
+        if (crashHeartbeat) crashHeartbeat->store(GetTickCount64(), std::memory_order_relaxed);
+        const WORD pressed = LuiPadPressed(last);
+        if (pressed & XINPUT_GAMEPAD_B) return;
+        bool enabled = LuiCrashCollectionAllowed(g_luiCrashConsent.load());
+        if (pressed & XINPUT_GAMEPAD_A) {
+            failed = !LuiSaveCrashConsent(!enabled);
+            enabled = LuiCrashCollectionAllowed(g_luiCrashConsent.load());
+        }
+        GhUiModalVM vm;
+        vm.overPage = false;
+        vm.danger = failed;
+        vm.heading.set(L"Nexia crash sharing");
+        vm.body.set(failed ? L"Could not save the setting."
+                    : enabled ? L"Sharing is on until you turn it off."
+                              : L"Share crash reports with Nexia PC?");
+        vm.note.set(failed ? L"The change may need to be saved again before restarting."
+                    : L"Shares build, known test title, launch phase and error codes after a failure or restart. Reports expire in 3 days. Logs and account details stay on the console.");
+        vm.addChoice(enabled ? L"A  Stop sharing" : L"A  Enable sharing");
+        vm.addChoice(L"B  Back");
+        g_lui.dc->BeginDraw();
+        GhUiPageModal(vm);
+        g_lui.dc->EndDraw();
+        LuiPresent();
+        Sleep(16);
+    }
+}
+#endif
+
 // History belongs to the UI thread. Other threads only update atomic counters.
 static ghdiag::History g_luiDiagnosticsHistory;
 static ghdiag::Snapshot g_luiDiagnosticsCheckpoint{};
@@ -4460,7 +4599,8 @@ static void LuiDiagnosticsCheckpoint() noexcept
 // opt-in and neither path uses the legacy crash-report upload.
 static void LauncherDiagnostics(std::atomic<ULONGLONG>* crashHeartbeat = nullptr)
 {
-    if (!GhDiagnosticsEnabled() || !LuiInit()) return;
+    if (!LuiDiagnosticsAvailable() || !LuiInit()) return;
+    const bool exportEnabled = GhDiagnosticsEnabled();
     constexpr auto file = L"NexiaDiagnostics.zip";
     const std::wstring path = std::wstring(kLocalState) + file;
     bool saved = false, attempted = false;
@@ -4469,7 +4609,14 @@ static void LauncherDiagnostics(std::atomic<ULONGLONG>* crashHeartbeat = nullptr
         if (crashHeartbeat) crashHeartbeat->store(GetTickCount64(), std::memory_order_relaxed);
         const WORD pressed = LuiPadPressed(prev);
         if (pressed & XINPUT_GAMEPAD_B) return;
-        if (pressed & XINPUT_GAMEPAD_A) {
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+        if (pressed & XINPUT_GAMEPAD_X) {
+            LuiCrashCollectionSettings(crashHeartbeat);
+            prev = 0xFFFF;
+            continue;
+        }
+#endif
+        if (exportEnabled && (pressed & XINPUT_GAMEPAD_A)) {
             attempted = true;
             saved = false;
             const auto current = g_nexiaDiagnostics.Read();
@@ -4482,14 +4629,20 @@ static void LauncherDiagnostics(std::atomic<ULONGLONG>* crashHeartbeat = nullptr
         GhUiModalVM vm;
         vm.overPage = false;
         vm.danger = attempted && !saved;
-        vm.heading.set(L"Export All Diagnostics");
-        vm.body.set(!attempted ? L"Save counts by cause from the launcher."
+        vm.heading.set(exportEnabled ? L"Export All Diagnostics" : L"Diagnostics");
+        vm.body.set(!exportEnabled ? L"Manage Nexia crash sharing."
+                    : !attempted ? L"Save counts by cause from the launcher."
                     : saved ? L"NexiaDiagnostics.zip saved in LocalState."
                             : L"Could not save the ZIP in LocalState.");
-        vm.note.set(g_luiDiagnosticsHistory.Previous().empty()
-            ? L"The ZIP contains the package version and counts from this session. It stays on this console."
-            : L"The ZIP contains the package version and counts from this session and earlier sessions. It stays on this console.");
-        vm.addChoice(saved ? L"A  Replace ZIP" : L"A  Export ZIP");
+        if (exportEnabled) {
+            vm.note.set(g_luiDiagnosticsHistory.Previous().empty()
+                ? L"The ZIP contains the package version and counts from this session. It stays on this console."
+                : L"The ZIP contains the package version and counts from this session and earlier sessions. It stays on this console.");
+            vm.addChoice(saved ? L"A  Replace ZIP" : L"A  Export ZIP");
+        }
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+        vm.addChoice(L"X  Crash sharing");
+#endif
         vm.addChoice(L"B  Back");
         g_lui.dc->BeginDraw();
         GhUiPageModal(vm);
@@ -4915,7 +5068,7 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
                 if (pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B)) rep = kOff;
             }
         } else {
-            if ((pressed & XINPUT_GAMEPAD_BACK) && GhDiagnosticsEnabled()) {
+            if ((pressed & XINPUT_GAMEPAD_BACK) && LuiDiagnosticsAvailable()) {
                 LauncherDiagnostics(&beat->t);
                 prev = 0xFFFF;
                 continue;
@@ -5021,7 +5174,7 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
         // Four hints is the cap, and with `alt` this is the fourth. Scroll is
         // the one that goes if a fifth ever turns up: the D-pad is discoverable.
         if (canReport && *repState != 1) ch.addHint(GH_GLYPH_Y, L"Send a report");
-        if (GhDiagnosticsEnabled()) ch.addHint(GH_GLYPH_VIEW, L"Diagnostics");
+        if (LuiDiagnosticsAvailable()) ch.addHint(GH_GLYPH_VIEW, L"Diagnostics");
         else ch.addHint(GH_GLYPH_UPDOWN, L"Scroll");
 
         // The chrome runs before the line count is known, so the viewport's
@@ -8164,7 +8317,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     WORD prev = 0xFFFF;                 // ignore buttons already held on entry
     DWORD lastNav = 0;
     bool showDashboard = LuiDashboardEnabled();
-    GhDashboardMenu dashboard(GhDiagnosticsEnabled());
+    GhDashboardMenu dashboard(LuiDiagnosticsAvailable());
     ghinput::MenuController dashboardInput;
     g_pickQuery.clear();
     g_pickQueryChanged = false;
@@ -8684,7 +8837,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             }
         }
         if (pressed & XINPUT_GAMEPAD_BACK) {
-            if (!titleOpen && !g_pickOskOpen && GhDiagnosticsEnabled()) {
+            if (!titleOpen && !g_pickOskOpen && LuiDiagnosticsAvailable()) {
                 LauncherDiagnostics();
                 prev = 0xFFFF;
                 continue;
