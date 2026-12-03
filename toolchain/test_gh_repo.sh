@@ -174,4 +174,14 @@ sleep 1
 run themebad b || rc=1
 
 echo "ALL $([ $rc = 0 ] && echo PASSED || echo FAILED)"
+# Same-version repair with a resident DLL and interrupted state publication.
+kill $SRV 2>/dev/null; wait $SRV 2>/dev/null || true
+rm -rf "$W/repo"; mkdir "$W/repo"
+echo 'project fixture' > "$W/steam-fixture.bin"
+python3 "$GH/toolchain/ghpkg.py" add --repo "$W/repo" --id steam-runtime --type addon --version 1.0.0.0 \
+  "$W/steam-fixture.bin=test.bin" >/dev/null
+python3 "$GH/toolchain/ghpkg.py" index --repo "$W/repo" --key "$KEY" --serial 20 >/dev/null
+python3 "$GH/toolchain/ghpkg.py" serve --repo "$W/repo" --port $PORT 2>/dev/null & SRV=$!
+sleep 1
+run steamrepair sr || rc=1
 exit $rc

@@ -3,7 +3,7 @@
 What this covers: how the Valve DLLs the engine build needs get onto the console, and why they are never
 in the repository or in a Greenhouse package. Where the code is: `corpus/addons/steam-runtime/vendor.json`,
 `cmd_vendor` in `toolchain/ghpkg.py`, `FetchFrom` in `src/loader/gh_repo.h`, `kSteamRuntimePin` and
-`GhSteamRuntimeDir` in `src/loader/launcher_ui.h`.
+`LuiCheckSteamRuntime` in `src/loader/launcher_ui.h`.
 How it was found: [launcher-and-library.md](../writeups/launcher-and-library.md)
 
 ## Why
@@ -45,9 +45,9 @@ at publishing time.
 
 On the production repository the add-on (`addon.dll` plus the engine-enabled `steam_api64.dll`, see
 [README.md](README.md)) and the runtime recipe ship as **one package**. Its id is `steam-runtime` and its
-display name is **Steam**. Users install that one row and restart.
+display name is **Steam**. The launcher attaches the built-in library and sign-out controls to this row. Selecting Play can open the row and resume the launch after setup.
 
-The id is `steam-runtime` because `GhSteamRuntimeDir()` finds the runtime by that package id, and
+The id is `steam-runtime` because `LuiCheckSteamRuntime()` finds the runtime by that package id, and
 launchers already released (0.0.960.0 and 0.0.1008.0) cannot be changed. Those launchers also ignore
 `requires`, so two separate packages would mean two manual installs, which users missed. The add-on
 loader treats it like any add-on with code: it loads `addon.dll` from the package folder, and the
@@ -77,9 +77,8 @@ When the `steam-runtime` package is installed, `FetchFrom` in `gh_repo.h`, for e
 3. checks the SHA-256;
 4. writes the file only if every check passed. A mismatch writes nothing.
 
-Before the runtime is used, `GhSteamRuntimeDir()` hashes the installed files again against
-`kSteamRuntimePin[]`, a list compiled into the loader. Diagnostics begin `STEAMRT` and say `verified`,
-`REFUSED` or `not installed`. A file whose hash is not in the table is refused and the runtime is not
+On each Steam Play, `LuiVerifiedSteamDir()` hashes the installed files against
+`kSteamRuntimePin[]`, a list compiled into the loader. Diagnostics begin `STEAMRT` and identify rejected runtime files. A file whose hash is not in the table is refused and the runtime is not
 used; with no runtime the engine does not come up and games get the shim's default answers.
 
 So two independent pins must agree with the bytes: the signed package manifest and the loader's own

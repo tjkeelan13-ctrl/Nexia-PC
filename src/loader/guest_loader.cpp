@@ -55555,67 +55555,12 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             g_guestDir = ip + L"guest\\";
             g_launcherPkgGuest = g_guestDir;
         }
-        // §40: sign-in BEFORE the picker belongs to the add-ons. The Steam add-on shows
-        // its QR (over its own CM connection, no engine), writes gh_cred.txt and caches
-        // the owned library while it holds the account's only session. Then the shim is
-        // preloaded; its LoadLibraryA("steamclient64.dll") routes through LoadGuestDll.
-        // #261: the package's guest\ dir (g_guestDir, set above) carries only the INERT
-        // shim (offline answers, no engine); the engine-enabled one is a file of the add-on
-        // that provides "steam-runtime", hash-checked like its addon.dll. The engine is
-        // started only when that service is provided and a sign-in is saved, and it signs
-        // in from that file with no scan of its own.
+        // Sign-in and the owned library are available before a game is chosen.
+        // Play checks the signed runtime installation and starts its engine on demand.
         Diag(std::string("LOCALSTATE ") + (g_localStateFromEnv ? "env " : "FALLBACK ") +
              std::string(kLocalState, kLocalState + wcslen(kLocalState)));
         ghsite::Init(kLocalState);
         std::wstring loginStatus = LauncherAddonsSignIn();
-        g_ghSteamRuntimeProvided = LuiServiceProvided("steam-runtime");
-        OverlayRebakeMenuIfStale();   // the first LuiInit baked the menu before this was known
-        {
-            std::wstring lsh = g_guestDir + L"steam_api64.dll";
-            if (g_ghSteamRuntimeProvided) {
-                std::wstring as = LuiServiceFile("steam-runtime", L"steam_api64.dll");
-                if (!as.empty()) lsh = as;
-            }
-            std::wstring ov  = std::wstring(kLocalState) + L"ovl\\steam_api64.dll";
-            if (GetFileAttributesW(ov.c_str()) != INVALID_FILE_ATTRIBUTES) lsh = ov;   // overlay iteration
-            Diag("LAUNCHER steam shim " + ghrepo::Narrow(lsh));
-            if (GetFileAttributesW(lsh.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                HMODULE lstm = LoadLibraryExW(lsh.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-                Diag(std::string("LAUNCHER steam shim preload stm=") + Hex((uintptr_t)lstm));
-                if (lstm) {
-                    PatchModuleForGuest(lstm, "steam_api64.dll");
-                    g_ghLoginSteamID = (uint64_t(*)())GetProcAddress(lstm, "GhLoginSteamID");
-                    g_ghLoginDone    = (bool(*)())GetProcAddress(lstm, "GhLoginDone");
-                    auto startQr     = (void(*)())GetProcAddress(lstm, "GhStartQrLoginAsync");
-                    GhResolveOverlayExports(lstm);
-                    // #217: the engine comes up HERE for Tsushima, not at the
-                    // GH_LOADER_ENGINE_FIRST site -- the login path is what pulls
-                    // steamclient64 (and with it tier0_s64/vstdlib_s64) into the
-                    // process, before the picker and long before the guest. This is
-                    // the gate that matters; the other one is never reached by a
-                    // title the Launcher preloads the shim for.
-                    if (!g_ghSteamRuntimeProvided) {
-                        // The shim stays preloaded: it is what a Steam-bought game's
-                        // steam_api64 import resolves to (offline answers, no engine).
-                        Diag("LAUNCHER steam engine not started -- no installed source provides "
-                             "steam-runtime (install the Steam add-on)");
-                        if (g_luiAddonN == 0) loginStatus = L"offline";
-                    } else if (GhEngineOff()) {
-                        Diag("LAUNCHER steam login SKIPPED (gh_engine_off=1) -- "
-                             "the Steam engine is not brought up in this run");
-                        loginStatus = L"not signed in · engine off";
-                    } else if (GetFileAttributesW((std::wstring(kLocalState) + L"gh_cred.txt").c_str())
-                               == INVALID_FILE_ATTRIBUTES) {
-                        Diag("LAUNCHER steam engine login skipped -- not signed in");
-                    } else if (startQr && g_ghLoginSteamID) {
-                        DeleteFileW((std::wstring(kLocalState) + L"gh_qr_url.txt").c_str());
-                        startQr();
-                        if (!LauncherEngineWait(/*timeoutSec=*/90))
-                            loginStatus += L" · Steam offline";
-                    } else Diag("LAUNCHER steam login exports missing — engine not started");
-                }
-            } else Diag("LAUNCHER steam shim not staged — skipping on-screen login");
-        }
         OverlayLoadRemap();
         SnapshotHostThreads();
         g_guestStarted = true;
@@ -55682,6 +55627,13 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                     DeleteFileW(GhLaunchMarkerPath().c_str());
                 }
             }
+            // A title-specific host restart above re-enters with the same game
+            // and app id. Start its engine once, in the process that will play.
+            if (!LuiSteamBeforePlay(picked, loginStatus)) {
+                LuiShaderBakeStart();
+                continue;
+            }
+            OverlayRebakeMenuIfStale();
             g_launcherSelectedGuest = picked;
             Diag("LAUNCHER handoff guest='" + std::string(g_launcherSelectedGuest.begin(), g_launcherSelectedGuest.end()) + "'");
             SnapshotHostThreads();

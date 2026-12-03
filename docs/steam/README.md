@@ -45,10 +45,7 @@ Build the add-on with `toolchain/build-addon.sh --steam corpus/addons/steam/stea
 It needs a zlib source tree under `toolchain/msix-packaging-src/lib/zlib` (see [../building.md](../building.md)).
 Packaging and installing add-ons is covered in [../packages.md](../packages.md).
 
-The library provider identifies itself as `steam`. The full repository package also provides the
-`steam-runtime` service for games that require it. Install that package through **Menu → Packages**
-and restart to use its provider. The preinstalled library add-on supports QR sign-in, owned games,
-downloads and Workshop on its own.
+**Packages → Steam** combines library access, account controls and the game runtime. The experimental MSIX includes the library provider for sign-in, owned games, downloads and Workshop. Installing or repairing the runtime on that same row uses the signed `steam-runtime` repository package. The console fetches Valve files directly from Valve. Existing signed-in accounts and installed games keep their data.
 
 ### How the loader talks to the add-on
 
@@ -81,11 +78,9 @@ The same source builds twice.
 | Inert | `GH_SHIM_INERT` | The Greenhouse app package (`guest\steam_api64.dll`) | Every Steam call gets a safe default answer. Never loads Valve's runtime; `gh_steam_engine_init` returns failure at once. Credential helpers are no-ops |
 | Engine | (none) | The Steam add-on package | Same surface, plus it can load Valve's client runtime and forward calls to it |
 
-At launcher start the loader picks one: the add-on's copy if an installed source provides
-`steam-runtime` (hash-checked through `LuiServiceFile`), otherwise the inert copy from the app package.
-A copy under `LocalState\ovl\` wins over both for development. The diagnostic line begins
-`LAUNCHER steam shim`. With no add-on installed the engine is never started
-(`LAUNCHER steam engine not started -- no installed source provides steam-runtime`).
+Each Steam game launch re-reads the installed package record, verifies the vendor runtime pins and checks the engine DLL against its recorded SHA-256. This also applies when launching from Home or retrying a game. A required runtime opens a controller prompt with **A Open Steam package** and **B Back**. Select the Steam row to install or repair. Successful installation returns to Play for another verification. A game without a declared runtime requirement also offers **X Play without runtime**. Local custom games have their own launch path.
+
+The launcher loads the verified engine on the first applicable Play. Process-wide DLLs can outlive a guest. When an install changes an already loaded runtime, the prompt offers to restart Nexia PC and retry the selected game. Development builds can also use a shim under `LocalState\ovl\`.
 
 Exports that are not hand-written are aliased in `steam_api64.def` to one stub that returns zero, so a
 game importing a function we have not implemented still loads.

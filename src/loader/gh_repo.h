@@ -1045,6 +1045,16 @@ inline bool Install(const Config& c, const Index& idx, const std::string& id, st
         if (!theme && !compat && f.path == "addon.dll") rec.entrySha256 = f.sha256;
         rec.sha.push_back({f.path, f.sha256});
     }
+    const bool steam = m.type == "addon" && m.id == "steam-runtime";
+    // A running Steam DLL can lock its install directory. Repair a damaged
+    // install into a new directory, then publish it in one state-file rename.
+    // Retire the old installation only after publication succeeds.
+    std::vector<std::wstring> retireSteam;
+    if (steam) {
+        if (old) retireSteam = old->files;
+        if ((old && old->version == m.version) || GetFileAttributesW(finalDir.c_str()) != INVALID_FILE_ATTRIBUTES)
+            finalDir += L".repair-" + std::to_wstring(GetTickCount64());
+    }
     if (title){
         for (auto& mv : moves){
             if (!MoveFileExW(mv.first.c_str(), mv.second.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)){
@@ -1058,17 +1068,21 @@ inline bool Install(const Config& c, const Index& idx, const std::string& id, st
             if (!keep) DeleteFileW(of.c_str());
         }
     } else {
-        DeleteTree(finalDir);    // a half-removed earlier copy of the same version
+        if (!steam) DeleteTree(finalDir);    // a half-removed earlier copy of the same version
         if (!MoveFileExW(stageDir.c_str(), finalDir.c_str(), 0)){ why = "cannot move the add-on into place"; cleanup(); return false; }
         rec.files.push_back(finalDir);
-        if (old && old->version != m.version) for (const auto& of : old->files) DeleteTree(of);
+        if (!steam && old && old->version != m.version) for (const auto& of : old->files) DeleteTree(of);
     }
     std::vector<Installed> keep;
     for (auto& p : st.pkgs) if (p.id != m.id) keep.push_back(std::move(p));
     keep.push_back(std::move(rec));
     st.pkgs = std::move(keep);
     if (idx.serial > st.serial) st.serial = idx.serial;
-    if (!SaveState(c.stateDir, st)){ why = "installed, but installed.json could not be written"; return false; }
+    if (!SaveState(c.stateDir, st)) {
+        if (steam) DeleteTree(finalDir);
+        why = "installed.json could not be written"; return false;
+    }
+    for (const auto& path : retireSteam) DeleteTree(path);
     Log(c, "REPO installed " + m.id + " " + m.version + wasVer +
            " files=" + std::to_string(m.files.size()) + " bytes=" + std::to_string(done));
     return true;
