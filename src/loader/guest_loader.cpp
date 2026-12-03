@@ -74,6 +74,7 @@
 #include "gh_x64_entry.h"
 #include "gh_guest_quiescence.h"
 #include "gh_read_fault.h"
+#include "gh_spill_layout.h"
 #include <optional>
 #include "gh_injected_messages.h"
 #include "gh_ovl.h"      // §53: a profile's game\ folder shadows the game's files
@@ -42471,6 +42472,17 @@ static DWORD GhSpillCrc(const void* p, ULONG n)
     }
     return g_rtlCrc32 ? g_rtlCrc32(0, p, n) : 0;
 }
+// Check a disk restore while the contents are still private to the restorer.
+// Ring hits have already been verified by GhSpillRingGet.
+static bool GhSpillVerifyFile(uint32_t slot, const void* bytes, ULONG len, uint8_t* guest)
+{
+    if (slot >= GH_SPILL_CRC_N || !g_rtlCrc32) return true;
+    InterlockedIncrement(&g_spillCrcN);
+    if (GhSpillCrc(bytes, len) == g_spillCrc[slot]) return true;
+    if (InterlockedIncrement(&g_spillCrcBad) <= 8)
+        Diag("LAZYSPILL CRC MISMATCH p=" + Hex((uint64_t)(uintptr_t)guest) + " slot=" + std::to_string(slot));
+    return false;
+}
 // #272 LZ (gh_spill_lz=1). NB1 showed the D: drive itself is slow (an
 // unbuffered 64 KB write costs 2-8 ms), so the spill file only works while the
 // system cache absorbs it. Compressing each granule with ntdll's XPRESS before
@@ -42494,7 +42506,8 @@ static volatile LONG            g_lzMap    = 0;
 static uint32_t                 g_slotLz[GH_SPILL_CRC_N];
 static volatile LONG            g_lzN = 0, g_lzRaw = 0, g_lzBad = 0, g_lzRd = 0;
 static volatile LONG64          g_lzIn = 0, g_lzOut = 0, g_lzCUs = 0, g_lzDUs = 0;
-static void GhSpillLzInit(uint64_t gran)
+static ghspill::SlotLayout GhSpillLayout() { return {g_lazyGran}; }
+static void GhSpillLzInit()
 {
     HMODULE nt = GetModuleHandleW(L"ntdll.dll");
     PFN_GhRtlLzWs ws = nt ? (PFN_GhRtlLzWs)GetProcAddress(nt, "RtlGetCompressionWorkSpaceSize") : nullptr;
@@ -42505,7 +42518,7 @@ static void GhSpillLzInit(uint64_t gran)
         Diag("LAZYSPILL lz OFF: ntdll compression unavailable"); g_spillLz = 0; return;
     }
     g_lzWsSize = (wsz + 0xFFF) & ~0xFFFu;
-    g_lzBuf = (uint8_t*)VirtualAlloc(nullptr, (SIZE_T)(gran + 0x1000) * GH_LZ_BUF_N, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    g_lzBuf = (uint8_t*)VirtualAlloc(nullptr, GhSpillLayout().CodecOffset(GH_LZ_BUF_N), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     g_lzWs  = (uint8_t*)VirtualAlloc(nullptr, (SIZE_T)g_lzWsSize * GH_LZ_BUF_N, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!g_lzBuf || !g_lzWs){ Diag("LAZYSPILL lz OFF: buffers refused"); g_spillLz = 0; return; }
     Diag("LAZYSPILL lz on xpress ws=" + std::to_string((unsigned long)wsz) + " bufs=" + std::to_string((int)GH_LZ_BUF_N));
@@ -42542,12 +42555,12 @@ static void GhSpillNoteSlow(uint64_t end, LONG64 us)
 }
 static bool GhSpillFileWrite(uint32_t s, const uint8_t* src, uint64_t g)
 {
-    OVERLAPPED ov{}; const uint64_t fo = (uint64_t)s * g;
+    OVERLAPPED ov{}; const uint64_t fo = GhSpillLayout().FileOffset(s);
     ov.Offset = (DWORD)fo; ov.OffsetHigh = (DWORD)(fo >> 32);
     DWORD wrote = 0;
     if (g_spillLz && s < GH_SPILL_CRC_N){
         const int b = GhLzTake();
-        uint8_t* out = g_lzBuf + (size_t)b * (size_t)(g + 0x1000);
+        uint8_t* out = g_lzBuf + GhSpillLayout().CodecOffset(b);
         ULONG c = 0; LONG st = -1;
         const LONG64 c0 = GhQpcUs();
         __try { st = g_rtlLzC(GH_LZ_FMT, (PUCHAR)src, (ULONG)g, out, (ULONG)g, 4096, &c, g_lzWs + (size_t)b * g_lzWsSize); }
@@ -42576,14 +42589,15 @@ static bool GhSpillFileWrite(uint32_t s, const uint8_t* src, uint64_t g)
 }
 static bool GhSpillFileRead(uint32_t s, void* dst, uint64_t g)
 {
-    OVERLAPPED ov{}; const uint64_t fo = (uint64_t)s * g;
+    OVERLAPPED ov{}; const uint64_t fo = GhSpillLayout().FileOffset(s);
     ov.Offset = (DWORD)fo; ov.OffsetHigh = (DWORD)(fo >> 32);
     DWORD got = 0;
     const uint32_t c = (g_spillLz && s < GH_SPILL_CRC_N) ? g_slotLz[s] : 0;
     if (!c) return ReadFile(g_spillFile, dst, (DWORD)g, &got, &ov) && got == (DWORD)g;
+    if ((uint64_t)c + 0x2000 > g){ InterlockedIncrement(&g_lzBad); return false; }
     const ULONG n = (c + 0xFFF) & ~0xFFFu;
     const int b = GhLzTake();
-    uint8_t* in = g_lzBuf + (size_t)b * (size_t)(g + 0x1000);
+    uint8_t* in = g_lzBuf + GhSpillLayout().CodecOffset(b);
     bool ok = ReadFile(g_spillFile, in, n, &got, &ov) && got == n;
     if (ok){
         ULONG u = 0; LONG st = -1;
@@ -43635,7 +43649,7 @@ static bool GhLazyOn()
                     g_spillReuse = GhCfgNumZ(L"gh_spill_reuse.txt", "GH_SPILL_REUSE", 0);   // #275 REUSE
                     GhSpillCrc("", 0);                        // resolves g_rtlCrc32
                     if (g_spillLz || !g_rtlCrc32) g_spillReuse = 0;
-                    if (g_spillLz){ g_spillRa = 0; GhSpillLzInit(g_lazyGran); }
+                    if (g_spillLz){ g_spillRa = 0; GhSpillLzInit(); }
                     if (g_spillRa >= 2){
                         g_raBuf = (uint8_t*)VirtualAlloc(nullptr, (SIZE_T)g_lazyGran * g_spillRa * GH_RA_BUF_N,
                                                          MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -44354,9 +44368,6 @@ static uint64_t GhLazyEvictOne(GhLazyRange& r, LONG bit)
     AcquireSRWLockExclusive(&g_spillLock);
     s = GhSpillSlotAllocLocked();                  // #272 SEQ
     ReleaseSRWLockExclusive(&g_spillLock);
-    OVERLAPPED ov{}; const uint64_t fo = (uint64_t)s * g_lazyGran;
-    ov.Offset = (DWORD)fo; ov.OffsetHigh = (DWORD)(fo >> 32);
-    DWORD wrote = 0;
     const DWORD crc = GhSpillCrc(p, (ULONG)g);   // patch h: the page is READONLY here, nobody writes it
     if (GhSpillStat()) GhSpillStatEvict(s, p, (ULONG)g);
     if (s < GH_SPILL_CRC_N) g_spillCrc[s] = crc;   // BD25: before the ring can serve it
@@ -44428,22 +44439,13 @@ static bool GhPhRestore(GhLazyRange* rr, uint8_t* p, uint64_t g, DWORD prot, LON
         if (InterlockedIncrement(&g_phViewFail) <= 8) GhPhLog("scratch view refused err=" + Hex(e));
         return false;
     }
-    OVERLAPPED ov{}; const uint64_t fo = (uint64_t)s * g_lazyGran;
-    ov.Offset = (DWORD)fo; ov.OffsetHigh = (DWORD)(fo >> 32);
-    DWORD got = 0;
     LARGE_INTEGER qf{}, q0{}, q1{};
     const bool hit = GhSpillRingGet(s, v, g);       // BD25: verified against the CRC already
     if (!hit && GhSpillStat()){ QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0); }
-    const bool rd = hit || GhSpillReadSlot(s, v, g);   // #272 RA
+    const bool read = hit || GhSpillReadSlot(s, v, g);   // #272 RA
     if (!hit && GhSpillStat() && qf.QuadPart > 0 && q0.QuadPart > 0 && QueryPerformanceCounter(&q1))
         GhSpillStatReadUs((q1.QuadPart - q0.QuadPart) * 1000000 / qf.QuadPart);
-    if (rd && !hit && s < GH_SPILL_CRC_N && g_rtlCrc32){
-        InterlockedIncrement(&g_spillCrcN);
-        if (GhSpillCrc(v, (ULONG)g) != g_spillCrc[s]){
-            if (InterlockedIncrement(&g_spillCrcBad) <= 8)
-                Diag("LAZYSPILL CRC MISMATCH p=" + Hex((uint64_t)(uintptr_t)p) + " slot=" + std::to_string(s));
-        }
-    }
+    const bool rd = read && (hit || GhSpillVerifyFile(s, v, (ULONG)g, p));
     g_uv2(GetCurrentProcess(), v, 0);
     if (!rd){ CloseHandle(h); InterlockedIncrement(&g_spillIoFail); return false; }
     void* m = g_mv3(h, GetCurrentProcess(), p, 0, (SIZE_T)g_lazyGran, MEM_REPLACE_PLACEHOLDER, prot, nullptr, 0);
@@ -44506,9 +44508,6 @@ static bool GhLazyRestoreLocked(uint8_t* p, uint64_t g, DWORD prot, LONG* bits, 
     }
     const uint32_t s = slot[bit];
     if (GhSpillStat()) GhSpillStatRestore(s);
-    OVERLAPPED ov{}; const uint64_t fo = (uint64_t)s * g_lazyGran;
-    ov.Offset = (DWORD)fo; ov.OffsetHigh = (DWORD)(fo >> 32);
-    DWORD got = 0;
     bool fromRing = false;                            // #275
     if (stage){
         int sb = -1;
@@ -44523,22 +44522,17 @@ static bool GhLazyRestoreLocked(uint8_t* p, uint64_t g, DWORD prot, LONG* bits, 
         LARGE_INTEGER qf{}, q0{}, q1{};
         const bool hit = GhSpillRingGet(s, st, g);   // BD25
         if (!hit && GhSpillStat()){ QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0); }
-        const bool rd = hit || GhSpillReadSlot(s, st, g);   // #272 RA
+        const bool read = hit || GhSpillReadSlot(s, st, g);   // #272 RA
         fromRing = hit;
         if (!hit && GhSpillStat() && qf.QuadPart > 0 && q0.QuadPart > 0 && QueryPerformanceCounter(&q1))
             GhSpillStatReadUs((q1.QuadPart - q0.QuadPart) * 1000000 / qf.QuadPart);
-        if (rd && !hit && s < GH_SPILL_CRC_N && g_rtlCrc32){                 // patch h: the file round trip, checked
-            InterlockedIncrement(&g_spillCrcN);
-            if (GhSpillCrc(st, (ULONG)g) != g_spillCrc[s]){
-                if (InterlockedIncrement(&g_spillCrcBad) <= 8)
-                    Diag("LAZYSPILL CRC MISMATCH p=" + Hex((uint64_t)(uintptr_t)p) + " slot=" + std::to_string(s));
-            }
-        }
+        const bool rd = read && (hit || GhSpillVerifyFile(s, st, (ULONG)g, p));
         DWORD o2 = 0;
         const bool ex = rd && VirtualProtect(p, (SIZE_T)g, prot, &o2);
         if (ex) memcpy(p, st, (size_t)g);
         _interlockedbittestandreset(&g_spillStageMap, sb);
         if (!ex){
+            VirtualFree(p, (SIZE_T)g, MEM_DECOMMIT);  // still PAGE_NOACCESS, slot remains authoritative
             InterlockedIncrement(rd ? &g_spillEvictFail : &g_spillIoFail);
             return false;
         }
