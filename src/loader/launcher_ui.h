@@ -88,6 +88,7 @@ static bool LuiDiagnosticsAvailable() noexcept
 #include "gh_nexia_config.h"
 #include "gh_download_redraw.h"
 #include "gh_background_download.h"
+#include "../../corpus/downloader/cm_install_marker.h"
 #include "gh_download_speeds.h"
 #include "gh_steam_library_source.h"
 #include "gh_ui_layout.h"
@@ -504,24 +505,6 @@ static bool LuiCanUninstall(const LauncherItem& it)
         return !root.empty() && StartsWithNoCase(d, root) && d.size() > root.size();
     };
     return under(scratch) || under(legacy);
-}
-
-// gh_install.txt: 1 = complete, 0 = incomplete, -1 = no marker (legacy trees).
-static int LuiInstallComplete(const std::wstring& folder)
-{
-    std::wstring p = folder;
-    if (!p.empty() && p.back() != L'\\' && p.back() != L'/') p += L'\\';
-    p += L"gh_install.txt";
-    HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return -1;
-    DWORD sz = GetFileSize(h, nullptr);
-    if (sz == INVALID_FILE_SIZE || sz > 4096) { CloseHandle(h); return -1; }
-    std::string s(sz ? sz : 0, 0); DWORD rd = 0;
-    if (sz) ReadFile(h, &s[0], sz, &rd, nullptr);
-    CloseHandle(h); s.resize(rd);
-    if (s.find("complete=0") != std::string::npos) return 0;
-    if (s.find("complete=1") != std::string::npos) return 1;
-    return -1;
 }
 
 static bool LuiDeleteTree(const std::wstring& dir)
@@ -1607,12 +1590,12 @@ static void LuiSrcInstalledScan(std::vector<LauncherItem>& out, const std::wstri
             }
         }
         const std::wstring folder = gameDir + sub + L"\\";
-        const int inst = LuiInstallComplete(folder);
+        const auto install = ghdl::read_install_marker(folder, app);
         std::wstring exe;
         if (app)
             for (const GhTitle& t : GhTitles())
                 if (t.steamAppId == app && !t.launch.empty()) { exe = t.launch; break; }
-        if (exe.empty() || (inst < 0 && LuiFileSize(folder + exe) < 64))
+        if (exe.empty() || (install == ghdl::InstallState::Missing && LuiFileSize(folder + exe) < 64))
             exe = LuiPickExe(folder, sub);
         if (exe.empty()) exe = sub + L".exe";
         LauncherItem it;
@@ -1627,8 +1610,8 @@ static void LuiSrcInstalledScan(std::vector<LauncherItem>& out, const std::wstri
             wchar_t fb[48]; swprintf(fb, 48, L"Unnamed game %u", app); it.display = fb;
         }
         DWORD gsz = LuiFileSize(it.guest);
-        if (gsz < 64 && !(app && inst >= 0)) continue;    // Empty or abandoned folders are not games.
-        if (inst == 0 || gsz < 64) { it.sub = L"incomplete"; it.incomplete = true; }
+        if (gsz < 64 && (!app || install == ghdl::InstallState::Missing)) continue;    // Empty or abandoned folders are not games.
+        if (install == ghdl::InstallState::Incomplete || gsz < 64) { it.sub = L"incomplete"; it.incomplete = true; }
         else it.sub = L"installed";
         Diag(std::string("LAUNCHER slot '") + LuiNarrow(it.display) + "' " + LuiNarrow(tag) +
              " folder='" + LuiNarrow(sub) + "' exe='" + LuiNarrow(exe) +
