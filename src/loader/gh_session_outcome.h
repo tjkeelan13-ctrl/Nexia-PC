@@ -1,0 +1,228 @@
+// Structured session evidence. Strings from guest logs never enter this record.
+#pragma once
+
+#include "gh_zip.h"
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace ghsession {
+
+enum class Outcome : uint8_t {
+    InProgress, Interrupted, UserQuit, CleanExit, ErrorExit, LaunchFailed, RuntimeFailed, Crash, Unknown
+};
+enum class Phase : uint8_t { Starting, ResolvingExecutable, ReadingExecutable, MappingImage, GuestExecution, FramePresented };
+enum class Architecture : uint8_t { Unknown, X86Interpreter, X86Native, X64 };
+enum class Title : uint8_t { Other, HalfLife, GeometryDash };
+enum class Reason : uint8_t {
+    None, TitleInitialization, UnreadableExecutable, InvalidExecutable, UnsupportedImage,
+    ImageAllocation, ImageMapping, RuntimeFailure, GuestException, MissingExitEvidence
+};
+
+inline constexpr auto OutcomeNames = std::to_array<std::string_view>({
+    "in_progress", "interrupted", "user_quit", "clean_exit", "error_exit",
+    "launch_failed", "runtime_failed", "crash", "unknown",
+});
+inline constexpr auto PhaseNames = std::to_array<std::string_view>({
+    "starting", "resolving_executable", "reading_executable", "mapping_image",
+    "guest_execution", "frame_presented",
+});
+inline constexpr auto ArchitectureNames = std::to_array<std::string_view>({
+    "unknown", "x86_interpreter", "x86_native", "x64",
+});
+inline constexpr auto TitleNames = std::to_array<std::string_view>({
+    "other", "half-life", "geometry-dash",
+});
+inline constexpr auto ReasonNames = std::to_array<std::string_view>({
+    "none", "title_initialization", "unreadable_executable", "invalid_executable", "unsupported_image",
+    "image_allocation", "image_mapping", "runtime_failure", "guest_exception", "missing_exit_evidence",
+});
+
+template<class Enum, size_t N>
+inline std::string_view Name(Enum value, const std::array<std::string_view, N>& names)
+{
+    const auto index = static_cast<size_t>(value);
+    return index < N ? names[index] : "unknown";
+}
+
+inline Title KnownTitle(uint32_t appId)
+{
+    switch (appId) {
+        case 70: return Title::HalfLife;
+        case 322170: return Title::GeometryDash;
+        default: return Title::Other;
+    }
+}
+
+struct Result {
+    uint64_t packageVersion = 0;
+    uint64_t recordedAtSeconds = 0;  // private storage only
+    Outcome outcome = Outcome::InProgress;
+    Phase phase = Phase::Starting;
+    Architecture architecture = Architecture::Unknown;
+    Title title = Title::Other;
+    Reason reason = Reason::None;
+    uint32_t exitCode = 0, exceptionCode = 0;
+    bool hasExitCode = false, missingApi = false, shareArmed = false;
+};
+
+inline bool Recent(const Result& result, uint64_t now)
+{
+    return result.recordedAtSeconds && now >= result.recordedAtSeconds &&
+           now - result.recordedAtSeconds < 72 * 60 * 60;
+}
+
+inline Result Finish(Result result, bool userQuit, bool crashed, bool didExit, uint32_t code)
+{
+    if (userQuit) {
+        result.outcome = Outcome::UserQuit;
+        result.reason = Reason::None;
+        result.exceptionCode = 0;
+    } else if (crashed) {
+        result.outcome = Outcome::Crash;
+        result.reason = Reason::GuestException;
+    } else if (result.reason != Reason::None) {
+        result.outcome = result.phase < Phase::GuestExecution ? Outcome::LaunchFailed : Outcome::RuntimeFailed;
+    } else if (didExit) {
+        result.outcome = code ? Outcome::ErrorExit : Outcome::CleanExit;
+        result.hasExitCode = true;
+        result.exitCode = code;
+    } else {
+        result.outcome = Outcome::Unknown;
+        result.reason = Reason::MissingExitEvidence;
+    }
+    return result;
+}
+
+inline std::string ToJson(const Result& result)
+{
+    std::string version;
+    for (const unsigned shift : {48u, 32u, 16u, 0u}) {
+        if (!version.empty()) version += '.';
+        version += std::to_string((result.packageVersion >> shift) & 0xffffu);
+    }
+    std::string json = R"({"schema":"nexia.session-outcome/1","packageVersion":")";
+    json += version;
+    const auto field = [&json](std::string_view key, std::string_view value) {
+        json += "\",\"";
+        json += key;
+        json += "\":\"";
+        json += value;
+    };
+    field("title", Name(result.title, TitleNames));
+    field("outcome", Name(result.outcome, OutcomeNames));
+    field("phase", Name(result.phase, PhaseNames));
+    field("architecture", Name(result.architecture, ArchitectureNames));
+    field("reason", Name(result.reason, ReasonNames));
+    json += "\",\"exitCode\":";
+    json += result.hasExitCode ? std::to_string(result.exitCode) : "null";
+    json += ",\"exceptionCode\":";
+    json += result.exceptionCode ? std::to_string(result.exceptionCode) : "null";
+    json += ",\"missingApi\":";
+    json += result.missingApi ? "true}\n" : "false}\n";
+    return json;
+}
+
+// A single atomic value commits the winning thread's status and kind before
+// any thread can observe an exit request and wake the native runner.
+enum class NativeEnd : uint8_t { Unreported, Exit, Fault, RuntimeFailure };
+
+struct NativeResult {
+    NativeEnd kind = NativeEnd::Unreported;
+    uint32_t code = 0;
+};
+
+class NativeExitSignal {
+public:
+    void Reset() noexcept { packed.store(0); }
+
+    bool Request(NativeEnd kind, uint32_t code) noexcept
+    {
+        if (kind == NativeEnd::Unreported) return false;
+        uint64_t previous = 0;
+        return packed.compare_exchange_strong(previous, (uint64_t(kind) << 32) | code);
+    }
+
+    NativeResult Read() const noexcept
+    {
+        const auto value = packed.load();
+        return {static_cast<NativeEnd>(value >> 32), static_cast<uint32_t>(value)};
+    }
+
+    bool Requested() const noexcept { return packed.load() != 0; }
+
+private:
+    static_assert(std::atomic<uint64_t>::is_always_lock_free);
+    std::atomic<uint64_t> packed{};
+};
+
+// Fixed-size private checkpoint. A CRC rejects partial or corrupt records.
+// The export always serializes enum labels and numbers from the typed result.
+inline constexpr size_t CheckpointBytes = 38;
+inline constexpr uint32_t CheckpointMagic = 0x3153454eu; // NES1
+
+inline std::string Checkpoint(const Result& result)
+{
+    std::string bytes;
+    const auto put = [&bytes](uint64_t value, unsigned width) {
+        for (unsigned i = 0; i < width; ++i)
+            bytes += static_cast<char>((value >> (8 * i)) & 0xff);
+    };
+    put(CheckpointMagic, 4);
+    put(static_cast<uint8_t>(result.outcome), 1);
+    put(static_cast<uint8_t>(result.phase), 1);
+    put(static_cast<uint8_t>(result.architecture), 1);
+    put(static_cast<uint8_t>(result.title), 1);
+    put(static_cast<uint8_t>(result.reason), 1);
+    put(static_cast<unsigned>(result.hasExitCode) | (static_cast<unsigned>(result.missingApi) << 1) |
+        (static_cast<unsigned>(result.shareArmed) << 2), 1);
+    put(result.packageVersion, 8);
+    put(result.exitCode, 4);
+    put(result.exceptionCode, 4);
+    put(result.recordedAtSeconds, 8);
+    put(ghzip::Crc32(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()), 4);
+    return bytes;
+}
+
+inline bool Restore(std::span<const uint8_t> bytes, Result& result)
+{
+    if (bytes.size() != CheckpointBytes) return false;
+    const auto* p = bytes.data();
+    if (ghzip::Rd32(p) != CheckpointMagic ||
+        ghzip::Crc32(p, CheckpointBytes - 4) != ghzip::Rd32(p + CheckpointBytes - 4))
+        return false;
+    if (p[4] >= OutcomeNames.size() || p[5] >= PhaseNames.size() ||
+        p[6] >= ArchitectureNames.size() || p[7] >= TitleNames.size() ||
+        p[8] >= ReasonNames.size() || p[9] > 7)
+        return false;
+    Result read;
+    read.outcome = static_cast<Outcome>(p[4]);
+    read.phase = static_cast<Phase>(p[5]);
+    read.architecture = static_cast<Architecture>(p[6]);
+    read.title = static_cast<Title>(p[7]);
+    read.reason = static_cast<Reason>(p[8]);
+    read.hasExitCode = (p[9] & 1) != 0;
+    read.missingApi = (p[9] & 2) != 0;
+    read.shareArmed = (p[9] & 4) != 0;
+    read.packageVersion = ghzip::Rd32(p + 10) | (uint64_t(ghzip::Rd32(p + 14)) << 32);
+    read.exitCode = ghzip::Rd32(p + 18);
+    read.exceptionCode = ghzip::Rd32(p + 22);
+    read.recordedAtSeconds = ghzip::Rd32(p + 26) | (uint64_t(ghzip::Rd32(p + 30)) << 32);
+    if (read.outcome == Outcome::InProgress) {
+        read.outcome = Outcome::Interrupted;
+        read.reason = Reason::MissingExitEvidence;
+        read.hasExitCode = false;
+        read.exitCode = read.exceptionCode = 0;
+    }
+    if (read.hasExitCode != (read.outcome == Outcome::CleanExit || read.outcome == Outcome::ErrorExit) ||
+        (read.exceptionCode && read.outcome != Outcome::Crash))
+        return false;
+    result = read;
+    return true;
+}
+
+} // namespace ghsession
