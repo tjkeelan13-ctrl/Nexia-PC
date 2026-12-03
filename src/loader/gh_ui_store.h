@@ -2,7 +2,7 @@
 #pragma once
 #include "gh_ui_layouts.h"
 
-inline void GhUiStoreText(D2D1_RECT_F body, uint32_t app, const wchar_t* heading, const wchar_t* copy, float& scroll)
+inline bool GhUiStoreText(D2D1_RECT_F body, uint32_t app, const wchar_t* heading, const wchar_t* copy, float& scroll)
 {
     const float scale = g_ghUi.textScale;
     const float gap = 22.f * scale;
@@ -22,7 +22,7 @@ inline void GhUiStoreText(D2D1_RECT_F body, uint32_t app, const wchar_t* heading
     inner.right -= 8.f * scale;
     const float height = GhUiParagraphHeight(copy, GH_TYPE_ITEM, GhUiW(inner)) + 3.f;
     inner.bottom = (std::min)(inner.bottom, inner.top + height);
-    if (GhUiH(inner) <= 0) return;
+    if (GhUiH(inner) <= 0) return false;
     body.bottom = inner.bottom + 22.f * scale;
     GhUiPanel(body);
     GhUiFill(D2D1::RectF(body.left, body.top, body.left + 4.f * scale, body.bottom), GH_ROLE_ACCENT, 0.f);
@@ -40,4 +40,24 @@ inline void GhUiStoreText(D2D1_RECT_F body, uint32_t app, const wchar_t* heading
     g_ghUi.dc->PushAxisAlignedClip(inner, D2D1_ANTIALIAS_MODE_ALIASED);
     GhUiParagraph(copy, GH_TYPE_ITEM, D2D1::RectF(inner.left, inner.top-scroll, inner.right, inner.top-scroll+height), GH_ROLE_TEXT_DIM);
     g_ghUi.dc->PopAxisAlignedClip();
+    return range > 1.f;
+}
+
+// Changing the footer may change the viewport height. Redraw only when the
+// measured scroll range changes whether the footer needs a navigation hint.
+inline void GhUiStoreTextPage(const GhUiChrome& header, uint32_t app, const wchar_t* heading,
+                              const wchar_t* copy, float& scroll, bool& scrollHint, bool canScroll)
+{
+    const float requestedScroll = scroll;
+    auto draw = [&](bool showScroll) {
+        auto chrome = header;
+        if (showScroll) chrome.addHint(GH_GLYPH_UPDOWN, L"Scroll");
+        chrome.addHint(GH_GLYPH_B, L"Back");
+        scroll = requestedScroll;
+        return GhUiStoreText(GhUiPageChrome(chrome), app, heading, copy, scroll);
+    };
+    const bool shown = canScroll && scrollHint;
+    const bool overflow = draw(shown);
+    scrollHint = canScroll && overflow;
+    if (scrollHint != shown) draw(scrollHint);
 }

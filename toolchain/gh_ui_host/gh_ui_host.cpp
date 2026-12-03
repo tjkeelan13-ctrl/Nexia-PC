@@ -457,6 +457,7 @@ static GhUiModalVM MakeTitleFixture()
     // string in the same field; the dataset's prose note stays on the website).
     vm.note.setElided(ghcompat::LineFor(vm.appId).c_str());
     vm.addChoice(L"Play");
+    vm.addHint(GH_GLYPH_UPDOWN, L"Game details");
     vm.addHint(GH_GLYPH_VIEW, L"Verify files");
     vm.addHint(GH_GLYPH_X,    L"Uninstall");
     vm.addHint(GH_GLYPH_RB,   L"Mods");
@@ -481,6 +482,7 @@ static GhUiModalVM MakeTitleOwnedFixture()
     if (!cl.empty()) vm.note.setElided(cl.c_str());
     else             vm.note.set(L"On your Steam account. Installing copies it to this console.");
     vm.addChoice(L"Install");
+    vm.addHint(GH_GLYPH_UPDOWN, L"Game details");
     vm.addHint(GH_GLYPH_B, L"Back");
     return vm;
 }
@@ -505,6 +507,7 @@ static GhUiModalVM MakeTitleWallFixture()
     if (!cl.empty()) vm.note.setElided(cl.c_str());
     else             vm.note.set(L"On your Steam account. Installing copies it to this console.");
     vm.addChoice(L"Install");
+    vm.addHint(GH_GLYPH_UPDOWN, L"Game details");
     vm.addHint(GH_GLYPH_B, L"Back");
     return vm;
 }
@@ -1203,8 +1206,6 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
         chrome.status.set(about ? L"Steam  /  About" : L"Steam  /  Player reviews");
         chrome.counter.set(about ? L"1 / 2" : L"2 / 2");
         chrome.addHint(GH_GLYPH_LEFTRIGHT, L"Section");
-        if (about) chrome.addHint(GH_GLYPH_UPDOWN, L"Scroll");
-        chrome.addHint(GH_GLYPH_B, L"Back");
         const wchar_t* copy = about ?
             L"Pilot a service ship through quiet orbital stations. Dock at each outpost, repair its relay, and uncover the route home. "
             L"Choose the next stop from the flight deck and track the last transmission from each station. "
@@ -1214,7 +1215,8 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
             L"Developer  ·  Fixture Studio\nPublisher  ·  Fixture Studio" :
             L"82% positive across 1,234 Steam user reviews.\n\nSource  ·  Steam store review summary";
         float scroll = page == "title-about-scrolled" ? 100000.f : 0.f;
-        GhUiStoreText(GhUiPageChrome(chrome), 1, about ? L"About" : L"Very Positive", copy, scroll);
+        bool scrollHint = false;
+        GhUiStoreTextPage(chrome, 1, about ? L"About" : L"Very Positive", copy, scroll, scrollHint, true);
         return true;
     }
     if (page == "title-wall")  { GhUiPageModal(MakeTitleWallFixture()); return true; }
