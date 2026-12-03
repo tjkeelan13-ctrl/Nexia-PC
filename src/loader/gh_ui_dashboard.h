@@ -7,11 +7,11 @@
 #include <algorithm>
 #include <string>
 
-enum class GhDashboardAction { None, Library, Recent, Packages, Themes, Diagnostics, Installed, Available, Search, Manage };
+enum class GhDashboardAction { None, Library, Recent, Updates, Settings, Installed, Available, Search, Manage };
 
 class GhDashboardMenu {
 public:
-    explicit GhDashboardMenu(bool diagnostics) : diagnostics_(diagnostics) {}
+    explicit GhDashboardMenu(bool) {}
 
     void SetRecent(bool available)
     {
@@ -20,13 +20,13 @@ public:
             left_ = GhDashboardAction::Library;
     }
 
-    int ConsoleCount() const { return diagnostics_ ? 3 : 2; }
+    int ConsoleCount() const { return 2; }
 
     GhDashboardAction ConsoleAction(int index) const
     {
         if (index < 0 || index >= ConsoleCount()) return GhDashboardAction::None;
         constexpr GhDashboardAction rows[] = {
-            GhDashboardAction::Packages, GhDashboardAction::Themes, GhDashboardAction::Diagnostics,
+            GhDashboardAction::Updates, GhDashboardAction::Settings,
         };
         return rows[index];
     }
@@ -53,7 +53,6 @@ public:
     }
 
 private:
-    bool diagnostics_;
     bool hasRecent_ = false;
     bool onConsole_ = false;
     int consoleRow_ = 0;
@@ -66,11 +65,16 @@ inline std::wstring GhDashboardLibraryStatus(int installed)
     return std::to_wstring(installed) + (installed == 1 ? L" game installed" : L" games installed");
 }
 
+constexpr bool GhCanInstallPackage(bool offered, bool installed, uint64_t availableVersion, uint64_t currentVersion)
+{
+    return offered && (!installed || availableVersion > currentVersion);
+}
+
 inline std::wstring GhDashboardPackagesStatus(int updates)
 {
-    if (updates == -2) return L"Checking for package updates";
-    if (updates < 0) return L"Package update check unavailable";
-    if (updates == 0) return L"No package updates";
+    if (updates == -2) return L"Checking…";
+    if (updates < 0) return L"Check unavailable";
+    if (updates == 0) return L"No updates";
     return std::to_wstring(updates) + (updates == 1 ? L" update available" : L" updates available");
 }
 

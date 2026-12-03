@@ -50,6 +50,7 @@ inline void PrepareType(float scale)
         if (SUCCEEDED(g_ghUi.dw->CreateEllipsisTrimmingSign(fmt.get(),ellipsis.put())))
             fmt->SetTrimming(&trim,ellipsis.get());
     }
+    g_ghUi.dashboardSummaryWidth = 0.f;
     g_ghUi.dashboardFontScale = scale;
 }
 inline void Text(const wchar_t* label, Type type, D2D1_RECT_F r, unsigned color,
@@ -60,7 +61,45 @@ inline void Text(const wchar_t* label, Type type, D2D1_RECT_F r, unsigned color,
     auto* brush = Brush(color);
     if (!fmt || !brush) return;
     fmt->SetTextAlignment(align);
+    g_ghUi.dc->PushAxisAlignedClip(r,D2D1_ANTIALIAS_MODE_ALIASED);
     g_ghUi.dc->DrawText(label,UINT32(wcslen(label)),fmt,r,brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    g_ghUi.dc->PopAxisAlignedClip();
+}
+
+// DirectWrite trims a no-wrap line reliably, including on the off-console
+// renderer. Measure the first wrap once and feed the remaining text to the
+// second line, whose trimming sign stays wholly inside the tile.
+inline void Summary(const wchar_t* copy, const D2D1_RECT_F& box)
+{
+    if (!copy || !*copy || box.left >= box.right || box.top >= box.bottom) return;
+    auto& ui = g_ghUi;
+    auto* format = ui.dashboardFormats[int(Type::Detail)].get();
+    if (!format) return;
+    const float width = GhUiW(box);
+    if (ui.dashboardSummaryText != copy || ui.dashboardSummaryWidth != width) {
+        ui.dashboardSummaryText = copy;
+        ui.dashboardSummaryWidth = width;
+        ui.dashboardSummaryFirst = copy;
+        ui.dashboardSummaryRest.clear();
+        GhCom<IDWriteTextLayout> measure;
+        if (SUCCEEDED(ui.dw->CreateTextLayout(copy,UINT32(ui.dashboardSummaryText.size()),
+                                              format,width,65535.f,measure.put()))) {
+            measure->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            UINT32 count = 0;
+            measure->GetLineMetrics(nullptr,0,&count);
+            if (count > 1) {
+                std::vector<DWRITE_LINE_METRICS> lines(count);
+                if (SUCCEEDED(measure->GetLineMetrics(lines.data(),count,&count))) {
+                    const auto& first = lines.front();
+                    ui.dashboardSummaryFirst.assign(copy,first.length-first.trailingWhitespaceLength);
+                    ui.dashboardSummaryRest = ui.dashboardSummaryText.substr(first.length);
+                }
+            }
+        }
+    }
+    const float mid = (box.top+box.bottom)*.5f;
+    Text(ui.dashboardSummaryFirst.c_str(),Type::Detail,D2D1::RectF(box.left,box.top,box.right,mid),0xCCE7EB);
+    Text(ui.dashboardSummaryRest.c_str(),Type::Detail,D2D1::RectF(box.left,mid,box.right,box.bottom),0xCCE7EB);
 }
 
 struct Face {
@@ -76,9 +115,8 @@ inline Face TileFace(GhDashboardAction a)
     case Recent:      return {L"Last played", GhMetroGlyph::Recent, 0x204657};
     case Available:   return {L"Ready to install", GhMetroGlyph::Downloads, 0x177B2C};
     case Installed:   return {L"Installed", GhMetroGlyph::Installed, 0x147C2C};
-    case Packages:    return {L"Packages", GhMetroGlyph::Packages, 0x117D30};
-    case Themes:      return {L"Themes", GhMetroGlyph::Themes, 0x167F37};
-    case Diagnostics: return {L"Diagnostics", GhMetroGlyph::Diagnostics, 0x177B39};
+    case Updates:     return {L"Updates", GhMetroGlyph::Packages, 0x117D30};
+    case Settings:    return {L"Settings", GhMetroGlyph::Settings, 0x167F37};
     case Search:      return {L"Search", GhMetroGlyph::Search, 0x0B8329};
     case Manage:      return {L"Manage", GhMetroGlyph::Manage, 0x0B8030};
     default:          return {L"", GhMetroGlyph::Home, 0x1D4B5D};
@@ -121,33 +159,37 @@ inline void Tile(const GhDashboardPageContext& vm, const GhMetroFrame& f, const 
             (GhUiArtDraw(r,vm.recentApp,GH_ART_HERO,1.f,.48f) ||
              GhUiArtDraw(r,vm.recentApp,GH_ART_COVER,1.f,.40f));
         if (!art) GhMetroFeatureArt(r,tile.action==Library);
-        const float detailH = 36.f*fs, titleH = 56.f*fs;
+        const float detailH = (recent ? 63.f : 36.f)*fs, titleH = 56.f*fs;
         const float textTop = r.bottom - titleH - detailH - 16.f*s;
-        // A translucent caption stays legible on both sides of a bright game
-        // cover while keeping the game's own image visible through the band.
         Caption(r,textTop,art);
-        const std::wstring detail = recent ? L"Last played" : tile.action==Library ?
-            GhDashboardLibraryStatus(vm.installed) :
+        const std::wstring detail = recent ? L"" :
+            tile.action==Library ? GhDashboardLibraryStatus(vm.installed) :
             (vm.available > 0 ? std::to_wstring(vm.available) + (vm.available==1 ? L" game available" : L" games available")
                               : L"Owned games");
-        Text(detail.c_str(),Type::Detail,D2D1::RectF(r.left+pad,textTop,r.right-pad,textTop+detailH),0xCCE7EB);
         Text(recent ? vm.recentName : face.label,Type::Feature,
-             D2D1::RectF(r.left+pad,textTop+detailH,r.right-pad,r.bottom-6.f*s),white);
+             D2D1::RectF(r.left+pad,textTop,r.right-pad,textTop+titleH),white);
+        const auto detailBox = D2D1::RectF(r.left+pad,textTop+titleH,r.right-pad,r.bottom-6.f*s);
+        if (recent) Summary(vm.recentDetail,detailBox);
+        else Text(detail.c_str(),Type::Detail,detailBox,0xCCE7EB);
     } else {
+        const bool updates = tile.action == Updates;
         const float labelH = 46.f*fs;
-        const float labelTop = r.bottom - labelH - 6.f*s;
-        const auto iconArea = D2D1::RectF(r.left+pad,r.top+13.f*s,r.right-pad,labelTop-2.f*s);
+        const float detailH = updates ? 34.f*fs : 0.f;
+        const float labelTop = r.bottom - labelH - detailH - 6.f*s;
+        const float labelLeft = updates ? r.left+GhUiW(r)*.27f : r.left+pad;
+        const auto iconArea = updates ? D2D1::RectF(r.left+pad,r.top+pad,labelLeft-pad,r.bottom-pad)
+            : D2D1::RectF(r.left+pad,r.top+13.f*s,r.right-pad,labelTop-2.f*s);
         if (iconArea.bottom > iconArea.top+12.f*s) {
             const float edge = (std::min)({GhUiW(iconArea),GhUiH(iconArea),108.f*s});
             const float x = (iconArea.left+iconArea.right-edge)*.5f;
             const float y = (iconArea.top+iconArea.bottom-edge)*.5f;
             GhMetroTileGlyph(D2D1::RectF(x,y,x+edge,y+edge),face.glyph);
         }
-        Text(tile.action == Available ? L"To install" : face.label,Type::Tile,D2D1::RectF(r.left+pad,labelTop,r.right-pad,r.bottom-5.f*s),white);
-        if (tile.action==Packages && vm.updates>0) {
-            // Surface a real pending update count in the corner of its destination.
-            const auto badge = D2D1::RectF(r.right-64.f*s,r.top+7.f*s,r.right-6.f*s,r.top+43.f*fs);
-            Text(std::to_wstring(vm.updates).c_str(),Type::Detail,badge,white,DWRITE_TEXT_ALIGNMENT_TRAILING);
+        Text(tile.action == Available ? L"To install" : face.label,Type::Tile,
+             D2D1::RectF(labelLeft,labelTop,r.right-pad,labelTop+labelH),white);
+        if (updates) {
+            const auto status = GhDashboardPackagesStatus(vm.updates);
+            Text(status.c_str(),Type::Detail,D2D1::RectF(labelLeft,labelTop+labelH,r.right-pad,r.bottom-5.f*s),0xE5F3E9);
         }
     }
     if (selected) {

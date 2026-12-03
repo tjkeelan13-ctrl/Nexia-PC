@@ -1054,7 +1054,7 @@ static GhUiModalVM LuiTitleModel(const LauncherItem& it)
         mv.note.set(L"Unverified — this file was added locally and runs without Steam.");
     else if (!it.blocked.empty())
         mv.note.setElided((it.display + L" " + it.blocked +
-                           L".  Install it from Packages, then try again.").c_str());
+                           L".  Install it from Updates, then try again.").c_str());
     else if (!compatLine.empty())
         mv.note.setElided(compatLine.c_str());
     else if (it.kind == LauncherItem::kAcquire)
@@ -1187,10 +1187,8 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     ch.statusDot  = true;
     ch.statusRole = GH_ROLE_ACCENT;
     ch.status.setElided(LuiTransferStatus(status).c_str());
-    // Themes. An action rather than a footer hint: the footer of the wall is
-    // four controls by design, and a control that is always available belongs
-    // with the header anyway.
-    ch.addAction(GH_GLYPH_LB, L"Themes");
+    // Settings stays in the header as the library selection changes.
+    ch.addAction(GH_GLYPH_LB, L"Settings");
     // §65: the browser page -- your own games, added from a PC.
 #ifdef GH_REMOTE_RELAY
     ch.addAction(GH_GLYPH_RB, L"PC & phone");     // §66: Manage from anywhere is Y on that page
@@ -1229,18 +1227,32 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
         ch.counter.set(pos);
     }
 
-    // The stock footer is four controls. Uninstall, Verify, Mods and
-    // Workshop moved to the title screen, where the user has already said which
-    // game they mean and where there is room to say what each one does. A
-    // footer of eight controls under a library was half of the overload this
-    // design exists to undo.
+    // Expose the library uninstall shortcut only on managed installations.
     ch.addHint(GH_GLYPH_ARROWS, L"Move");
     if (ws.inDrawers && total) ch.addHint(GH_GLYPH_A, L"Show these");
     else if (total) ch.addHint(GH_GLYPH_A, LuiTransferOwns(items[sel].app) ? L"Progress" : L"Open");
+    if (!ws.inDrawers && !g_pickOskOpen && total) {
+        // Resolving a local alias can read a file while another game downloads.
+        // Refresh the hint on focus changes or once a second. X and the final
+        // confirmation always check the live transfer state.
+        static uint32_t app = 0;
+        static std::wstring guest;
+        static ULONGLONG refreshed = 0;
+        static bool allowed = false;
+        const auto& selected = items[sel];
+        const auto now = GetTickCount64();
+        if (selected.app != app || selected.guest != guest || now - refreshed >= 1000) {
+            app = selected.app;
+            guest = selected.guest;
+            refreshed = now;
+            allowed = LuiCanUninstall(selected);
+        }
+        if (allowed) ch.addHint(GH_GLYPH_X, L"Uninstall");
+    }
     ch.addHint(GH_GLYPH_Y,      L"Search");
     {   // The count comes from LuiRepoStartupCheck's background fetch.
         const int up = g_repoUpdates.load();
-        std::wstring pk = L"Packages";
+        std::wstring pk = L"Updates";
         if (up > 0) pk += L" · " + std::to_wstring(up) + (up == 1 ? L" update" : L" updates");
         ch.addHint(GH_GLYPH_START, pk.c_str());
     }
@@ -3012,7 +3024,7 @@ static std::wstring LauncherAddonsSignIn()
                     GetFileAttributesW((std::wstring(kLocalState) + L"gh_cred.txt").c_str()) != INVALID_FILE_ATTRIBUTES)) {
                 g_luiAddonAcquiring = false;
                 a.signedIn = false;
-                if (header.empty()) header = L"Steam sign-in recovery needs attention in Packages";
+                if (header.empty()) header = L"Steam sign-in recovery needs attention in Updates";
                 continue;
             }
         }
@@ -3024,7 +3036,7 @@ static std::wstring LauncherAddonsSignIn()
             const auto cleared = ghconsolelogin::Run(ghconsolelogin::Action::Forget, kLocalState, kDevRoot);
             const bool oldCopyPossible = !ghconsolelogin::CanSignOut(cleared, ghconsolelogin::HasReceipt(kLocalState));
             Diag("STEAM reinstall recovery unavailable; sign-in retained in app storage");
-            wcsncat_s(label, oldCopyPossible ? L" · check recovery in Packages" : L" · saved for updates only", _TRUNCATE);
+            wcsncat_s(label, oldCopyPossible ? L" · check recovery in Updates" : L" · saved for updates only", _TRUNCATE);
         }
 #endif
         a.signedIn = ok != 0;
@@ -3773,7 +3785,7 @@ static void LauncherWorkshop(const GhTitle& title)
                 busy.clear();
                 if (jobTab >= 0) {
                     const int t = jobTab;
-                    if (job->rc) { bad = true; status = job->rc == -10 ? L"Sign in to Steam first (Packages page)" : L"The Workshop could not be reached (" + std::to_wstring(job->rc) + L")"; }
+                    if (job->rc) { bad = true; status = job->rc == -10 ? L"Sign in to Steam first (Updates page)" : L"The Workshop could not be reached (" + std::to_wstring(job->rc) + L")"; }
                     else {
                         bad = false;
                         ++page[t]; total[t] = job->total;
@@ -4717,6 +4729,11 @@ struct LuiPkgRow {
     bool recoveryPending = false;
 };
 
+static bool LuiCanInstallPackage(const LuiPkgRow& row)
+{
+    return GhCanInstallPackage(!row.repo.empty(), !row.inst.empty(), row.repoV, row.instV);
+}
+
 // #262: the add-on loaded from package `id` that offers Sign out, or -1.
 static int LuiAddonSignOutFor(const std::string& id)
 {
@@ -4780,7 +4797,7 @@ static void LuiDrawPackages(const std::vector<LuiPkgRow>& rows, int sel, const s
     // As a ProgressPage it is the same screen every other download uses.
     if (!busy.empty() && ask.empty()) {
         GhUiProgressVM pv;
-        pv.chrome.title.set(L"PACKAGES");
+        pv.chrome.title.set(L"UPDATES");
         pv.chrome.statusDot  = true;
         pv.chrome.statusRole = statusBad ? GH_ROLE_WARN : GH_ROLE_ACCENT;
         pv.chrome.status.setElided(status.c_str());
@@ -4796,7 +4813,7 @@ static void LuiDrawPackages(const std::vector<LuiPkgRow>& rows, int sel, const s
 
     LuiPkgCtx pctx{ &rows };
     GhUiListVM vm;
-    vm.chrome.title.set(L"PACKAGES");
+    vm.chrome.title.set(L"UPDATES");
     vm.chrome.statusDot  = true;
     vm.chrome.statusRole = statusBad ? GH_ROLE_WARN : GH_ROLE_ACCENT;
     vm.chrome.status.setElided(status.c_str());
@@ -4811,15 +4828,14 @@ static void LuiDrawPackages(const std::vector<LuiPkgRow>& rows, int sel, const s
     if (sel >= 0 && sel < total) {
         const auto& row = rows[sel];
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-        const auto installSteam = L"Optional Steam package";
+        const auto installSteam = L"Install Steam package";
         const auto removeSteam = L"Remove package";
 #else
         const auto installSteam = L"Install runtime";
         const auto removeSteam = L"Remove runtime";
 #endif
-        if (!row.repo.empty())
-            vm.chrome.addHint(GH_GLYPH_A, !row.steam ? L"Install / update" : row.inst.empty()
-                              ? installSteam : row.repoV == row.instV ? L"Repair package" : L"Update package");
+        if (LuiCanInstallPackage(row))
+            vm.chrome.addHint(GH_GLYPH_A, row.inst.empty() ? (row.steam ? installSteam : L"Install") : L"Update");
         if (!row.inst.empty()) vm.chrome.addHint(GH_GLYPH_X, row.steam ? removeSteam : L"Remove");
     }
     vm.chrome.addHint(GH_GLYPH_Y, L"Refresh");
@@ -5357,7 +5373,7 @@ static bool LauncherPackages(bool forSteamPlay = false)
     struct Job {
         std::atomic<bool> done{true};
         volatile LONG cancel = 0; volatile LONG64 pd = 0, pt = 0;
-        bool ok = false; std::string why, key;
+        bool ok = false, alreadyCurrent = false; std::string why, key;
         ghrepo::Index idx;
     };
     auto job = std::make_shared<Job>();
@@ -5417,6 +5433,19 @@ static bool LauncherPackages(bool forSteamPlay = false)
             if (what == kFetch) job->ok = ghrepo::FetchIndex(c, job->idx, job->why, &job->key);
             else {
                 std::lock_guard<std::mutex> lk(g_repoInstallMu);
+                // Automatic updates may have completed while this row was focused.
+                if (what == kInstall) {
+                    const auto state = ghrepo::LoadState(c.stateDir);
+                    const auto* installed = ghrepo::FindInstalled(state, id);
+                    for (const auto& entry : cur.packages) {
+                        if (entry.id == id && !GhCanInstallPackage(true, installed != nullptr, entry.ver,
+                                                                    installed ? installed->ver : 0)) {
+                            job->alreadyCurrent = job->ok = true;
+                            job->done = true;
+                            return;
+                        }
+                    }
+                }
                 job->ok = what == kInstall ? ghrepo::Install(c, cur, id, job->why) : ghrepo::Remove(c, id, job->why);
                 if (job->ok) ++g_packGen;
             }
@@ -5463,6 +5492,7 @@ static bool LauncherPackages(bool forSteamPlay = false)
                         g_repoUpdates = ghrepo::CountUpdates(ghrepo::LoadState(cfg.stateDir), idx);
                     } else {
                         // "Repository" is our word for it; the user sees a list.
+                        g_repoUpdates = -1;
                         bad = true; status = L"This list could not be trusted: " + ghrepo::Widen(job->why);
                         Diag("REPO page fetch FAILED: " + job->why);
                     }
@@ -5471,6 +5501,8 @@ static bool LauncherPackages(bool forSteamPlay = false)
                     if (!job->ok) {
                         status = (was == kInstall ? L"Install failed: " : L"Remove failed: ") + ghrepo::Widen(job->why);
                         Diag(std::string("REPO page ") + (was == kInstall ? "install " : "remove ") + target + " FAILED: " + job->why);
+                    } else if (job->alreadyCurrent) {
+                        bad = false; status = L"Already up to date";
                     } else {
                         bool title = false, theme = false, compat = false, addon = false;
                         std::string shown = target;   // the row's name: the published Steam package's id is "steam-runtime"
@@ -5578,7 +5610,7 @@ static bool LauncherPackages(bool forSteamPlay = false)
             }
         }
         if (pressed & XINPUT_GAMEPAD_Y) { cfg = LuiRepoConfig(); fetch(); }
-        if ((pressed & XINPUT_GAMEPAD_A) && n > 0 && !rows[sel].repo.empty()) {
+        if ((pressed & XINPUT_GAMEPAD_A) && n > 0 && LuiCanInstallPackage(rows[sel])) {
             const LuiPkgRow& r = rows[sel];
             Diag("REPO page install " + r.id + " " + r.repo + (r.inst.empty() ? "" : " (installed " + r.inst + ")"));
             busy = L"Installing " + ghrepo::Widen(r.name.empty() ? r.id : r.name) + L" " + ghrepo::Widen(r.repo) + L"\u2026";
@@ -5847,14 +5879,14 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
             vm.body.set(runtime.installed ? L"The installed Steam runtime needs repair."
                         : required ? L"This game needs the Steam runtime."
                                    : L"The Steam runtime is unavailable. This game may support offline play.");
-            vm.note.set(runtime.installed ? L"Choose Repair runtime on the Steam package."
-                                            : L"Open Steam in Packages to install the runtime.");
+            vm.note.set(runtime.installed ? L"Open Updates, remove the damaged runtime, then install Steam again."
+                                            : L"Open Steam in Updates to install the runtime.");
 #ifdef GH_PACKAGED_STEAM_LIBRARY
             vm.body.set(L"Steam runtime setup could not finish.");
             vm.note.set(L"Check your connection to Valve and available development storage.");
             vm.addChoice(L"A  Retry setup");
 #else
-            vm.addChoice(L"A  Open Steam package");
+            vm.addChoice(L"A  Open Updates");
 #endif
             if (offline) vm.addChoice(L"X  Play without runtime");
             vm.addChoice(L"B  Back");
@@ -7561,7 +7593,7 @@ static void OverlayDownloadTick(int step, bool start, bool cancel, bool open)
         case LuiStartDl::Started: g_ovlDownloadFeedback.clear(); break;
         case LuiStartDl::Busy: g_ovlDownloadFeedback = L"This game is already in Downloads"; break;
         case LuiStartDl::Full: g_ovlDownloadFeedback = L"The download queue is full"; break;
-        case LuiStartDl::Unsupported: g_ovlDownloadFeedback = L"Open Packages to check Steam sign-in"; break;
+        case LuiStartDl::Unsupported: g_ovlDownloadFeedback = L"Open Updates to check Steam sign-in"; break;
         case LuiStartDl::Failed: g_ovlDownloadFeedback = L"Could not start this download"; break;
         }
         g_ovlDownloadFeedbackUntil = now + 3000;
@@ -8283,6 +8315,88 @@ static void LauncherThemes()
         g_lui.dc->EndDraw();
         LuiPresent();
         Sleep(16);
+    }
+}
+
+#include "gh_ui_page_settings.h"
+static void LuiOpenControllerBindings(const std::vector<LauncherItem>& games);
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+static void LuiMemoryExperiment();
+#endif
+
+static void LauncherSettings(const std::vector<LauncherItem>& games,
+                             ghsettings::Tab initial = ghsettings::Tab::Display)
+{
+    if (!LuiInit()) return;
+    using namespace ghsettings;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    constexpr bool memory = true;
+#else
+    constexpr bool memory = false;
+#endif
+    Menu menu(LuiDiagnosticsAvailable(), memory, initial);
+    ghinput::MenuController nav;
+    WORD previous = 0xffff;
+    std::wstring status;
+    std::vector<std::wstring> choices;
+    for (;;) {
+        const WORD pressed = LuiPadPressed(previous);
+        ghinput::PadSample pad;
+        { std::lock_guard lock(g_padMutex);
+          pad = {g_padState.wButtons,g_padState.sThumbLX,g_padState.sThumbLY,g_padConnected || g_synSticky}; }
+        const auto keys = nav.Poll(pad, ghinput::MenuBindings{}, GetTickCount());
+        const auto selected = menu.At(menu.row);
+        const int total = selected == Action::Theme ? int(g_ghThemes.size()) :
+                          selected == Action::TextSize ? int(TextSizes.size()) : 0;
+        int current = 0;
+        const int scale = int(GhThemeEffTextScale(GhThemeCurrent())*100.f+.5f);
+        if (selected == Action::Theme) current = g_ghThemeActive;
+        else if (selected == Action::TextSize && g_ghThemeSettings.hasTextScale) {
+            for (int i=1;i<int(TextSizes.size());++i)
+                if (std::abs(int(TextScales[i]*100+.5f)-scale) < std::abs(int(TextScales[current]*100+.5f)-scale)) current=i;
+        }
+        const bool shoulder = pressed & (XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_RIGHT_SHOULDER);
+        const auto priorTab = menu.tab;
+        Action action = Action::None;
+        if (shoulder) menu.StepTab(pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER ? 1 : -1);
+        else action = menu.Input(keys,total,current);
+        if (priorTab != menu.tab) status.clear();
+        if (action == Action::Close) return;
+        if (menu.dropdown && choices.empty()) {
+            if (selected == Action::Theme)
+                for (const auto& theme : g_ghThemes) choices.emplace_back(theme.name);
+            else for (const auto* label : TextSizes) choices.emplace_back(label);
+        }
+        if (!menu.dropdown) choices.clear();
+        if (action == Action::ApplyChoice) {
+            if (selected == Action::Theme && menu.choice != g_ghThemeActive) {
+                const std::string id = g_ghThemes[menu.choice].id;
+                status = LauncherApplyTheme(id.c_str()) ? L"" : L"Could not apply theme";
+            } else if (selected == Action::TextSize) {
+                const auto saved = g_ghThemeSettings;
+                g_ghThemeSettings.hasTextScale = menu.choice != 0;
+                g_ghThemeSettings.textScale = TextScales[menu.choice];
+                if (GhThemeSaveSettings()) {
+                    status.clear();
+                    GhUiApply(GhThemeCurrent());
+                    LauncherRebakeOverlay();
+                } else { g_ghThemeSettings = saved; status = L"Could not save text size"; }
+            }
+        } else if (action != Action::None) {
+            if (action == Action::Appearance) LauncherThemes();
+            if (action == Action::Bindings) LuiOpenControllerBindings(games);
+            if (action == Action::Reports) LauncherDiagnostics();
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+            if (action == Action::Memory) LuiMemoryExperiment();
+#endif
+            nav.Reset();
+            previous = 0xffff;
+            continue;
+        }
+        const auto size = std::to_wstring(int(GhThemeEffTextScale(GhThemeCurrent())*100.f+.5f)) + L"%";
+        const GhSettingsPage page{menu,choices,GhThemeCurrent().name,size.c_str(),status.c_str()};
+        g_lui.dc->BeginDraw(); GhUiPageSettings(page); g_lui.dc->EndDraw();
+        LuiPresent(); Sleep(16);
     }
 }
 
@@ -9052,7 +9166,7 @@ static void LuiRemoteCommand(const ghremote::Cmd& c)
         if (c.op == ghremote::Op::Dequeue) return answer(false, "it is not queued");
         const auto dl = LuiRemoteTransfer();
         if (!dl.active || std::to_string(dl.app) != c.arg) return answer(false, "it is not downloading");
-        if (!dl.cancellable) return answer(false, "this Steam add-on cannot stop a download: update it on the Packages page");
+        if (!dl.cancellable) return answer(false, "this Steam add-on cannot stop a download: update it on the Updates page");
         g_remCancelApp = dl.app;
         return answer(true, "cancelling; it can be resumed later");
     }
@@ -9509,6 +9623,12 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     ghinput::MenuController dashboardInput;
     int dashboardRecent = -1, dashboardInstalled = 0;
     std::wstring dashboardRecentDetail;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    uint32_t recentStoreApp = 0;
+    ULONGLONG recentStoreChecked = 0;
+    std::shared_ptr<const ghstore::Page> recentStorePage;
+    std::wstring recentStoreText;
+#endif
     g_pickQuery.clear();
     g_pickQueryChanged = false;
     g_pickSelStart = g_pickSelEnd = 0;
@@ -9952,14 +10072,12 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                             break;
                         }
                     }
-                } else if (action == GhDashboardAction::Packages) {
+                } else if (action == GhDashboardAction::Updates) {
                     openPackages();
-                } else if (action == GhDashboardAction::Themes) {
-                    LauncherThemes();
+                } else if (action == GhDashboardAction::Settings) {
+                    LauncherSettings(all);
                 } else if (action == GhDashboardAction::Manage) {
                     LauncherFromPc();
-                } else if (action == GhDashboardAction::Diagnostics) {
-                    LauncherDiagnostics();
                 }
                 metroShoulders = 0xFFFF;
                 dashboardInput.Reset();
@@ -9969,10 +10087,28 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             GhDashboardPageContext data{dashboard, dashboardInstalled, ws.count[2], g_repoUpdates.load(),
                                         recent ? recent->display.c_str() : nullptr,
                                         dashboardRecentDetail.c_str(), recent ? recent->app : 0};
-#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-            data.crashSharing = true;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+            if (recent && (!mosaic || metro.Hub() != GhMetroHub::System) && std::strcmp(recent->source, "custom")) {
+                const auto now = GetTickCount64();
+                if (recentStoreApp != recent->app) {
+                    recentStoreApp = recent->app;
+                    recentStorePage.reset();
+                    recentStoreText.clear();
+                    recentStoreChecked = now;
+                } else if (now - recentStoreChecked >= 500) {
+                    recentStoreChecked = now;
+                    const bool owned = ghstore::Owned(recent->app);
+                    if (owned && !recentStorePage) ghstore::Request(recent->app);
+                    const auto page = owned ? ghstore::Snapshot(recent->app) : nullptr;
+                    if (page != recentStorePage) {
+                        recentStorePage = page;
+                        recentStoreText = page && page->available ? GhUtf8ToW(page->details.description) : L"";
+                        for (auto& c : recentStoreText) if (c == L'\n' || c == L'\r') c = L' ';
+                    }
+                }
+                if (!recentStoreText.empty()) data.recentDetail = recentStoreText.c_str();
+            }
 #endif
-            data.diagnosticExport = GhDiagnosticsEnabled();
             data.metro = mosaic ? &metro : nullptr;
             g_lui.dc->BeginDraw();
             ghart::BeginFrame();
@@ -10166,12 +10302,10 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 continue;
             }
         }
-        // Uninstall and Verify belong to ONE title, so they are offered on that
-        // title's screen and nowhere else. On the wall X did an irreversible
-        // thing that the footer no longer advertises -- and a destructive key
-        // that is not on screen is a key that gets pressed by accident.
+        // Snapshot the selected game before confirming. Revalidate its managed
+        // install and transfer ownership at the moment of deletion.
         if (pressed & XINPUT_GAMEPAD_X) {
-            if (titleOpen && !g_pickOskOpen && LuiCanUninstall(items[sel])) {
+            if (n > 0 && (titleOpen || !ws.inDrawers) && !g_pickOskOpen && LuiCanUninstall(items[sel])) {
                 uninstallAsk = true;
                 uninstallIt = items[sel];
                 Diag("LAUNCHER uninstall prompt '" + LuiNarrow(uninstallIt.display) + "'");
@@ -10212,9 +10346,9 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             continue;
         }
         if ((pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) && !titleOpen && !g_pickOskOpen) {
-            Diag("LAUNCHER themes");
-            LauncherThemes();
-            prev = 0xFFFF;              // buttons held when the Themes page closed
+            Diag("LAUNCHER settings");
+            LauncherSettings(all);
+            prev = 0xFFFF;              // ignore buttons held while returning from Settings
             continue;
         }
         if ((pressed & XINPUT_GAMEPAD_START) && !titleOpen && !g_pickOskOpen) {
@@ -10277,7 +10411,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 // "which this build does not have" is a sentence about our
                 // build. The user's question is what to do, and the answer is
                 // on the Packages page, which is where add-ons come from.
-                notice(it.display + L" " + it.blocked + L".\nInstall it from Packages, then try again.");
+                notice(it.display + L" " + it.blocked + L".\nInstall it from Updates, then try again.");
                 continue;
             }
             // Incomplete install (marker or <64-byte PE): resume instead of launching

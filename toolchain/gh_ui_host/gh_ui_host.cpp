@@ -43,6 +43,7 @@
 #include "gh_ui_layouts.h"
 #include "gh_ui_page_dashboard.h"
 #include "gh_ui_page_themes.h"
+#include "gh_ui_page_settings.h"
 #include "gh_ui_store.h"
 #include "gh_ui_page_report.h"
 #include "gh_ui_themegrid.h"   // the Themes page's wall of live previews
@@ -299,7 +300,7 @@ static GhUiListVM MakeListFixture()
     vm.chrome.addBadge(L"UPDATE", GH_ROLE_ACCENT, true);
     vm.chrome.addHint(GH_GLYPH_A, L"Play");
     vm.chrome.addHint(GH_GLYPH_Y, L"Details");
-    vm.chrome.addHint(GH_GLYPH_VIEW, L"Packages");
+    vm.chrome.addHint(GH_GLYPH_VIEW, L"Updates");
     vm.chrome.addHint(GH_GLYPH_START, L"Options");
     vm.count = kFixRowCount;
     vm.sel = 4;
@@ -420,7 +421,7 @@ static GhUiListVM MakePickerFixture(unsigned dashboardVariant = FixtureDashboard
     vm.chrome.addHint(GH_GLYPH_ARROWS, L"Move");
     vm.chrome.addHint(GH_GLYPH_A,      L"Open");
     vm.chrome.addHint(GH_GLYPH_Y,      L"Search");
-    vm.chrome.addHint(GH_GLYPH_START,  L"Packages · 2 updates");
+    vm.chrome.addHint(GH_GLYPH_START,  L"Updates · 2 updates");
 
     vm.count = kPickRowCount;
     vm.sel = 2;
@@ -630,7 +631,7 @@ static void PkgFillRow(void*, int i, GhUiRow& out)
 static GhUiListVM MakePackagesFixture()
 {
     GhUiListVM vm;
-    vm.chrome.title.set(L"PACKAGES");
+    vm.chrome.title.set(L"UPDATES");
     vm.chrome.statusDot  = true;
     vm.chrome.statusRole = GH_ROLE_ACCENT;
     // The strings LuiDrawPackages actually sets after the \u00A763f pass. The dev
@@ -1133,7 +1134,7 @@ static void PaintTokenSheet(const GhTheme& t)
 // review before a deploy: every page the launcher draws, in one theme, in one
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
-    "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-games", "dashboard-system", "dashboard-library", "title", "title-owned", "title-wall",
+    "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-games", "dashboard-system", "dashboard-library", "settings", "settings-dropdown", "settings-diagnostics", "title", "title-owned", "title-wall",
     "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "title-install", "title-install-trailer", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "entry", "crash", "report", "report-fail", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
@@ -1181,6 +1182,17 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     // list shows ten. GhUiPageGrid falls back to the list renderer for `list`
     // and `blades`, which have no tile view, so one call covers all three.
     if (page == "picker" || page == "wall") { GhUiPageGrid(MakePickerFixture()); return true; }
+    if (page == "settings" || page == "settings-dropdown" || page == "settings-diagnostics") {
+        ghsettings::Menu menu(true,true);
+        const std::vector<std::wstring> options{L"Theme default", L"80%", L"100%", L"120%", L"140%"};
+        if (page == "settings-dropdown") {
+            menu.Input(ghinput::Down,0,0);
+            menu.Input(ghinput::Open,int(options.size()),2);
+        }
+        if (page == "settings-diagnostics") menu.StepTab(-1);
+        GhUiPageSettings({menu,options,GhThemeCurrent().name,L"100%",L""});
+        return true;
+    }
     if (page == "dashboard-library") { GhUiPageGrid(MakePickerFixture(1)); return true; }
     if (page == "dashboard" || page == "dashboard-recent" || page == "dashboard-cover" ||
         page == "dashboard-games" || page == "dashboard-system") {
@@ -1197,8 +1209,8 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
         // the picker fixtures. It exercises cropping without real game assets.
         GhDashboardPageContext data{menu, recent ? 3 : 0, recent ? 5 : 0, recent ? 0 : -2,
                                     cover ? L"Orbital Relay" : recent ? L"Half-Life 2" : nullptr,
-                                    recent ? L"Played today" : nullptr,
-                                    cover ? 1u : 0u, true, true, &metro};
+                                    cover ? L"Find your way through the abandoned relay, restore its power and bring the missing survey crew home." : recent ? L"Played today" : nullptr,
+                                    cover ? 1u : 0u, &metro};
         GhUiPageDashboard(data);
         return true;
     }
@@ -1274,7 +1286,7 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
         vm.chrome.addHint(GH_GLYPH_ARROWS, L"Move");
         if (transfers) vm.chrome.addHint(GH_GLYPH_A, L"Progress");
         vm.chrome.addHint(GH_GLYPH_Y, L"Search");
-        vm.chrome.addHint(GH_GLYPH_START, L"Packages");
+        vm.chrome.addHint(GH_GLYPH_START, L"Updates");
         vm.chrome.counter.set(transfers ? L"2 / 3" : L"");
         vm.count = transfers ? 3 : 0;
         vm.sel = transfers ? 1 : -1;
