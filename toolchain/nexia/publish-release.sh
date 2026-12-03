@@ -12,11 +12,11 @@ msix="Nexia-PC-$version-x64-test.msix"
 cd "$archive"
 files=("$msix" Nexia-PC-test.cer SHA256SUMS.txt BUILD-SOURCE.txt Nexia-PC-source.zip zlib-1.3.1.tar.gz)
 for file in "${files[@]}"; do test -s "$file"; done
-tr -d '\r' < BUILD-SOURCE.txt | grep -Fxq "Source commit: $commit"
-tr -d '\r' < BUILD-SOURCE.txt | grep -Fxq "Package version: $version"
-python3 - "$msix" <<'PY'
+python3 - "$msix" "$commit" "$version" <<'PY'
 import hashlib, pathlib, sys
 package = pathlib.Path(sys.argv[1])
+source = pathlib.Path('BUILD-SOURCE.txt').read_text(encoding='utf-8-sig').splitlines()
+assert f'Source commit: {sys.argv[2]}' in source and f'Package version: {sys.argv[3]}' in source
 expected = hashlib.sha256(package.read_bytes()).hexdigest() + "  " + package.name
 assert pathlib.Path('SHA256SUMS.txt').read_text(encoding='utf-8-sig').strip().lower() == expected.lower()
 PY
