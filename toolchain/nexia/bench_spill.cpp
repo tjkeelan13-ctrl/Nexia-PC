@@ -1,5 +1,6 @@
 // Linux host-only benchmark for the Nexia PC experimental spill codec.
 #include "gh_spill_codec.h"
+#include "gh_spill_layout.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -76,7 +77,11 @@ public:
     }
 
 private:
-    static off_t Offset(size_t slot, size_t done) { return static_cast<off_t>(slot * kSlotStride + done); }
+    static off_t Offset(size_t slot, size_t done)
+    {
+        constexpr ghspill::SlotLayout layout{kSlotStride};
+        return static_cast<off_t>(layout.FileOffset(static_cast<uint32_t>(slot)) + done);
+    }
     int fd_;
 };
 

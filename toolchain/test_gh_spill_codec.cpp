@@ -1,4 +1,5 @@
 #include "gh_spill_codec.h"
+#include "gh_spill_layout.h"
 
 #include <algorithm>
 #include <array>
@@ -100,8 +101,26 @@ static void TestSpillBlock()
     assert(PrepareBlock(source, scratch, workspace).encoding == Encoding::Raw);
 }
 
+static void TestSlotLayout()
+{
+    constexpr ghspill::SlotLayout layout{64 * 1024};
+    static_assert(layout.FileOffset(98303) == 6ull * 1024 * 1024 * 1024 - layout.granule);
+    std::vector<uint8_t> scratch(layout.CodecOffset(16), 0);
+    for (unsigned worker = 0; worker < 16; ++worker) {
+        auto* first = scratch.data() + layout.CodecOffset(worker);
+        const size_t count = (worker % 2 == 0 ? layout.granule : layout.granule / 2) + 4096;
+        std::fill_n(first, count, uint8_t(worker + 1));
+    }
+    for (unsigned worker = 0; worker < 16; ++worker) {
+        auto* first = scratch.data() + layout.CodecOffset(worker);
+        const size_t count = (worker % 2 == 0 ? layout.granule : layout.granule / 2) + 4096;
+        assert(std::all_of(first, first + count, [worker](uint8_t v) { return v == worker + 1; }));
+    }
+}
+
 int main()
 {
+    TestSlotLayout();
     TestLz4();
     TestSpillBlock();
     std::puts("LZ4 spill codec tests passed");

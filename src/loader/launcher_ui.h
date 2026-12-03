@@ -5186,6 +5186,10 @@ static void LuiCrashCollectionSettings(std::atomic<ULONGLONG>* crashHeartbeat)
 }
 #endif
 
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+#include "gh_memory_experiment_io.h"
+#endif
+
 // History belongs to the UI thread. Other threads only update atomic counters.
 static ghdiag::History g_luiDiagnosticsHistory;
 static ghdiag::Snapshot g_luiDiagnosticsCheckpoint{};

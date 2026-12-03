@@ -20,6 +20,7 @@ suites=(
   toolchain/test_gh_split_compositor.sh
   toolchain/test_gh_pad_roster.sh
   toolchain/test_gh_spill_codec.sh
+  toolchain/test_gh_memory_experiment.sh
   toolchain/test_gh_cdn_transport.sh
   toolchain/test_gh_transfer_metrics.sh
   toolchain/test_gh_download_speeds.sh
