@@ -79,12 +79,13 @@ jobs:
           name: launcher-stage
           path: ${{ runner.temp }}
       - name: Generate resources, pack and verify signature
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           tar -xf "$env:RUNNER_TEMP/launcher-stage.tar.gz" -C $env:RUNNER_TEMP
           python toolchain/nexia/check-payload.py "$env:RUNNER_TEMP/stage" $env:MSIX_VERSION --verify-sha256 "$env:RUNNER_TEMP/PAYLOAD-SHA256SUMS.txt"
-          ./toolchain/nexia/pack-test-msix.ps1 -Stage "$env:RUNNER_TEMP/stage" -Output artifact -Version $env:MSIX_VERSION
+          ./toolchain/nexia/pack-test-msix.ps1 -Stage "$env:RUNNER_TEMP/stage" -Output artifact -Version $env:MSIX_VERSION -HostedRunnerTrust
           Copy-Item "$env:RUNNER_TEMP/PAYLOAD-SHA256SUMS.txt","$env:RUNNER_TEMP/BUILD-TOOLS.txt" -Destination artifact
           git archive --format=zip --output=artifact/Nexia-PC-source.zip HEAD
           "Source commit: $env:GITHUB_SHA" | Set-Content artifact/BUILD-SOURCE.txt

@@ -33,7 +33,7 @@ On Windows with PowerShell 7.4+ and Python 3.11+, use a checkout of the same sou
 ./toolchain/nexia/pack-test-msix.ps1 -Stage C:/build/stage -Output C:/build/artifact -Version 0.1.0.0
 ```
 
-The script fetches Microsoft BuildTools, creates `resources.pri` from the staged files and manifest, runs MakeAppx and SignTool, verifies the signature, then unpacks the package and compares its content to the validated stage. It trusts the test certificate temporarily in the current user's certificate store for the verification step and removes it afterward.
+The script fetches Microsoft BuildTools, creates `resources.pri` from the staged files and manifest, runs MakeAppx and SignTool, verifies the signature, then unpacks the package and compares its content to the validated stage. On a local Windows build, Windows may ask you to confirm temporary trust in the public test certificate. CI uses the disposable hosted runner's machine root store so verification can run unattended. The script removes the temporary trust entry by thumbprint during cleanup.
 
 ## Dependency provenance
 

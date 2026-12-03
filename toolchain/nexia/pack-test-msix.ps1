@@ -3,11 +3,20 @@
 param(
     [Parameter(Mandatory)][string]$Stage,
     [Parameter(Mandatory)][string]$Output,
-    [Parameter(Mandatory)][string]$Version
+    [Parameter(Mandatory)][string]$Version,
+    [switch]$HostedRunnerTrust
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+$trustStore = 'Cert:\CurrentUser\Root'
+if ($HostedRunnerTrust) {
+    if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'Machine trust is reserved for disposable GitHub-hosted runners.'
+    }
+    # The current-user Root store can show a modal confirmation in an unattended job.
+    $trustStore = 'Cert:\LocalMachine\Root'
+}
 $Stage = (Resolve-Path -LiteralPath $Stage).Path
 $Output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 if (Test-Path -LiteralPath $Output) {
@@ -48,12 +57,15 @@ try {
     $publicCert = Join-Path $result 'Nexia-PC-test.cer'
     Export-Certificate -Cert $cert -FilePath $publicCert | Out-Null
     & "$bin/signtool.exe" sign /sha1 $cert.Thumbprint /fd SHA256 $package
-    Import-Certificate -FilePath $publicCert -CertStoreLocation Cert:\CurrentUser\Root | Out-Null
+    Write-Host "Trusting the public test certificate in $trustStore"
+    Import-Certificate -FilePath $publicCert -CertStoreLocation $trustStore | Out-Null
     $trusted = $true
+    Write-Host 'Verifying the signed MSIX with SignTool'
     & "$bin/signtool.exe" verify /pa /v $package
 
     # Round-trip with Microsoft's unpacker before comparing the actual payload.
     $unpacked = Join-Path $work unpacked
+    Write-Host 'Unpacking the signed MSIX and comparing its payload'
     & "$bin/makeappx.exe" unpack /p $package /d $unpacked
     & python "$PSScriptRoot/check-payload.py" $payload $Version --compare $unpacked
     $hash = (Get-FileHash -Algorithm SHA256 $package).Hash.ToLowerInvariant()
@@ -62,7 +74,7 @@ try {
 } finally {
     if ($cert) {
         if ($trusted) {
-            Remove-Item -LiteralPath "Cert:\CurrentUser\Root\$($cert.Thumbprint)"
+            Remove-Item -LiteralPath (Join-Path $trustStore $cert.Thumbprint)
         }
         Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
     }
