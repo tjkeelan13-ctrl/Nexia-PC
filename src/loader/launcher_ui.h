@@ -2398,7 +2398,7 @@ static bool GhReadBundledBlob(const std::wstring& wname, std::vector<uint8_t>& o
 static std::wstring GhSteamExePath()
 {
     const std::wstring d = GhSteamRuntimeDir();
-    if (d.empty()) return std::wstring();
+    if (d.empty() || d == std::wstring(kDevRoot) + ghsteamrt::kDirectory) return {};
     const std::wstring p = d + L"steam.exe";
     return GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES ? std::wstring() : p;
 }
