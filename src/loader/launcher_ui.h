@@ -4896,13 +4896,15 @@ static void LuiDrawTitlePage(const LauncherItem& it, LuiTitleView& view, int pro
 }
 
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-// A new opt-in invalidates older workers. The lock protects the single
-// pending file and its send ticket. No network call holds the lock.
+#include "gh_crash_delivery.h"
 static std::atomic<uint64_t> g_luiCrashConsent{};
 static std::mutex g_luiCrashPendingMutex;
-static ghcollect::DeliverySlot g_luiCrashPending;
+static ghcollect::CrashOutbox g_luiCrashOutbox;
+static uint64_t g_luiCrashNextAttempt = 0;
+static std::atomic<uint64_t> g_luiActiveCrashAttempt{}, g_luiActiveCrashConsent{};
 static constexpr auto kLuiCrashConsentFile = L"NexiaCrashSharing.txt";
-static constexpr auto kLuiCrashPendingFile = L"NexiaCrashPending.bin";
+static constexpr auto kLuiCrashOutboxFile = L"NexiaCrashOutbox.bin";
+static constexpr auto kLuiCrashLegacyFile = L"NexiaCrashPending.bin";
 
 static uint64_t LuiCrashCollectionClock() noexcept
 {
@@ -4910,105 +4912,170 @@ static uint64_t LuiCrashCollectionClock() noexcept
     GetSystemTimeAsFileTime(&time);
     return (uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime;
 }
+static uint64_t LuiCrashNowSeconds() noexcept { return LuiCrashCollectionClock() / ghcollect::kFileTimeTicksPerSecond; }
 
 static bool LuiCrashCollectionAllowed(uint64_t consent) noexcept
 {
     return consent == g_luiCrashConsent.load() && ghcollect::ConsentActive(consent, LuiCrashCollectionClock());
 }
 
-static bool LuiRemoveCrashPending(const std::wstring& path)
+static bool LuiCrashAttemptAllowed(uint64_t attempt) noexcept
 {
-    const auto remove = [](const std::wstring& file) {
-        return DeleteFileW(file.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND;
-    };
-    const bool pendingRemoved = remove(path) || ghrepo::WriteFileAtomic(path, {});
-    return remove(path + L".tmp") && pendingRemoved;
+    const auto automatic = g_luiActiveCrashConsent.load();
+    return attempt && attempt == g_luiActiveCrashAttempt.load() && (!automatic || LuiCrashCollectionAllowed(automatic));
+}
+
+static std::string LuiNewCrashId()
+{
+    uint8_t random[16]{};
+    if (BCryptGenRandom(nullptr, random, sizeof(random), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return {};
+    random[6] = (random[6] & 0x0f) | 0x40;
+    random[8] = (random[8] & 0x3f) | 0x80;
+    constexpr char hex[] = "0123456789abcdef";
+    std::string id;
+    id.reserve(36);
+    for (unsigned i = 0; i < sizeof(random); ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) id += '-';
+        id += hex[random[i] >> 4];
+        id += hex[random[i] & 15];
+    }
+    return id;
+}
+
+static bool LuiSaveCrashOutbox(const std::string& bytes)
+{
+    return ghrepo::WriteFileAtomic(std::wstring(kLocalState) + kLuiCrashOutboxFile, bytes);
 }
 
 static void LuiCrashCollectionStart() noexcept
 {
     try {
+        const std::lock_guard lock(g_luiCrashPendingMutex);
         std::vector<uint8_t> data;
-        const uint64_t now = LuiCrashCollectionClock();
+        const uint64_t clock = LuiCrashCollectionClock(), now = clock / ghcollect::kFileTimeTicksPerSecond;
         if (ghrepo::ReadFileAll(std::wstring(kLocalState) + kLuiCrashConsentFile, data, 64) && !data.empty()) {
             const auto consent = ghcollect::ParseConsent({reinterpret_cast<const char*>(data.data()), data.size()});
-            if (ghcollect::ConsentActive(consent, now)) g_luiCrashConsent.store(consent);
+            if (ghcollect::ConsentActive(consent, clock)) g_luiCrashConsent.store(consent);
         }
-        const auto path = std::wstring(kLocalState) + kLuiCrashPendingFile;
-        if (ghrepo::ReadFileAll(path, data, ghcollect::kPendingBytes)) {
-            auto pending = ghcollect::DecodePending(data, g_luiCrashConsent.load(), now / ghcollect::kFileTimeTicksPerSecond);
-            if (pending) g_luiCrashPending.Replace(pending);
-            else LuiRemoveCrashPending(path);
-        } else {
-            LuiRemoveCrashPending(path);
+        const auto path = std::wstring(kLocalState) + kLuiCrashOutboxFile;
+        if (ghrepo::ReadFileAll(path, data, ghcollect::CrashOutbox::maxBytes)) {
+            if (g_luiCrashOutbox.Restore(data, g_luiCrashConsent.load(), now)) {
+                const auto clean = g_luiCrashOutbox.Encode();
+                const std::string_view original(reinterpret_cast<const char*>(data.data()), data.size());
+                if (clean != original) LuiSaveCrashOutbox(clean);
+            } else DeleteFileW(path.c_str());
+        }
+        const auto legacy = std::wstring(kLocalState) + kLuiCrashLegacyFile;
+        if (ghrepo::ReadFileAll(legacy, data, ghcollect::kPendingBytes)) {
+            const auto pending = ghcollect::DecodePending(data, g_luiCrashConsent.load(), now);
+            bool migrated = true;
+            if (pending) {
+                g_luiCrashOutbox.Observe(pending->report, {}, LuiNewCrashId(), true);
+                migrated = g_luiCrashOutbox.Queue(pending->consent, now, false, LuiSaveCrashOutbox);
+            }
+            if (migrated) DeleteFileW(legacy.c_str());
         }
         GhSetSessionSharingArmed(LuiCrashCollectionAllowed(g_luiCrashConsent.load()));
     } catch (...) {}
 }
 
+struct LuiCrashJob {
+    ghcollect::DeliveryRecord row;
+    uint64_t attempt;
+};
+
+// Called under the queue lock. Exactly one worker may own a request at a time.
+static bool LuiTakeCrashJob(LuiCrashJob& job)
+{
+    auto row = g_luiCrashOutbox.Begin(g_luiCrashConsent.load(), LuiCrashNowSeconds());
+    if (!row) return false;
+    job.row = std::move(*row);
+    job.attempt = ++g_luiCrashNextAttempt;
+    g_luiActiveCrashConsent.store(job.row.automaticConsent);
+    g_luiActiveCrashAttempt.store(job.attempt);
+    return true;
+}
+
 static DWORD WINAPI LuiCrashReportWorker(void* context)
 {
-    const std::unique_ptr<ghcollect::DeliverySlot::Attempt> job(static_cast<ghcollect::DeliverySlot::Attempt*>(context));
-    bool accepted = false;
-    try {
-        const auto& pending = job->pending;
-        const auto now = LuiCrashCollectionClock() / ghcollect::kFileTimeTicksPerSecond;
-        if (pending.Eligible(g_luiCrashConsent.load(), now)) {
-            auto body = ghsession::ToJson(pending.report);
-            accepted = ghcollect::Post(body, LuiCrashCollectionAllowed, pending.consent);
-        }
-    } catch (...) {}
-    try {
-        const std::lock_guard lock(g_luiCrashPendingMutex);
-        if (g_luiCrashPending.End(job->ticket, accepted))
-            LuiRemoveCrashPending(std::wstring(kLocalState) + kLuiCrashPendingFile);
-    } catch (...) {}
+    const std::unique_ptr<LuiCrashJob> job(static_cast<LuiCrashJob*>(context));
+    for (;;) {
+        ghcollect::HttpResponse response;
+        try {
+            const auto body = ghcollect::WithTrace(ghsession::ToJson(job->row.report), job->row.trace);
+            response = ghcollect::PostPrivate(ghcollect::kEndpoint.path, body, job->row.id, LuiCrashAttemptAllowed, job->attempt);
+        } catch (...) {}
+        try {
+            const std::lock_guard lock(g_luiCrashPendingMutex);
+            g_luiActiveCrashAttempt.store(0);
+            g_luiCrashOutbox.End(job->row.id, response.status, response.receipt, LuiSaveCrashOutbox);
+            if (!LuiTakeCrashJob(*job)) break;
+        } catch (...) { break; }
+    }
     return 0;
+}
+
+static void LuiDispatchCrashJobs()
+{
+    auto job = std::make_unique<LuiCrashJob>();
+    if (!LuiTakeCrashJob(*job)) return;
+    auto* raw = job.release();
+    if (HANDLE worker = CreateThread(nullptr, 0, &LuiCrashReportWorker, raw, 0, nullptr)) {
+        CloseHandle(worker);
+        return;
+    }
+    job.reset(raw);
+    g_luiActiveCrashAttempt.store(0);
+    g_luiCrashOutbox.End(job->row.id, 0, {}, LuiSaveCrashOutbox);
+}
+
+static void LuiCrashCollectionObserve(const ghsession::Result& result, const ghcollect::Trace& trace, bool replay)
+{
+    if (!ghcollect::Reportable(result)) return;
+    const std::lock_guard lock(g_luiCrashPendingMutex);
+    const auto now = LuiCrashNowSeconds();
+    g_luiCrashOutbox.Observe(result, trace, LuiNewCrashId(), replay);
+    const auto consent = g_luiCrashConsent.load();
+    if (LuiCrashCollectionAllowed(consent) && ghcollect::Pending{consent, result}.Eligible(consent, now))
+        g_luiCrashOutbox.Queue(consent, now, false, LuiSaveCrashOutbox);
+    LuiDispatchCrashJobs();
+}
+
+// Invoked once per completed live incident, before teardown. Offline and one-shot
+// users can inspect the local outcome and explicitly send it later in the same run.
+static void LuiCrashCollectionObserved(const ghsession::Result& result) noexcept
+{
+    try { LuiCrashCollectionObserve(result, GhSnapshotCrashTrace(result), false); } catch (...) {}
 }
 
 static void LuiCrashCollectionAfterSession() noexcept
 {
-    const auto consent = g_luiCrashConsent.load();
-    if (!LuiCrashCollectionAllowed(consent)) return;
     try {
-        const auto last = GhLastSessionOutcome();
-        const auto now = LuiCrashCollectionClock() / ghcollect::kFileTimeTicksPerSecond;
-        const auto path = std::wstring(kLocalState) + kLuiCrashPendingFile;
+        if (const auto last = GhLastSessionOutcome()) LuiCrashCollectionObserve(*last, {}, true);
         const std::lock_guard lock(g_luiCrashPendingMutex);
-        if (g_luiCrashPending.PendingExpired(consent, now)) {
-            g_luiCrashPending.Replace(std::nullopt);
-            LuiRemoveCrashPending(path);
-        }
-        if (last) {
-            const ghcollect::Pending candidate{consent, *last};
-            if (candidate.Eligible(consent, now)) {
-                // Save first, so a restart can recover this report after
-                // claiming removes eligibility from the source checkpoint.
-                if (!g_luiCrashPending.HasNewerOrSame(candidate)) {
-                    if (!ghrepo::WriteFileAtomic(path, ghcollect::EncodePending(candidate))) return;
-                    g_luiCrashPending.Replace(candidate);
-                }
-                if (!GhClaimLastSessionForSharing()) return;
-            }
-        }
-        auto job = std::make_unique<ghcollect::DeliverySlot::Attempt>();
-        if (const auto attempt = g_luiCrashPending.Begin(consent, now)) {
-            *job = *attempt;
-            const auto raw = job.release();
-            if (const HANDLE worker = CreateThread(nullptr, 0, &LuiCrashReportWorker, raw, 0, nullptr)) {
-                CloseHandle(worker);
-                return;
-            }
-            delete raw;
-            g_luiCrashPending.End(attempt->ticket, false);
-        }
+        LuiDispatchCrashJobs(); // includes journaled one-shot requests from before an interrupted upload
+    } catch (...) {}
+}
+
+static ghcollect::DeliveryView LuiCrashDeliverySnapshot() noexcept
+{
+    try {
+        const std::lock_guard lock(g_luiCrashPendingMutex);
+        return g_luiCrashOutbox.View(LuiCrashNowSeconds());
+    } catch (...) { return {ghcollect::DeliveryState::StorageError, {}}; }
+}
+
+static void LuiSendLatestCrash() noexcept
+{
+    try {
+        const std::lock_guard lock(g_luiCrashPendingMutex);
+        if (g_luiCrashOutbox.Queue(g_luiCrashConsent.load(), LuiCrashNowSeconds(), true, LuiSaveCrashOutbox))
+            LuiDispatchCrashJobs();
     } catch (...) {}
 }
 
 static bool LuiSaveCrashConsent(bool enable) noexcept
 {
-    // Change the live gate first when turning sharing off. A failed disk write
-    // must not leave this process uploading.
     if (!enable) {
         g_luiCrashConsent.store(0);
         GhSetSessionSharingArmed(false);
@@ -5017,11 +5084,13 @@ static bool LuiSaveCrashConsent(bool enable) noexcept
         const auto path = std::wstring(kLocalState) + kLuiCrashConsentFile;
         if (!enable) {
             const std::lock_guard lock(g_luiCrashPendingMutex);
-            g_luiCrashPending.Replace(std::nullopt);
-            const bool pendingRemoved = LuiRemoveCrashPending(std::wstring(kLocalState) + kLuiCrashPendingFile);
+            if (g_luiCrashOutbox.SendingAutomatic()) g_luiActiveCrashAttempt.store(0);
+            const bool queued = g_luiCrashOutbox.RevokeAutomatic(LuiSaveCrashOutbox);
+            const auto old = std::wstring(kLocalState) + kLuiCrashLegacyFile;
+            const bool removed = DeleteFileW(old.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND || ghrepo::WriteFileAtomic(old, {});
             const bool saved = DeleteFileW(path.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND ||
                                ghrepo::WriteFileAtomic(path, "off\n");
-            return saved && pendingRemoved;
+            return saved && queued && removed;
         }
         const uint64_t consent = LuiCrashCollectionClock();
         if (!consent || !ghrepo::WriteFileAtomic(path, "nexia.crash-sharing/1\n" + std::to_string(consent) + '\n'))
@@ -5029,9 +5098,7 @@ static bool LuiSaveCrashConsent(bool enable) noexcept
         g_luiCrashConsent.store(consent);
         GhSetSessionSharingArmed(true);
         return true;
-    } catch (...) {
-        return false;
-    }
+    } catch (...) { return false; }
 }
 
 static void LuiCrashCollectionSettings(std::atomic<ULONGLONG>* crashHeartbeat)
