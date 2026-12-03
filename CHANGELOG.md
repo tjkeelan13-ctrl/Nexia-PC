@@ -2,6 +2,11 @@
 
 ## Experimental integration builds
 
+- The launcher reacquires a controller after disconnect or a failed Windows Gaming Input read. Installed has a clean empty state and shows dimmed, selectable tiles for queued and active games.
+- Steam can install two games at once, retain up to 16 active or queued requests, and continue transferring during gameplay inside Nexia. The progress screen returns to the library after verified completion. File counts exclude directory records, overlapping depots keep their selected payload, and failed installs stay resumable.
+- Owned Steam title pages offer scrollable descriptions, player review summaries and trailers where Steam supplies them. The dashboard and progress screens have larger text, patterned panels and layouts checked at 720p and 1080p.
+- The native x86 runner resolves nested ordinal imports and drains outstanding audio callbacks before releasing guest memory. Private crash summaries can now distinguish missing-import families and the component involved in certain x64 read faults. The reported Half-Life and Geometry Dash failures remain open. [Hardware evidence](COMPATIBILITY.md#half-life-session-end-report)
+
 - Steam sign-in, the owned library and the optional in-game runtime share one Steam package entry. Play checks the installed runtime and its pinned files when a Steam title is selected.
 - Steam transfers can continue during gameplay. The dashboard and the in-game guide share one download worker, the active account and the partial install on disk.
 - Nexia PC now has its own Xbox tile and app name. Focused launcher controls and mouse hover use short animations that respect reduced motion. The GitHub landing page credits the original Greenhouse project.
