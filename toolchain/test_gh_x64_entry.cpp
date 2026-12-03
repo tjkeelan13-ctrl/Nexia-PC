@@ -62,13 +62,49 @@ static void CheckDiagnosticReads()
     assert(GetLastError() == ERROR_ALREADY_EXISTS);
     assert(VirtualProtect(pages, page, PAGE_EXECUTE_READ | PAGE_GUARD, &old));
     assert(!ghentry::CopyCodeBytes(edge, out, sizeof(out)));
+    uintptr_t word = 99;
+    assert(!ghentry::ReadDiagnosticWord(edge + 1, 0, word)); // NOACCESS
+    assert(!ghentry::ReadDiagnosticWord(reinterpret_cast<uintptr_t>(pages), 0, word)); // guard
     MEMORY_BASIC_INFORMATION after{};
     assert(VirtualQuery(pages, &after, sizeof(after)) && (after.Protect & PAGE_GUARD));
+    assert(VirtualProtect(pages, page, PAGE_READONLY, &old));
+    assert(!ghentry::ReadDiagnosticWord(edge, 0, word)); // crosses the readable region
+    assert(!ghentry::ReadDiagnosticWord(UINTPTR_MAX - 3, 8, word));
+    assert(!ghentry::ReadDiagnosticWord(0, 0, word) && word == 99);
     assert(VirtualFree(pages, 0, MEM_RELEASE));
 
     // Resolve a Windows import only when its real unwind entry owns the site.
     const void* fn = reinterpret_cast<const void*>(&Raise);
     assert(ghentry::FunctionStart(static_cast<const uint8_t*>(fn) + 1) == fn);
+}
+
+static void CheckDiagnosticWordCopies()
+{
+    uintptr_t values[] = {11, 42};
+    const auto base = reinterpret_cast<uintptr_t>(values);
+    for (bool success : {false, true}) {
+        for (SIZE_T count : {SIZE_T{0}, sizeof(uintptr_t) - 1, sizeof(uintptr_t)}) {
+            uintptr_t result = 99;
+            bool called = false;
+            const auto read = [&](HANDLE process, LPCVOID source, LPVOID dest, SIZE_T size, SIZE_T* copied) {
+                called = true;
+                assert(process == GetCurrentProcess() && source == &values[1] && size == sizeof(result));
+                memcpy(dest, source, count);
+                *copied = count;
+                SetLastError(ERROR_PARTIAL_COPY);
+                return success;
+            };
+            const bool complete = success && count == sizeof(result);
+            SetLastError(ERROR_ALREADY_EXISTS);
+            assert(ghentry::ReadDiagnosticWord(base, sizeof(result), result, read) == complete);
+            assert(GetLastError() == ERROR_ALREADY_EXISTS && called);
+            assert(result == (complete ? 42 : 99));
+        }
+    }
+    uintptr_t result = 0;
+    SetLastError(ERROR_ALREADY_EXISTS);
+    assert(ghentry::ReadDiagnosticWord(base, sizeof(result), result) && result == 42);
+    assert(GetLastError() == ERROR_ALREADY_EXISTS);
 }
 
 static void CheckMappedCookie()
@@ -152,6 +188,7 @@ int wmain(int argc, wchar_t** argv)
 {
     CheckRetirement();
     CheckDiagnosticReads();
+    CheckDiagnosticWordCopies();
     CheckMappedCookie();
     if (argc > 1) {
         HMODULE probe = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);

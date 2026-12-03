@@ -49246,20 +49246,12 @@ struct GhGsRec {
     uint64_t stored, calc; BYTE has;
 };
 
-// #202. Read one qword out of a thread's stack, or refuse. Two things have to
-// be true and neither can be left to the caller's && chain: the address must lie
-// wholly inside the window, and the load must not happen unless it does. Written
-// as a noinline function with its own __try so the optimizer cannot hoist the
-// load above the test -- cell B202 died on exactly that, a load issued at
-// fb+0x1F8 while the compare that would have rejected it was still pending, one
-// qword past a dstoragecore thread's StackBase.
+// #202. Only sample complete words inside the walked stack's bounds.
 static __declspec(noinline) bool GhReadStackU64(DWORD64 at, DWORD64 lo, DWORD64 hi,
                                                 uint64_t* out)
 {
-    if (at < lo || at + 8 > hi || at + 8 < at) return false;
-    __try { *out = *(const volatile uint64_t*)(uintptr_t)at; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-    return true;
+    if (at < lo || at >= hi || hi - at < sizeof(*out)) return false;
+    return ghentry::ReadDiagnosticWord(at, 0, *out);
 }
 
 static int GhGsCollect(const CONTEXT* start, GhGsRec* out, int cap)
@@ -49318,8 +49310,8 @@ static int GhGsCollect(const CONTEXT* start, GhGsRec* out, int cap)
                 // Same leaf rule as GhCaptureStack: no unwind info, so [rsp] is
                 // the return address. True for our stubs and for the guest's
                 // hand-written failure thunk at GUEST+0x440C50.
-                DWORD64 ra = *(DWORD64*)ctx.Rsp;
-                if (!ra) break;
+                DWORD64 ra = 0;
+                if (!GhReadStackU64(ctx.Rsp, lo, hi, &ra) || !ra) break;
                 ctx.Rip = ra; ctx.Rsp += 8;
             } else {
                 PVOID hd = nullptr; DWORD64 est = 0;
@@ -50368,8 +50360,8 @@ static LONG CrashObserverVehInner(EXCEPTION_POINTERS* ep)
     GhLogFaultBytes("  insn", c->Rip, 16);
     if (c->Rip >= 32) GhLogFaultBytes("  pre", c->Rip - 32, 32);
     uintptr_t ret = 0;
-    if (!SafeQword((uintptr_t)c->Rsp, &ret)) ret = 0;   // clang 23: no __try beside std::string
-    Diag("  ret=" + NameForCodeAddr(ret));
+    if (ghentry::ReadDiagnosticWord(c->Rsp, 0, ret)) Diag("  ret=" + NameForCodeAddr(ret));
+    else Diag("  ret=unreadable");
     // A register dump names the instruction; only the stack names the CALL. The
     // driver reaches its command-recording code through a DDI function table, so
     // there is no static caller to find -- the chain D3D12Core -> umd12ddi and the
@@ -50412,20 +50404,22 @@ static LONG CrashObserverVehInner(EXCEPTION_POINTERS* ep)
         uintptr_t a6 = 0;
         for (auto& sl : kSlots){
             uintptr_t v = 0;
-            if (!SafeQword(R + sl.off, &v)){ Diag(std::string("    ") + sl.n + " unreadable"); continue; }
+            if (!ghentry::ReadDiagnosticWord(c->Rbp, 0x158 + sl.off, v)){
+                Diag(std::string("    ") + sl.n + " unreadable"); continue;
+            }
             Diag(std::string("    ") + sl.n + " = " + Hex((uint64_t)v));
             if (sl.off == 0x30) a6 = v;
         }
         if (a6 >= 0x10000){
             uintptr_t tag = 0;
-            if (SafeQword(a6 + 0x20, &tag))
+            if (ghentry::ReadDiagnosticWord(a6, 0x20, tag))
                 Diag("    a6+0x20 dword = " + Hex((uint32_t)tag) +
                      "  tag=(>>11)&7 = " + std::to_string((unsigned)((tag >> 11) & 7)) +
                      "  (r14 is null for every value except 4)");
             std::string d;
             for (int k = 0; k < 18; ++k){
                 uintptr_t v = 0;
-                d += " " + (SafeQword(a6 + (uintptr_t)k * 8, &v) ? Hex((uint64_t)v) : std::string("??"));
+                d += " " + (ghentry::ReadDiagnosticWord(a6, (uintptr_t)k * 8, v) ? Hex((uint64_t)v) : std::string("??"));
                 if ((k & 3) == 3){ Diag("    a6+" + Hex((uint32_t)((k - 3) * 8)) + d); d.clear(); }
             }
             if (!d.empty()) Diag("    a6+0x80" + d);
@@ -50455,14 +50449,15 @@ static LONG CrashObserverVehInner(EXCEPTION_POINTERS* ep)
                 continue;
             }
             uintptr_t lo = 0, hi = 0;
-            if (!SafeQword(a.v, &lo)) { Diag(std::string("  [") + a.n + "] unreadable"); continue; }
-            SafeQword(a.v + 8, &hi);
+            if (!ghentry::ReadDiagnosticWord(a.v, 0, lo)) { Diag(std::string("  [") + a.n + "] unreadable"); continue; }
+            const bool haveHi = ghentry::ReadDiagnosticWord(a.v, sizeof(lo), hi);
             std::string extra;
             // A vtable pointer lands in a module; an IID does not. Naming it when
             // it does is what turns this dump into "which proxy object is this".
             std::string sym = NameForCodeAddr(lo);
             if (sym.find('+') != std::string::npos) extra = " -> " + sym;
-            Diag(std::string("  [") + a.n + "]=" + Hex((uint64_t)lo) + " " + Hex((uint64_t)hi) + extra);
+            Diag(std::string("  [") + a.n + "]=" + Hex((uint64_t)lo) + " " +
+                 (haveHi ? Hex((uint64_t)hi) : "??") + extra);
         }
     }
     GhAdapterAudit("VEH");
