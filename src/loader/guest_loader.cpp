@@ -38854,7 +38854,7 @@ static void ApplyMouseSample(unsigned buttons, short dx, short dy, short wheel)
 #ifdef GH_LAUNCHER
 static void OverlayPollChord()
 {
-    if (!g_guestRunning || !g_guestInputReady.load()) return;
+    if (!g_guestRunning) return;
     WORD b;
     { std::lock_guard<std::mutex> lk(g_padMutex); b = g_padState.wButtons; }
     static WORD prev = 0;
@@ -38869,7 +38869,7 @@ static void OverlayPollChord()
             g_ovlConfirm = false;
             g_ovlChordClosed = true;
         }
-        if (g_overlayOpen) GhInputReleaseAll();
+        if (g_overlayOpen && g_guestInputReady.load()) GhInputReleaseAll();
         Diag(g_overlayOpen ? "OVERLAY open (Start+Back)" : "OVERLAY close (Start+Back)");
     }
 }

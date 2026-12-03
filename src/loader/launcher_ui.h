@@ -6467,10 +6467,18 @@ static void OverlayTick()
     static ghinput::MenuController inputHubController;
     static ghinput::MenuBindings inputHubBindings;
     const bool showRoster = g_nexiaPadRosterEnabled.load(std::memory_order_relaxed);
-    if (!g_guestRunning || !g_guestInputReady.load()) {
+    if (!g_guestRunning) {
         if (showRoster) g_nexiaPadAssignmentOpen.store(false, std::memory_order_relaxed);
         wasOpen = false; inputHubActive = false;
         return;
+    }
+    // Leave Quit and Downloads available while a worker resolves its title and
+    // loads the profile. Only the input-editing screens need the published data.
+    const bool inputReady = g_guestInputReady.load();
+    if (!inputReady && g_ovlPage>=kOvlInputHub && g_ovlPage<=kOvlBind) {
+        g_ovlPage = kOvlMenu;
+        g_ovlRename = false;
+        g_ovlDelAsk = false;
     }
     if (g_ovlChordClosed) {
         g_ovlChordClosed = false;
@@ -6908,8 +6916,10 @@ static void OverlayTick()
         g_ovlDirty = true;
     }
     if (pressed & XINPUT_GAMEPAD_A) {
-        if (g_ovlSel == 0) OverlaySetRemap(!g_kmRemapOn);
-        else if (g_ovlSel == 1) {
+        if (g_ovlSel == 0) {
+            if (inputReady) OverlaySetRemap(!g_kmRemapOn);
+        } else if (g_ovlSel == 1) {
+            if (!inputReady) return;
             g_ovlPage = kOvlInputHub;
             g_ovlHubSel = 0;
             g_ovlDirty = true;
