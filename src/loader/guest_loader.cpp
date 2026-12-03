@@ -71,6 +71,7 @@
 #include "gh_diagnostics.h"
 #include "gh_session_outcome.h"
 #include "gh_x64_entry.h"
+#include "gh_guest_quiescence.h"
 #include "gh_read_fault.h"
 #include <optional>
 #include "gh_injected_messages.h"
@@ -4603,24 +4604,13 @@ static DWORD WINAPI GuestThreadStub(LPVOID p)
 // asked for eight workers and got one, or a CreateThread that failed, both show
 // up here -- and both look identical from the outside otherwise.
 static volatile LONG g_guestThreadN = 0;
-// §56: every thread the guest asked for, by id, so a guest exit can freeze exactly
-// these before its image is freed. The heuristics in SuspendLeftoverGuestThreads
-// only knew OS-loaded modules; an Unreal game's threads start in the exe we map
-// ourselves and were never found (RV: guest_threads_suspend skipped, then four
-// threads faulting in the freed image).
-static std::vector<DWORD> g_guestTids;
-static SRWLOCK            g_guestTidLock = SRWLOCK_INIT;
-static void GhNoteGuestTid(DWORD tid)
-{
-    if (!tid) return;
-    AcquireSRWLockExclusive(&g_guestTidLock);
-    g_guestTids.push_back(tid);
-    ReleaseSRWLockExclusive(&g_guestTidLock);
-}
+static ghthread::GuestStarts g_guestStarts;
 static HANDLE WINAPI Bed_CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack,
                                       LPTHREAD_START_ROUTINE fn, LPVOID arg,
                                       DWORD flags, LPDWORD tid)
 {
+    ghthread::GuestStarts::Start start(g_guestStarts);
+    if (!start) { SetLastError(ERROR_SHUTDOWN_IN_PROGRESS); return nullptr; }
     LONG  n = InterlockedIncrement(&g_guestThreadN);
     DWORD id = 0;
     HANDLE h;
@@ -4633,7 +4623,7 @@ static HANDLE WINAPI Bed_CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack,
     }
     DWORD e = h ? 0 : GetLastError();
     if (tid) *tid = id;
-    if (h) GhNoteGuestTid(id);
+    if (h) g_guestStarts.Note(h, id);
     Diag("GUESTTHREAD #" + std::to_string(n) + " fn=" + NameForCodeAddr((uintptr_t)fn) +
          " stack=" + Hex((uint64_t)stack) + " flags=" + Hex((uint32_t)flags) +
          (h ? " -> tid=" + std::to_string(id)
@@ -4654,13 +4644,15 @@ static FARPROC GhUcrtProc(const char* name)
 static uintptr_t __cdecl Bed_beginthreadex(void* sa, unsigned stack, unsigned (__stdcall* fn)(void*),
                                            void* arg, unsigned flags, unsigned* tid)
 {
+    ghthread::GuestStarts::Start start(g_guestStarts);
+    if (!start) { errno = EAGAIN; return 0; }
     static auto real = (GhBeginThreadExFn)GhUcrtProc("_beginthreadex");
     if (!real){ errno = EINVAL; return 0; }
     unsigned id = 0;
     const uintptr_t h = real(sa, stack, fn, arg, flags, &id);
     if (tid) *tid = id;
     if (h){
-        GhNoteGuestTid(id);
+        g_guestStarts.Note((HANDLE)h, id);
         const LONG n = InterlockedIncrement(&g_guestThreadN);
         Diag("GUESTTHREAD #" + std::to_string(n) + " crt fn=" + NameForCodeAddr((uintptr_t)fn) +
              " -> tid=" + std::to_string(id));
@@ -4669,12 +4661,14 @@ static uintptr_t __cdecl Bed_beginthreadex(void* sa, unsigned stack, unsigned (_
 }
 static uintptr_t __cdecl Bed_beginthread(void (__cdecl* fn)(void*), unsigned stack, void* arg)
 {
+    ghthread::GuestStarts::Start start(g_guestStarts);
+    if (!start) { errno = EAGAIN; return (uintptr_t)-1; }
     static auto real = (GhBeginThreadFn)GhUcrtProc("_beginthread");
     if (!real){ errno = EINVAL; return (uintptr_t)-1; }
     const uintptr_t h = real(fn, stack, arg);
     // _beginthread's handle closes itself when the thread ends, so the id may
     // already be gone; a thread that has ended needs no freezing.
-    if (h && h != (uintptr_t)-1) GhNoteGuestTid(GetThreadId((HANDLE)h));
+    if (h && h != (uintptr_t)-1) g_guestStarts.Note((HANDLE)h, 0);
     return h;
 }
 
@@ -51590,6 +51584,7 @@ static void SnapshotHostThreads()
             if (te.th32OwnerProcessID == pid)
                 g_hostThreadSnap.push_back(te.th32ThreadID);
         } while (Thread32Next(snap, &te));
+        if (GetLastError() != ERROR_NO_MORE_FILES) g_hostThreadSnap.clear();
     }
     CloseHandle(snap);
     Diag("STAGE=host_thread_snap n=" + std::to_string(g_hostThreadSnap.size()));
@@ -52208,25 +52203,6 @@ static void DiagGuestBacktrace(const char* who)
         Diag("  BT#" + std::to_string(i) + " " + NameForCodeAddr((uintptr_t)fr[i]));
 }
 
-static bool ReadTebStack(void* teb, uintptr_t* baseOut, uintptr_t* limitOut)
-{
-    uintptr_t b = 0, l = 0;
-    __try {
-        b = *(uintptr_t*)((BYTE*)teb + 0x08);
-        l = *(uintptr_t*)((BYTE*)teb + 0x10);
-    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-    *baseOut = b; *limitOut = l;
-    return true;
-}
-static bool StackWord(uintptr_t addr, uintptr_t* out)
-{
-    uintptr_t v = 0;
-    __try { v = *(uintptr_t*)addr; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-    *out = v;
-    return true;
-}
-
 // Why a leftover thread is the last game's, or nullptr. A raw read of its LIVE
 // stack, [RSP, StackBase), counting only words that point into the game's code:
 // return addresses, not data. The dead area below RSP holds stale values from
@@ -52236,37 +52212,40 @@ static bool StackWord(uintptr_t addr, uintptr_t* out)
 // the call always failed, and the scan never ran.)
 struct GhThreadBasicInfo { LONG ExitStatus; PVOID TebBaseAddress; PVOID UniqueProcess; PVOID UniqueThread;
                            ULONG_PTR AffinityMask; LONG Priority; LONG BasePriority; };
-static const char* ThreadTouchesLastGame(HANDLE h)
+using GhThreadQuery = LONG (WINAPI *)(HANDLE, int, void*, ULONG, ULONG*);
+static ghthread::Inspection ThreadTouchesLastGame(HANDLE h, GhThreadQuery query)
 {
-    typedef LONG (WINAPI *NtQIT)(HANDLE, int, void*, ULONG, ULONG*);
-    static NtQIT ntqit = nullptr;
-    if (!ntqit) {
-        HMODULE ntdll = GetModuleHandleA("ntdll.dll");
-        ntqit = ntdll ? (NtQIT)GetProcAddress(ntdll, "NtQueryInformationThread") : nullptr;
-    }
     CONTEXT ctx{}; ctx.ContextFlags = CONTEXT_CONTROL;
-    const bool haveCtx = GetThreadContext(h, &ctx) != 0;
-    if (haveCtx && PtrInLastGame((uintptr_t)ctx.Rip)) return "rip";
-    if (!ntqit) return nullptr;
+    const bool haveCtx = GetThreadContext(h, &ctx) != FALSE;
+    if (haveCtx && PtrInLastGame(ctx.Rip)) return {true, "rip"};
+    if (!query) return {};
     void* start = nullptr;
-    if (ntqit(h, 9 /*ThreadQuerySetWin32StartAddress*/, &start, sizeof(start), nullptr) == 0
-        && start && PtrInLastGame((uintptr_t)start))
-        return "start";
+    const bool haveStart = query(h, 9 /*ThreadQuerySetWin32StartAddress*/, &start, sizeof(start), nullptr) == 0;
+    if (haveStart && start && PtrInLastGame(reinterpret_cast<uintptr_t>(start))) return {true, "start"};
     GhThreadBasicInfo tbi{};
     static_assert(sizeof(GhThreadBasicInfo) == 48, "THREAD_BASIC_INFORMATION is 48 bytes on x64");
-    if (!haveCtx || ntqit(h, 0 /*ThreadBasicInformation*/, &tbi, sizeof(tbi), nullptr) != 0 || !tbi.TebBaseAddress)
-        return nullptr;
-    uintptr_t stackBase = 0, stackLimit = 0;
-    if (!ReadTebStack(tbi.TebBaseAddress, &stackBase, &stackLimit)) return nullptr;
-    uintptr_t lo = (uintptr_t)ctx.Rsp & ~(uintptr_t)7;
-    if (lo < stackLimit || lo >= stackBase) return nullptr;
-    const uintptr_t hi = (stackBase - lo > 0x10000) ? lo + 0x10000 : stackBase;   // 64 KB of frames
-    for (uintptr_t a = lo; a + sizeof(uintptr_t) <= hi; a += sizeof(uintptr_t)) {
-        uintptr_t v = 0;
-        if (!StackWord(a, &v)) break;
-        if (PtrInLastGameCode(v)) return "stack";
+    if (!haveCtx || query(h, 0 /*ThreadBasicInformation*/, &tbi, sizeof(tbi), nullptr) != 0 || !tbi.TebBaseAddress)
+        return {};
+    NT_TIB tib{};
+    SIZE_T bytes = 0;
+    const HANDLE self = GetCurrentProcess();
+    if (!ReadProcessMemory(self, tbi.TebBaseAddress, &tib, sizeof(tib), &bytes) || bytes != sizeof(tib))
+        return {};
+    const auto base = reinterpret_cast<uintptr_t>(tib.StackBase);
+    uintptr_t lo = ctx.Rsp & ~uintptr_t(7);
+    if (lo < reinterpret_cast<uintptr_t>(tib.StackLimit) || lo >= base) return {};
+    const size_t length = (std::min)(base - lo, uintptr_t(0x10000));   // 64 KB of live frames
+    const uintptr_t hi = lo + length - length % sizeof(uintptr_t);
+    uintptr_t words[128];
+    while (lo < hi) {
+        const size_t block = (std::min)(hi - lo, sizeof(words));
+        if (!ReadProcessMemory(self, reinterpret_cast<void*>(lo), words, block, &bytes) || bytes != block)
+            return {};
+        for (size_t i = 0; i < block / sizeof(uintptr_t); ++i)
+            if (PtrInLastGameCode(words[i])) return {true, "stack"};
+        lo += block;
     }
-    return nullptr;
+    return {haveStart, nullptr};
 }
 
 // The freeze must not catch a thread inside a lock this process still needs: the
@@ -52296,69 +52275,69 @@ static DWORD WINAPI GhFreezeProbe(LPVOID)
 // created are frozen by id (§56); any other thread born during the session is
 // tested by ThreadTouchesLastGame. Nothing between the first SuspendThread and the
 // probe allocates or logs: a frozen thread may own the heap or the diag.
-static void SuspendLeftoverGuestThreads()
+static bool SuspendLeftoverGuestThreads()
 {
-    std::vector<DWORD> tids;
-    AcquireSRWLockShared(&g_guestTidLock);
-    tids = g_guestTids;
-    ReleaseSRWLockShared(&g_guestTidLock);
-    if (g_guestWorkerTid) tids.push_back(g_guestWorkerTid);   // an overlay quit leaves it in guest code
-    if (g_hostThreadSnap.empty() || (g_lastGameRanges.empty() && tids.empty())) {
-        Diag("STAGE=guest_threads_suspend skipped");
-        return;
-    }
+    if (!g_guestStarts.CloseStarts()) return false;
+    if (g_lastGameRanges.empty() && !g_guestStarts.OwnsLive(0)) return true;
+    if (g_hostThreadSnap.empty()) return false;
     const DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
-    struct Cand { DWORD tid; HANDLE h; const char* why; };
-    std::vector<Cand> cands;
+    std::vector<ghthread::ExitCandidate> cands;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) {
         Diag("STAGE=guest_threads_suspend snap fail err=" + Hex(GetLastError()));
-        return;
+        return false;
     }
     THREADENTRY32 te{}; te.dwSize = sizeof(te);
     int skipped = 0;
-    if (Thread32First(snap, &te)) {
+    bool complete = Thread32First(snap, &te) != FALSE;
+    if (complete) {
         do {
             if (te.th32OwnerProcessID != pid) continue;
+            const bool created = g_guestStarts.OwnsLive(te.th32ThreadID);
             if (te.th32ThreadID == self || (g_uiThreadId && te.th32ThreadID == g_uiThreadId) ||
-                IsSnapshottedHostThread(te.th32ThreadID)) { ++skipped; continue; }
-            HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION | THREAD_GET_CONTEXT,
+                (!created && IsSnapshottedHostThread(te.th32ThreadID))) { ++skipped; continue; }
+            HANDLE h = OpenThread(SYNCHRONIZE | THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION | THREAD_GET_CONTEXT,
                                   FALSE, te.th32ThreadID);
-            if (h) cands.push_back({ te.th32ThreadID, h, nullptr });
+            if (h) {
+                const DWORD owner = GetProcessIdOfThread(h);
+                if (owner != pid) {
+                    if (!owner) complete = false;
+                    CloseHandle(h);
+                    continue;
+                }
+                // Check after opening too: the snapshotted worker could have
+                // exited and its numeric ID been recycled by another thread.
+                cands.push_back({te.th32ThreadID, h, created && g_guestStarts.OwnsLive(te.th32ThreadID)});
+            } else if (GetLastError() != ERROR_INVALID_PARAMETER) { // a thread can exit after the snapshot
+                complete = false;
+            }
         } while (Thread32Next(snap, &te));
+        if (GetLastError() != ERROR_NO_MORE_FILES) complete = false;
     }
     CloseHandle(snap);
 
-    int froze = 0, attempt = 0;
-    for (; attempt < 12; ++attempt){
-        froze = 0;
-        for (auto& c : cands){
-            c.why = nullptr;
-            if (SuspendThread(c.h) == (DWORD)-1) continue;
-            bool mine = false;
-            for (DWORD t : tids) if (t == c.tid){ mine = true; break; }
-            c.why = mine ? "created" : ThreadTouchesLastGame(c.h);
-            if (c.why) ++froze; else ResumeThread(c.h);
-        }
-        if (!froze) break;
-        HANDLE pr = CreateThread(nullptr, 0, &GhFreezeProbe, nullptr, 0, nullptr);
-        const bool clear = pr && WaitForSingleObject(pr, 300) == WAIT_OBJECT_0;
-        if (pr) CloseHandle(pr);           // a stuck probe finishes once its lock is thawed
-        if (clear) break;
-        for (auto& c : cands) if (c.why) ResumeThread(c.h);
-        Sleep(15 + 10 * attempt);
-    }
-    const bool ok = attempt < 12;
+    // Resolve the OS query before suspending anyone. A suspended thread might
+    // own the loader lock used by GetModuleHandle or GetProcAddress.
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto query = ntdll ? reinterpret_cast<GhThreadQuery>(GetProcAddress(ntdll, "NtQueryInformationThread")) : nullptr;
+    const auto inspect = [query](HANDLE h) { return ThreadTouchesLastGame(h, query); };
+    ghthread::FreezeResult result{};
+    if (complete) result = ghthread::FreezeForUnmap(cands, inspect, [] {
+        HANDLE probe = CreateThread(nullptr, 0, &GhFreezeProbe, nullptr, 0, nullptr);
+        const bool clear = probe && WaitForSingleObject(probe, 300) == WAIT_OBJECT_0;
+        if (probe) CloseHandle(probe);
+        return clear;
+    }, [](unsigned attempt) { Sleep(15 + 10 * (attempt - 1)); });
     int said = 0;
-    for (auto& c : cands){
-        if (ok && c.why && ++said <= 64)
-            Diag("STAGE=guest_thread_frozen tid=" + std::to_string((unsigned long)c.tid) + " why=" + c.why);
-        CloseHandle(c.h);
+    for (const auto& c : cands) {
+        if (result.safe && c.held && ++said <= 64)
+            Diag("STAGE=guest_thread_frozen tid=" + std::to_string(c.tid) + " why=" + c.held);
+        CloseHandle(c.handle);
     }
-    if (!ok) froze = 0;
-    Diag("STAGE=guest_threads_suspended n=" + std::to_string(froze) +
-         " skipped=" + std::to_string(skipped + (int)cands.size() - froze) +
-         " tries=" + std::to_string(ok ? attempt + 1 : attempt) + (ok ? "" : " GAVE_UP (all thawed)"));
+    Diag("STAGE=guest_threads_suspended n=" + std::to_string(result.held) +
+         " skipped=" + std::to_string(skipped + cands.size() - result.held) +
+         " tries=" + std::to_string(result.attempts) + (result.safe ? "" : " restart required"));
+    return result.safe;
 }
 
 // The guest's own vectored handlers, removed once its threads are frozen and
@@ -52430,16 +52409,21 @@ static void FlushGuestImageOnly();   // fwd: below, with UnmapGuestImage
 // (FinishGuestSession), while every other thread of the game was still running.
 // An Unreal game's threads then faulted in the freed image (RV There Yet?: four
 // at one address, and the crash observer faulting inside itself, VEH REENTRY).
-static void NeutralizePreviousGuest()
+static bool NeutralizePreviousGuest()
 {
     g_guestSessionLive = false;
     Diag("STAGE=guest_neutralize_begin");
     CollectLastGameRanges();
-    SuspendLeftoverGuestThreads();
+    if (!SuspendLeftoverGuestThreads()) {
+        // A live guest may still be unwinding or executing its own handlers.
+        // Keep its code, TLS and unwind tables intact until the process exits.
+        return false;
+    }
     RemoveLastGameVehs();
     HideLastGameModules();
     FlushGuestImageOnly();
     Diag("STAGE=guest_neutralized");
+    return true;
 }
 #endif
 
@@ -55059,9 +55043,7 @@ static void ResetGuestForRelaunch()
     g_guestWorkerTid = 0;
     // §56: the last game's threads are frozen and its handlers gone; the next
     // session starts its own lists. (g_formerGuest stays until the next image.)
-    AcquireSRWLockExclusive(&g_guestTidLock);
-    g_guestTids.clear();
-    ReleaseSRWLockExclusive(&g_guestTidLock);
+    g_guestStarts.Reset();
     GhClearGuestAtexit();     // a session that ended any other way must not hand its list on
     InterlockedExchange(&g_guestVehN, 0);
     g_sessionFinished = false;
@@ -55097,6 +55079,65 @@ static const char* GhConsoleModelName() { return "UNKNOWN"; }   // launcher_ui.h
 #include "launcher_ui.h"
 #include "gh_session_outcome_io.h"
 #include "gh_d3d9.h"     // D3D9 over the console's d3d9on12 (Garry's Mod)
+
+// The previous guest still owns executable memory. Only a new host process can
+// accept Play now. Existing install tickets and the terminal checkpoint survive
+// restart; while transfers are active, give them the opportunity to finish.
+static void GhReturnToFreshLauncher()
+{
+    using namespace winrt::Windows::Foundation;
+    using winrt::Windows::ApplicationModel::Core::AppRestartFailureReason;
+    IAsyncOperation<AppRestartFailureReason> restart{nullptr};
+    bool automatic = true;
+    ULONGLONG started = 0;
+    WORD previous = 0xffff;
+    for (;;) {
+        const WORD pressed = LuiPadPressed(previous);
+        if (pressed & XINPUT_GAMEPAD_B) {
+            CoreApplication::Exit();
+            return;
+        }
+        if (restart) {
+            try {
+                if (restart.Status() != AsyncStatus::Started) {
+                    restart = nullptr;  // A completed call returned a failure reason.
+                } else if (GetTickCount64() - started >= 8000) {
+                    restart.Cancel();
+                    restart = nullptr;
+                }
+            } catch (...) { restart = nullptr; }
+        }
+        const bool canRender = static_cast<bool>(g_lui.dc);
+        const bool transferring = canRender && g_luiTransfer.Active();
+        if (!restart && ((pressed & XINPUT_GAMEPAD_A) || (automatic && !transferring))) {
+            automatic = false;
+            started = GetTickCount64();
+            try { restart = CoreApplication::RequestRestartAsync(L""); }
+            catch (...) { restart = nullptr; }
+        }
+        if (!canRender) {
+            if (restart) { Sleep(32); continue; }
+            CoreApplication::Exit();   // Restart declined and the dashboard renderer is unavailable.
+            return;
+        }
+        GhUiMessageVM vm;
+        vm.chrome.title.set(L"Nexia PC");
+        vm.heading.set(L"Restart to return to the dashboard");
+        if (restart)
+            vm.body.set(L"Restarting Nexia PC. Queued installs can resume when your Steam library opens.");
+        else if (automatic && transferring)
+            vm.body.set(L"Nexia could not confirm all game threads stopped. Downloads can finish here, or you can restart now and resume them.");
+        else
+            vm.body.set(L"Xbox could not finish the restart. Retry, or close Nexia PC and open it again.");
+        if (!restart) vm.chrome.addHint(GH_GLYPH_A, automatic ? L"Restart now" : L"Retry restart");
+        vm.chrome.addHint(GH_GLYPH_B, L"Close Nexia PC");
+        g_lui.dc->BeginDraw();
+        GhUiPageMessage(vm);
+        g_lui.dc->EndDraw();
+        LuiPresent();
+        Sleep(32);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // #178. The guest worker thread, and how big its stack is.
@@ -55699,10 +55740,11 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 const DWORD w = WaitForSingleObject(g_guestWorkerH, 3000);
                 Diag(std::string("STAGE=guest_worker_") + (w == WAIT_OBJECT_0 ? "exited" : "still_running"));
                 if (w == WAIT_OBJECT_0) g_guestWorkerTid = 0;     // nothing left to freeze
+                else g_guestStarts.Note(g_guestWorkerH, g_guestWorkerTid);
                 CloseHandle(g_guestWorkerH);
                 g_guestWorkerH = nullptr;
             }
-            NeutralizePreviousGuest();
+            const bool safeToRelaunch = NeutralizePreviousGuest();
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
             LuiCrashCollectionAfterSession();
 #endif
@@ -55711,6 +55753,12 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 (g_guestCrashed || g_guestExitCode != 0 || !g_guestFailWhy.empty());
             GhModRunEnd(modBad);
             GhCustomEnd();                      // §65: the run's result and log, for the browser page
+            if (!safeToRelaunch) {
+                if (sessionOutcome.outcome == ghsession::Outcome::Crash) GhRecordDiagnostic(ghdiag::Cause::GuestCrash);
+                LuiDiagnosticsCheckpoint();
+                GhReturnToFreshLauncher();
+                return;  // This host cannot run the picker or map another game.
+            }
             if (g_guestUserQuit) {
                 LuiDiagnosticsCheckpoint();
                 // Unity's allocator is process-global ("Memory manager is already
