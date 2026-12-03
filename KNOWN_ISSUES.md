@@ -148,6 +148,8 @@ compatible with Nexia PC or the Xbox app-container constraints.
 
 **Status:** User-reported; investigation required
 
+A Series X player reports that the cursor improved, the Half-Life layout appeared inactive, and using the usual RT jump caused unexpected movement in one direction. The active saved layout and the cause of that movement were not captured. The new Half-Life preset follows the game's saved jump key and waits for a centred stick before sending movement. Verify RT at rest, then an intentional diagonal, with the active player and preset recorded.
+
 Half-Life currently depends too heavily on a virtual mouse for gameplay and menu
 navigation. This does not provide a console-native control experience.
 
@@ -254,7 +256,7 @@ Half-Life 2’s campaign, audio, controller input, settings, and binding changes
 
 ### Input comparison and Steam Input
 
-Upstream documented Half-Life 2’s 32-bit native controller path through SDL2 and XInput with the `builtin-off` profile. Its tracked title config defaults to `builtin-wasd`. Garry’s Mod’s tracked x64 config also defaults to `builtin-wasd`, and its upstream write-up describes the keyboard and mouse remap and an HTML title menu hosted in CEF. The active profile and input path in either reported Series X run still need verification. Compare profile selection, XInput visibility, menu focus, and delivery of controller or remapped events before assigning a cause to NXP-GMOD-001. [Half-Life 2 native input notes](docs/writeups/x86-native.md) · [Half-Life 2 title config](corpus/titles/hl2.ghtitle.json) · [Garry’s Mod input notes](docs/writeups/source-on-d3d9on12.md) · [Garry’s Mod title config](corpus/titles/garrysmod.ghtitle.json)
+Upstream documented Half-Life 2’s 32-bit native controller path through SDL2 and XInput with the `builtin-off` profile. Its tracked title config defaults to `builtin-wasd`. Garry’s Mod’s tracked x64 config now defaults to `builtin-gmod`, and its upstream write-up describes the keyboard and mouse remap and an HTML title menu hosted in CEF. The active profile and input path in either reported Series X run still need verification. Compare profile selection, XInput visibility, menu focus, and delivery of controller or remapped events before assigning a cause to NXP-GMOD-001. [Half-Life 2 native input notes](docs/writeups/x86-native.md) · [Half-Life 2 title config](corpus/titles/hl2.ghtitle.json) · [Garry’s Mod input notes](docs/writeups/source-on-d3d9on12.md) · [Garry’s Mod title config](corpus/titles/garrysmod.ghtitle.json)
 
 The x64 shim stubs most `ISteamInput` operations. The x86 loader has a limited `SteamInput006` implementation for one controller and a title-specific action map. Official Steam Input integration, import of user configurations and community layouts, independent action mapping, and in-game profile editing are open work for the Nexia PC Universal Input Engine. [x64 exports](corpus/shims/steam_api64.def) · [x86 input implementation](src/loader/x86/gh_x86_beds.h) · [Development backlog](ROADMAP.md#development-backlog)
 

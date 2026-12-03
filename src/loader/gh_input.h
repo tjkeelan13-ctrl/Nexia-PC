@@ -9,6 +9,8 @@
 #include "gh_universal_input.h"
 #include "gh_pro_controls.h"
 #include "gh_repo.h"
+#include "gh_classic_controls.h"
+#include "gh_classic_config_win.h"
 
 static_assert(ghinput::DpadUp == XINPUT_GAMEPAD_DPAD_UP &&
               ghinput::DpadDown == XINPUT_GAMEPAD_DPAD_DOWN &&
@@ -38,7 +40,8 @@ enum {
     GH_TGT_MOUSE,     // analog stick → cursor
     GH_TGT_WASD,
     GH_TGT_ARROWS,
-    GH_TGT_KEY        // extra = virtual-key
+    GH_TGT_KEY,       // extra = virtual-key
+    GH_TGT_GAME_MOVE, GH_TGT_GAME_JUMP
 };
 
 struct GhBind {
@@ -52,6 +55,7 @@ struct GhInputProfile {
     int      sens     = 100;   // 25–200, 100 = original OverlayPadToMouse scale
     int      invertY  = 0;
     int      dead     = 8000;
+    int      lookDead = -1;   // older profiles use their single configured deadzone
     GhBind   bind[GH_SRC_COUNT]{};
     ghcontrols::Modifiers modifiers{};    // optional hold + press binding for each digital source
     GhBind   combo[ghcontrols::ButtonCount]{};
@@ -77,6 +81,10 @@ static bool           g_synVk[256] = {};
 static unsigned       g_synMouse   = 0;
 static_assert(GH_SRC_LS == ghcontrols::ButtonCount);
 static ghcontrols::Chords g_inputChords;
+static ghclassic::Movement g_gameMovement[2];
+static bool g_classicTitleActive=false;
+static bool g_inputFollowsGame=false;
+static ghclassic::Keys g_inputLastGameKeys=ghclassic::DefaultKeys;
 static ghcontrols::StickPointer g_inputPointer[2];
 static ULONGLONG g_inputTick = 0;
 static ghcontrols::MenuFocus g_inputMenuFocus{};
@@ -147,6 +155,8 @@ static void GhTgtLabel(const GhBind& b, wchar_t* out, int cap)
         case GH_TGT_WHEEL_UP:     wcsncpy(out, L"Wheel up", cap - 1); break;
         case GH_TGT_WHEEL_DOWN:   wcsncpy(out, L"Wheel down", cap - 1); break;
         case GH_TGT_MOUSE:        wcsncpy(out, L"Mouse", cap - 1); break;
+        case GH_TGT_GAME_MOVE:    wcsncpy(out,L"Game movement",cap-1); break;
+        case GH_TGT_GAME_JUMP:    wcsncpy(out,L"Game jump",cap-1); break;
         case GH_TGT_WASD:         wcsncpy(out, L"WASD", cap - 1); break;
         case GH_TGT_ARROWS:       wcsncpy(out, L"Arrows", cap - 1); break;
         case GH_TGT_KEY: {
@@ -221,7 +231,8 @@ static bool GhInputIsBuiltinId(const char* id)
     return id && (strcmp(id, "builtin-off") == 0 ||
                   strcmp(id, "builtin-mouse") == 0 ||
                   strcmp(id, "builtin-wasd") == 0 ||
-                  strcmp(id, "builtin-source") == 0 || strcmp(id, "builtin-equipment") == 0);
+                  strcmp(id, "builtin-source") == 0 || strcmp(id, "builtin-equipment") == 0 ||
+                  strcmp(id,"builtin-goldsrc")==0 || strcmp(id,"builtin-gmod")==0);
 }
 
 static void GhInputClearBinds(GhInputProfile& p)
@@ -234,7 +245,7 @@ static void GhInputMakeOff(GhInputProfile& p)
     memset(&p, 0, sizeof(p));
     strncpy(p.id, "builtin-off", 31);
     wcsncpy(p.name, L"Off", 31);
-    p.sens = 100; p.dead = 8000;
+    p.sens = 100; p.dead = 8000; p.lookDead=-1;
 }
 
 static void GhInputMakeMouse(GhInputProfile& p)
@@ -286,6 +297,22 @@ static void GhInputMakeSource(GhInputProfile& p)
     p.bind[GH_SRC_RB] = {GH_TGT_WHEEL_UP,0};
 }
 
+static void GhInputMakeClassicTitle(GhInputProfile& p,bool gmod)
+{
+    GhInputMakeSource(p);
+    strcpy(p.id,gmod ? "builtin-gmod" : "builtin-goldsrc");
+    wcscpy(p.name,gmod ? L"Garry's Mod" : L"Half-Life");
+    p.dead=8000;      // full-strength digital walking from an intentional left-stick movement
+    p.lookDead=3000;  // independent radial camera deadzone
+    if (!gmod) {
+        p.bind[GH_SRC_LS]={GH_TGT_GAME_MOVE,0};
+        p.bind[GH_SRC_RT]={GH_TGT_GAME_JUMP,0};
+    } else { // GMod interprets the player's existing WASD/Space/mouse bindings itself.
+        p.bind[GH_SRC_LB]={GH_TGT_WHEEL_UP,0};
+        p.bind[GH_SRC_RB]={GH_TGT_WHEEL_DOWN,0};
+    }
+}
+
 static void GhInputMakeEquipment(GhInputProfile& p)
 {
     GhInputMakeOff(p);
@@ -298,6 +325,9 @@ static void GhInputMakeEquipment(GhInputProfile& p)
 static bool GhInputBuiltinById(const char* id, GhInputProfile& p)
 {
     if (!id) return false;
+    if (!strcmp(id,"builtin-goldsrc") || !strcmp(id,"builtin-gmod")) {
+        GhInputMakeClassicTitle(p,!strcmp(id,"builtin-gmod")); return true;
+    }
     if (strcmp(id, "builtin-source") == 0) { GhInputMakeSource(p); return true; }
     if (strcmp(id, "builtin-equipment") == 0) { GhInputMakeEquipment(p); return true; }
     if (strcmp(id, "builtin-off") == 0)   { GhInputMakeOff(p);   return true; }
@@ -315,6 +345,8 @@ static bool GhInputWriteBytes(const std::wstring& path, const std::string& body)
 static int GhTgtFromTok(const char* t, int* vkOut)
 {
     if (!t) return GH_TGT_NONE;
+    if (!_stricmp(t,"game_move")) return GH_TGT_GAME_MOVE;
+    if (!_stricmp(t,"game_jump")) return GH_TGT_GAME_JUMP;
     if (_stricmp(t, "none") == 0)        return GH_TGT_NONE;
     if (_stricmp(t, "mouse_left") == 0)  return GH_TGT_MOUSE_LEFT;
     if (_stricmp(t, "mouse_right") == 0) return GH_TGT_MOUSE_RIGHT;
@@ -343,6 +375,8 @@ static const char* GhTgtTok(const GhBind& b)
         case GH_TGT_WHEEL_UP:     return "wheel_up";
         case GH_TGT_WHEEL_DOWN:   return "wheel_down";
         case GH_TGT_MOUSE:        return "mouse";
+        case GH_TGT_GAME_MOVE:   return "game_move";
+        case GH_TGT_GAME_JUMP:   return "game_jump";
         case GH_TGT_WASD:         return "wasd";
         case GH_TGT_ARROWS:       return "arrows";
         default:                  return "none";
@@ -380,6 +414,8 @@ static bool GhInputParse(const std::string& text, GhInputProfile& p)
             p.dead = atoi(v.c_str());
             if (p.dead < 0) p.dead = 0;
             if (p.dead > 30000) p.dead = 30000;
+        } else if (k == "look_dead") {
+            p.lookDead=std::clamp(atoi(v.c_str()),0,30000);
         } else if (k == "precision") {
             p.precisionPointer = v == "1";
         } else if (k == "menu") {
@@ -394,7 +430,7 @@ static bool GhInputParse(const std::string& text, GhInputProfile& p)
             if (!ghcontrols::ValidPair(src,mod)) continue;
             int vk = 0;
             const int kind = GhTgtFromTok(v.c_str()+second+1, &vk);
-            if (kind < GH_TGT_MOUSE_LEFT || (kind > GH_TGT_WHEEL_DOWN && kind != GH_TGT_KEY) ||
+            if (kind < GH_TGT_MOUSE_LEFT || (kind > GH_TGT_WHEEL_DOWN && kind != GH_TGT_KEY && kind != GH_TGT_GAME_JUMP) ||
                 (kind == GH_TGT_KEY && (vk < 1 || vk > 255))) continue;
             p.modifiers[src] = uint8_t(mod+1);
             p.combo[src] = {kind,vk};
@@ -433,6 +469,7 @@ static std::string GhInputSerialize(const GhInputProfile& p)
         }
         s += buf;
     }
+    if (p.lookDead>=0) s += "look_dead "+std::to_string(p.lookDead)+"\n";
     if (p.precisionPointer) s += "precision 1\n";
     if (p.menuNavigation) s += "menu 1\n";
     for (int i = 0; i < GH_SRC_LS; ++i) {
@@ -455,6 +492,25 @@ static bool GhInputLoadFile(const char* id, GhInputProfile& p)
     if (!GhInputParse(t, p)) return false;
     strncpy(p.id, id, 31);
     return true;
+}
+
+// A prior selection of the shipped Classic FPS template follows that title's
+// current version. A customized profile and an explicitly selected native layout are literal.
+static bool GhInputLoadForTitle(const char* id,const GhTitle* title,GhInputProfile& profile)
+{
+    if (id && title && !strcmp(id,"builtin-source")) {
+        if (title->steamAppId==70) id="builtin-goldsrc";
+        else if (title->steamAppId==4000) id="builtin-gmod";
+    }
+    return GhInputLoadFile(id,profile);
+}
+
+static const char* GhInputFallbackId()
+{
+    std::vector<uint8_t> bytes;
+    const bool legacy=ghrepo::ReadFileAll(std::wstring(kLocalState)+L"gh_remap.txt",bytes,128) &&
+        !bytes.empty() && (bytes[0]=='1' || bytes[0]=='t' || bytes[0]=='T');
+    return legacy ? "builtin-mouse" : "builtin-off";
 }
 
 static bool GhInputSaveProfile(const GhInputProfile& p)
@@ -566,6 +622,15 @@ static void GhInputApplyEnabled(bool on)
     g_ghProfOn = on;
     g_kmRemapOn = on;
     GhPublishInputMask();
+    // During launch the guest worker owns the profile until it publishes ready.
+    // Resolve persisted keys here so the very first trigger uses the right binding.
+    if (on && g_inputFollowsGame && !g_guestInputReady.load() && g_classicConfig &&
+        !g_classicConfig->attempted.load()) {
+        try { g_classicConfig->Refresh(); } catch (...) {}
+        g_classicConfig->attempted.store(true);
+        g_classicConfig->nextCheck=GetTickCount64()+2000;
+        g_inputLastGameKeys=GhClassicGameKeys(GetTickCount64());
+    }
 }
 
 static void GhInputSyncCursor(bool on)
@@ -584,6 +649,7 @@ static void GhInputSetSynKey(int vk, bool down);
 static void GhInputReleaseAll()
 {
     g_inputChords.Reset();
+    for (auto& stick:g_gameMovement) stick={};
     for (auto& pointer : g_inputPointer) pointer.Reset();
     g_inputTick = 0;
     const bool transient = g_inputMenuFocus.active || g_inputMenuFocus.blockedFace || g_inputPublishedCombos;
@@ -732,15 +798,31 @@ static void GhInputApply()
     uint16_t held = 0;
     for (int s=0; s<GH_SRC_LS; ++s) if (down(s)) held |= ghcontrols::Bit(s);
     if (chord) held |= ghcontrols::Bit(GH_SRC_START) | ghcontrols::Bit(GH_SRC_BACK);
+    const auto gameKeys=g_inputFollowsGame ? GhClassicGameKeys(now) : ghclassic::DefaultKeys;
+    if (gameKeys!=g_inputLastGameKeys) {
+        // A change committed by the game's keyboard menu must not turn a held
+        // trigger or tilted stick into a fresh down event for a different key.
+        GhInputReleaseAll();
+        g_inputLastGameKeys=gameKeys;
+    }
     const auto sources = g_inputChords.Poll(held,g_ghProf.modifiers);
     const bool menuVisible = g_guestCursorCount.load() >= 0 && !g_guestCursorNull.load();
     const bool wasFocused = g_inputMenuFocus.active;
     const auto blocked = g_inputMenuFocus.blockedFace;
-    const double magnitude = std::hypot(double(g.sThumbRX),double(g.sThumbRY));
-    g_inputMenuFocus.Update(g_ghProf.menuNavigation && menuVisible,magnitude>g_ghProf.dead,
+    const int lookDead=g_ghProf.lookDead>=0 ? g_ghProf.lookDead : g_ghProf.dead;
+    const double magnitude=std::hypot(double(g.sThumbRX),double(g.sThumbRY));
+    g_inputMenuFocus.Update(g_ghProf.menuNavigation && menuVisible,magnitude>lookDead,
                             sources.single,sources.newSingle);
     if (sources.combo!=g_inputPublishedCombos || wasFocused!=g_inputMenuFocus.active ||
         blocked!=g_inputMenuFocus.blockedFace) GhPublishInputMask(sources.combo);
+    auto gameAction=[&](ghclassic::Action role,bool edge) {
+        const auto key=gameKeys[role];
+        if (key==ghclassic::WheelUp || key==ghclassic::WheelDown) {
+            if (edge) wheel+=short(key==ghclassic::WheelUp ? ghcontrols::WheelStep : -ghcontrols::WheelStep);
+        } else if (key==VK_LBUTTON || key==VK_RBUTTON || key==VK_MBUTTON) {
+            mouse|=key==VK_LBUTTON ? 1 : key==VK_RBUTTON ? 2 : 4;
+        } else if (key>0 && key<256) wantKey[key]=true;
+    };
     auto applyTgt = [&](const GhBind& b, bool held, bool edge) {
         if (!held) return;
         switch (b.kind) {
@@ -749,6 +831,7 @@ static void GhInputApply()
             case GH_TGT_MOUSE_MIDDLE: mouse |= 4; wantMouse = true; break;
             case GH_TGT_WHEEL_UP:     if (edge) wheel += ghcontrols::WheelStep; wantMouse = true; break;
             case GH_TGT_WHEEL_DOWN:   if (edge) wheel -= ghcontrols::WheelStep; wantMouse = true; break;
+            case GH_TGT_GAME_JUMP:    gameAction(ghclassic::Jump,edge); break;
             case GH_TGT_KEY:
                 if (b.vk > 0 && b.vk < 256) wantKey[b.vk] = true;
                 break;
@@ -759,7 +842,8 @@ static void GhInputApply()
     for (int s=0; s<GH_SRC_LS; ++s) {
         const auto bit = ghcontrols::Bit(s);
         auto binding = g_ghProf.bind[s];
-        if (g_inputMenuFocus.active && (s==GH_SRC_A || s==GH_SRC_B))
+        if (g_inputMenuFocus.active && ((s==GH_SRC_A && binding.kind==GH_TGT_MOUSE_LEFT) ||
+                                        (s==GH_SRC_B && binding.kind==GH_TGT_MOUSE_RIGHT)))
             binding = {GH_TGT_KEY,s==GH_SRC_A ? VK_RETURN : VK_ESCAPE};
         if (!(g_inputMenuFocus.blockedFace & bit))
             applyTgt(binding, sources.single & bit, sources.newSingle & bit);
@@ -768,19 +852,30 @@ static void GhInputApply()
 
     auto applyStick = [&](int src, int sx, int sy) {
         const GhBind& b = g_ghProf.bind[src];
-        int dead = g_ghProf.dead;
+        const int dead = src==GH_SRC_RS && b.kind==GH_TGT_MOUSE ? lookDead : g_ghProf.dead;
         int ax = sx, ay = sy;
         if (ax > -dead && ax < dead) ax = 0;
         if (ay > -dead && ay < dead) ay = 0;
         if (b.kind == GH_TGT_MOUSE) {
             // Retain the established camera response for games in mouse-look mode.
             // Radial precision is for menus and the optional pointer profile.
-            const auto d = menuVisible && g_ghProf.precisionPointer
+            const auto d = (menuVisible && g_ghProf.precisionPointer) || (!menuVisible && g_ghProf.lookDead>=0)
                 ? g_inputPointer[src-GH_SRC_LS].Poll(sx,sy,dead,g_ghProf.sens,elapsed)
                 : ghcontrols::Delta{ax*28*g_ghProf.sens/100/32767, ay*28*g_ghProf.sens/100/32767};
             dx = GhInputClampS(int(dx)+d.x);
             dy = GhInputClampS(int(dy)+(g_ghProf.invertY ? d.y : -d.y));
             wantMouse = true;
+        } else if (b.kind==GH_TGT_GAME_MOVE ||
+                   (g_classicTitleActive && (b.kind==GH_TGT_WASD || b.kind==GH_TGT_ARROWS))) {
+            auto& stick=g_gameMovement[src-GH_SRC_LS];
+            const auto prior=stick.held;
+            const auto active=stick.Poll(sx,sy,dead);
+            constexpr int arrows[]{VK_UP,VK_DOWN,VK_LEFT,VK_RIGHT};
+            for (int i=0;i<4;++i) {
+                if (!(active&(1u<<i))) continue;
+                if (b.kind==GH_TGT_GAME_MOVE) gameAction(static_cast<ghclassic::Action>(i),!(prior&(1u<<i)));
+                else wantKey[b.kind==GH_TGT_ARROWS ? arrows[i] : ghclassic::DefaultKeys[i]]=true;
+            }
         } else if (b.kind == GH_TGT_WASD || b.kind == GH_TGT_ARROWS) {
             int up, dn, lf, rt;
             if (b.kind == GH_TGT_WASD) { up = 'W'; dn = 'S'; lf = 'A'; rt = 'D'; }
@@ -812,8 +907,6 @@ static GhPadSwallow GhInputBuildSwallow(uint16_t combos)
     if (!g_kmRemapOn) return s;
     auto bound = [combos](int src) {
         if (g_ghProf.bind[src].kind != GH_TGT_NONE) return true;
-        if ((src==GH_SRC_A || src==GH_SRC_B) &&
-            (g_inputMenuFocus.active || (g_inputMenuFocus.blockedFace & ghcontrols::Bit(src)))) return true;
         return src < GH_SRC_LS && ((combos & ghcontrols::Bit(src)) ||
             std::find(g_ghProf.modifiers.begin(),g_ghProf.modifiers.end(),src+1) != g_ghProf.modifiers.end());
     };
@@ -840,13 +933,19 @@ static GhPadSwallow GhInputBuildSwallow(uint16_t combos)
 
 static void GhPublishInputMask(uint16_t combos)
 {
+    auto follows=[](const GhBind& b){ return b.kind==GH_TGT_GAME_MOVE || b.kind==GH_TGT_GAME_JUMP; };
+    g_inputFollowsGame=std::any_of(std::begin(g_ghProf.bind),std::end(g_ghProf.bind),follows) ||
+                       std::any_of(std::begin(g_ghProf.combo),std::end(g_ghProf.combo),follows);
     g_inputPublishedCombos = combos;
     auto s = GhInputBuildSwallow(combos);
     g_kmPadPointer.store(g_kmRemapOn && (g_ghProf.bind[GH_SRC_LS].kind==GH_TGT_MOUSE ||
                                           g_ghProf.bind[GH_SRC_RS].kind==GH_TGT_MOUSE));
     g_inputSwallowMask.store(s.buttons | (unsigned(s.ls)<<16) | (unsigned(s.rs)<<17) |
-                             (unsigned(s.lt)<<18) | (unsigned(s.rt)<<19));
+                             (unsigned(s.lt)<<18) | (unsigned(s.rt)<<19) |
+                             (unsigned(g_classicTitleActive && g_kmRemapOn)<<20));
 }
+
+static bool GhInputFilterMerged() { return (g_inputSwallowMask.load() & (1u<<20))!=0; }
 
 static GhPadSwallow GhInputSwallow()
 {
@@ -904,7 +1003,7 @@ static void GhInputRemember()
 static bool GhInputSelectId(const char* id, bool persist)
 {
     GhInputProfile p{};
-    if (!GhInputLoadFile(id, p)) return false;
+    if (!GhInputLoadForTitle(id,g_title,p)) return false;
     GhInputReleaseAll();
     g_ghProf = p;
     bool on = (strcmp(p.id, "builtin-off") != 0);
@@ -920,7 +1019,7 @@ static bool GhInputSelectId(const char* id, bool persist)
         GhInputSyncCursor(false);
     }
     if (persist) GhInputRemember();
-    Diag(std::string("INPUT profile ") + p.id + (on ? " on" : " off"));
+    Diag(std::string("INPUT profile ") + (GhInputIsBuiltinId(p.id) ? p.id : "custom") + (on ? " on" : " off"));
     return true;
 }
 
@@ -933,31 +1032,34 @@ static void GhInputOnGuestStart(uint32_t app, const wchar_t* guestDir, const std
     g_ghGameKey = app ? app : ghcontrols::LocalKey(guest);
     GhInputScope scope{g_ghGameKey.load(),g_inputIsSteam,1};
     g_inputPlayer = scope.player = scope.Selected();
-    char id[32] = {};
-    int on = 0;
-    if (scope.Load(id,on) || (scope.player == 1 && GhInputReadActive(app ? app : GhInputHashDir(guestDir), id, 32, &on) && id[0])) {
-        if (!GhInputSelectId(id, false)) {
-            GhRecordDiagnostic(ghdiag::Cause::SavedProfileUnavailable);
-            GhInputSelectId("builtin-mouse", false);
-        }
-        GhInputApplyEnabled(on != 0);
-        if (!on) { GhInputReleaseAll(); GhInputSyncCursor(false); }
-        Diag(std::string("INPUT load game=") + std::to_string(g_ghGameKey) +
-             " id=" + g_ghProf.id + (on ? " on" : " off"));
+    g_classicTitleActive=!g_customRun && g_title && (g_title->steamAppId==70 || g_title->steamAppId==4000);
+    GhClassicStartConfig(g_title,guestDir);
+    g_inputLastGameKeys=ghclassic::DefaultKeys;
+    char id[32]{};
+    int on=0;
+    const bool scoped=scope.Load(id,on);
+    const bool legacy=!scoped && scope.player==1 &&
+        GhInputReadActive(app ? app : GhInputHashDir(guestDir),id,32,&on);
+    const bool saved=(scoped || legacy) && strcmp(id,"title-default");
+    const std::string context="INPUT active player="+std::to_string(scope.player)+
+        " app="+std::to_string(app)+" ";
+    if (saved && GhInputSelectId(id,false)) {
+        GhInputApplyEnabled(on!=0 && strcmp(g_ghProf.id,"builtin-off"));
+        if (!g_kmRemapOn) { GhInputReleaseAll(); GhInputSyncCursor(false); }
+        Diag(context+(scoped ? "source=player " : "source=legacy ")+
+             (GhInputIsBuiltinId(g_ghProf.id) ? g_ghProf.id : "custom")+(g_kmRemapOn ? " on" : " off"));
         return;
     }
-    // No choice saved for this game: start on the title's own default. It is
-    // not written to active.txt -- only the player's picks are -- so a title
-    // whose default changes later still reaches everyone who never chose.
-    if (g_title && !g_title->input.empty() && GhInputSelectId(g_title->input.c_str(), false)) {
-        Diag(std::string("INPUT title default game=") + std::to_string(g_ghGameKey) + " id=" + g_ghProf.id);
+    if (saved) GhRecordDiagnostic(ghdiag::Cause::SavedProfileUnavailable);
+    if (g_title && !g_title->input.empty() && GhInputSelectId(g_title->input.c_str(),false)) {
+        if (saved && !on) { GhInputApplyEnabled(false); GhInputReleaseAll(); GhInputSyncCursor(false); }
+        Diag(context+(saved ? "source=missing-saved " : "source=title ")+
+             (GhInputIsBuiltinId(g_ghProf.id) ? g_ghProf.id : "custom"));
         return;
     }
-    std::vector<uint8_t> b;
-    bool legacyOn = false;
-    if (ReadWholeFile(std::wstring(kLocalState) + L"gh_remap.txt", b) && !b.empty())
-        legacyOn = (b[0] == '1' || b[0] == 't' || b[0] == 'T');
-    GhInputSelectId(legacyOn ? "builtin-mouse" : "builtin-off", false);
+    GhInputSelectId(GhInputFallbackId(),false);
+    if (saved && !on) { GhInputApplyEnabled(false); GhInputReleaseAll(); GhInputSyncCursor(false); }
+    Diag(context+"source=fallback "+g_ghProf.id);
 }
 
 static void GhInputSetEnabled(bool on)
@@ -1111,6 +1213,8 @@ static int GhInputList(GhProfileInfo* out, int cap)
     add("builtin-mouse", L"Mouse",         true);
     add("builtin-wasd",  L"WASD + Mouse",  true);
     add("builtin-source", L"Classic FPS + menus", true);
+    add("builtin-goldsrc",L"Half-Life",true);
+    add("builtin-gmod",L"Garry's Mod",true);
     add("builtin-equipment", L"Native + bumper wheel", true);
 
     const auto localProfile = GhInputScope{g_ghGameKey.load(),g_inputIsSteam,g_inputPlayer}.ProfileId();

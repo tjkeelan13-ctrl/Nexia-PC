@@ -150,6 +150,8 @@ jobs:
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (-not $vs) { throw 'The exception test needs the x64 MSVC toolchain.' }
           & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          & cl.exe /nologo /std:c++20 /EHsc /MT /O1 /I src/loader toolchain/test_gh_classic_runtime_win.cpp "/Fo$env:RUNNER_TEMP/controls.obj" "/Fe$env:RUNNER_TEMP/controls.exe"
+          & "$env:RUNNER_TEMP/controls.exe" "$env:RUNNER_TEMP/controls-$([guid]::NewGuid())"
           & cl.exe /nologo /std:c++20 /EHsc /MT /O1 /I src/loader toolchain/test_gh_x64_entry.cpp "/Fo$env:RUNNER_TEMP/entry.obj" "/Fe$env:RUNNER_TEMP/entry.exe"
           & "$env:RUNNER_TEMP/entry.exe" "$env:RUNNER_TEMP/stage/guest/opengl32.dll"
           & cl.exe /nologo /std:c++20 /EHsc /MT /O1 /I src/loader tests/x86/test_native_dispatch.cpp "/Fo$env:RUNNER_TEMP/dispatch.obj" "/Fe$env:RUNNER_TEMP/dispatch.exe"
