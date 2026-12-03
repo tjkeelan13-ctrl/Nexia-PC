@@ -47,6 +47,8 @@ static int BCryptGenRandom(void*, uint8_t* out, ULONG size, int) {
     std::memset(out, ++generated, size);
     return 0;
 }
+static std::atomic<uint64_t> g_luiCrashConsent{0};
+static bool LuiCrashCollectionAllowed(uint64_t c) { return c && c == g_luiCrashConsent.load(); }
 static uint32_t g_launcherSelectedApp = 70;
 static uint64_t GhOwnPackageVersion() { return (uint64_t{1} << 32) | (2 << 16) | 18; }
 
@@ -204,5 +206,63 @@ int main()
     waitForIdle();
     assert(ghcollect::bodies.size() == beforeDelayedSend && LuiLaunchCaptureStatus() == Status::Off);
     assert(!LuiFinishLaunchCapture(false));
-    std::cout << "One-shot consent, phase coalescing, real receipt status, retry, close and expiry passed\n";
+
+    // A carried-over manual marker becomes redundant on automatic coverage.
+    assert(LuiLaunchCaptureArm(true) && marker);
+    g_luiCrashConsent = 31;
+    assert(LuiResetCaptureForPreference(true) && !marker);
+    assert(!LuiLaunchCaptureArm(true) && !marker);
+    assert(!LuiBeginLaunchCapture()); // background, no preflight or manual grant
+    waitForIdle();
+    assert(LuiLaunchCaptureStatus() == Status::Confirmed);
+    const auto autoKey = g_luiCaptureRun->key;
+    assert(g_luiCaptureRun->automaticConsent == 31);
+    LuiCapturePhase(Phase::FramePresented, Architecture::X64);
+    waitForIdle();
+    assert(!LuiFinishLaunchCapture(false)); // observed failure uses its ordinary automatic report
+    waitForIdle();
+    assert(ghcollect::bodies.back() == ghcapture::ToJson(autoKey, 0, ghsession::Title::Other, {{}, {}, true}));
+
+    // A completed healthy launch also closes. Every new launch gets a new capability.
+    assert(!LuiBeginLaunchCapture());
+    waitForIdle();
+    assert(g_luiCaptureRun->key != autoKey && !LuiFinishLaunchCapture(true));
+    waitForIdle();
+    assert(LuiLaunchCaptureStatus() == Status::Off);
+
+    // An offline send loses authority immediately when auto is disabled. Enabling
+    // again with a new grant cannot authorize the old in-flight checkpoint.
+    { const std::lock_guard lock(ghcollect::gate); attempts = ghcollect::begun; ghcollect::blockTransport = true; }
+    const auto beforeOff = ghcollect::bodies.size();
+    assert(!LuiBeginLaunchCapture());
+    waitForAttempt(attempts + 1);
+    g_luiCrashConsent = 0;
+    assert(LuiResetCaptureForPreference(false));
+    g_luiCrashConsent = 44;
+    { const std::lock_guard lock(ghcollect::gate); ghcollect::blockTransport = false; }
+    ghcollect::ready.notify_all();
+    waitForIdle();
+    assert(ghcollect::bodies.size() == beforeOff + 1 && ghcollect::bodies.back().find(R"("event":"close")") != std::string::npos);
+
+    // Simulated process loss: a previous run cannot be reused or manually armed
+    // at activation. The inbox retains its last known stage until its existing TTL.
+    assert(!LuiBeginLaunchCapture());
+    waitForIdle();
+    const auto interrupted = g_luiCaptureRun->key;
+    { const std::lock_guard lock(g_luiCaptureMutex); g_luiCaptureRun.reset(); }
+    marker = std::string(ghcapture::armPrefix) + std::to_string(clockSeconds.load()) + "\n";
+    LuiLoadLaunchCapture();
+    assert(!marker && LuiLaunchCaptureStatus() == Status::Off);
+    assert(!LuiBeginLaunchCapture());
+    waitForIdle();
+    assert(g_luiCaptureRun->key != interrupted);
+    clockSeconds += ghcapture::armLifetime;
+    const auto beforeStale = ghcollect::bodies.size();
+    LuiCapturePhase(Phase::FramePresented, Architecture::X64);
+    assert(!LuiFinishLaunchCapture(false) && ghcollect::bodies.size() == beforeStale);
+    g_luiCrashConsent = 0;
+    assert(LuiResetCaptureForPreference(false));
+    waitForIdle();
+    assert(!LuiBeginLaunchCapture() && LuiLaunchCaptureArm(true));
+    std::cout << "Automatic and one-shot consent, phase coalescing, real receipt status, retry, close and expiry passed\n";
 }

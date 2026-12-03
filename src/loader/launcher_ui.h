@@ -65,6 +65,7 @@
 #include "gh_launch_capture.h"
 static ghcapture::Status LuiLaunchCaptureStatus() noexcept;
 static bool LuiLaunchCaptureArm(bool enable) noexcept;
+static bool LuiResetCaptureForPreference(bool enable) noexcept;
 #endif
 
 static bool LuiDiagnosticsAvailable() noexcept
@@ -4894,6 +4895,7 @@ static bool LuiSaveCrashConsent(bool enable) noexcept
     }
     try {
         const auto path = std::wstring(kLocalState) + kLuiCrashConsentFile;
+        const bool disarmed = LuiResetCaptureForPreference(enable);
         if (!enable) {
             const std::lock_guard lock(g_luiCrashPendingMutex);
             if (g_luiCrashOutbox.SendingAutomatic()) g_luiActiveCrashAttempt.store(0);
@@ -4901,10 +4903,10 @@ static bool LuiSaveCrashConsent(bool enable) noexcept
             const auto old = std::wstring(kLocalState) + kLuiCrashLegacyFile;
             const bool removed = DeleteFileW(old.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND || ghrepo::WriteFileAtomic(old, {});
             const bool saved = ghrepo::WriteFileAtomic(path, "off\n");
-            return saved && queued && removed;
+            return saved && queued && removed && disarmed;
         }
         const uint64_t consent = LuiCrashCollectionClock();
-        if (!consent || !ghrepo::WriteFileAtomic(path, "nexia.crash-sharing/1\n" + std::to_string(consent) + '\n'))
+        if (!disarmed || !consent || !ghrepo::WriteFileAtomic(path, "nexia.crash-sharing/1\n" + std::to_string(consent) + '\n'))
             return false;
         g_luiCrashConsent.store(consent);
         GhSetSessionSharingArmed(true);
@@ -4920,17 +4922,21 @@ static void LuiCrashCollectionSettings(std::atomic<ULONGLONG>* crashHeartbeat)
     for (;;) {
         if (crashHeartbeat) crashHeartbeat->store(GetTickCount64(), std::memory_order_relaxed);
         const WORD pressed = LuiPadPressed(previous);
-        if (pressed & XINPUT_GAMEPAD_B) return;
-        if (pressed & XINPUT_GAMEPAD_DPAD_UP) { selected = 0; failed = false; }
-        if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) { selected = 1; failed = false; }
+        if (pressed & XINPUT_GAMEPAD_B) { LuiDashboardSound(ghdashsound::Cue::Back); return; }
         using Capture = ghcapture::Status;
         bool sharing = LuiCrashCollectionAllowed(g_luiCrashConsent.load());
+        const int oldFocus = selected;
+        if (sharing || (pressed & XINPUT_GAMEPAD_DPAD_UP)) selected = 0;
+        else if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) selected = 1;
+        if (selected != oldFocus) { failed = false; LuiDashboardSound(ghdashsound::Cue::Focus); }
         auto capture = LuiLaunchCaptureStatus();
         if (pressed & XINPUT_GAMEPAD_A) {
             if (selected == 0) {
+                LuiDashboardSound(ghdashsound::Cue::Select);
                 failed = !LuiSaveCrashConsent(!sharing);
                 sharing = LuiCrashCollectionAllowed(g_luiCrashConsent.load());
-            } else if (capture != Capture::Sending) {
+            } else if (!sharing && capture != Capture::Sending) {
+                LuiDashboardSound(ghdashsound::Cue::Select);
                 failed = !LuiLaunchCaptureArm(capture != Capture::Armed);
                 capture = LuiLaunchCaptureStatus();
             }
@@ -4946,7 +4952,7 @@ static void LuiCrashCollectionSettings(std::atomic<ULONGLONG>* crashHeartbeat)
         const wchar_t* captureAction = capture == Capture::Sending ? L"Sending checkpoint" :
             capture == Capture::Armed ? L"Disarm next launch" : L"Arm next launch";
         g_lui.dc->BeginDraw();
-        GhUiPageReportSharing(selected, sharing, captureState, captureAction, capture != Capture::Sending, failed);
+        GhUiPageReportSharing(selected, sharing, captureState, captureAction, !sharing && capture != Capture::Sending, failed);
         g_lui.dc->EndDraw();
         LuiPresent();
         Sleep(16);
@@ -5031,20 +5037,25 @@ static void LuiShowPrivateReport(std::atomic<ULONGLONG>* crashHeartbeat = nullpt
         }
         const Menu menu(Describe(view).send != nullptr, exportEnabled);
         const WORD pressed = LuiPadPressed(previous);
-        if (pressed & XINPUT_GAMEPAD_B) return;
+        if (pressed & XINPUT_GAMEPAD_B) { LuiDashboardSound(ghdashsound::Cue::Back); return; }
         const int step = (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_UP)) ? -1 :
             (pressed & (XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_DPAD_DOWN)) ? 1 : 0;
-        selected = menu.Move(selected, step);
+        const auto focus = menu.Move(selected, step);
+        if (step && focus != selected) LuiDashboardSound(ghdashsound::Cue::Focus);
+        selected = focus;
         const bool select = (pressed & XINPUT_GAMEPAD_A) != 0;
         if ((pressed & XINPUT_GAMEPAD_X) || (select && selected == Action::Sharing)) {
+            LuiDashboardSound(ghdashsound::Cue::Select);
             LuiCrashCollectionSettings(crashHeartbeat);
             previous = 0xffff;
             refresh = 0;
             continue;
         }
-        if (exportEnabled && ((pressed & XINPUT_GAMEPAD_Y) || (select && selected == Action::Export)))
+        if (exportEnabled && ((pressed & XINPUT_GAMEPAD_Y) || (select && selected == Action::Export))) {
+            LuiDashboardSound(ghdashsound::Cue::Select);
             exportStatus = LuiExportDiagnosticsZip() ? L"NexiaDiagnostics.zip saved to LocalState." : L"Could not save the diagnostic ZIP.";
-        if (select && selected == Action::Send) {
+        } else if (select && selected == Action::Send) {
+            LuiDashboardSound(ghdashsound::Cue::Select);
             LuiSendLatestCrash();
             view = LuiCrashDeliverySnapshot();
         }
@@ -5935,8 +5946,8 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
             mv.overPage = false;
             mv.sel = 0;
             if (rep == kAsk) {
-                mv.heading.set(L"SEND A REPORT");
-                mv.body.set(L"Send this log to the upstream report service?");
+                mv.heading.set(L"SEND UPSTREAM LOG");
+                mv.body.set(L"Share this log with the original Greenhouse reporting service?");
                 mv.detail.setElided(ghrepo::Widen(repTitle).c_str());
                 // The consent: WHAT GOES, then what is taken out first. Both
                 // halves matter -- "we remove personal data" with no list is a
@@ -5954,22 +5965,26 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
             } else if (rep == kSending) {
                 mv.heading.set(L"SENDING…");
                 mv.body.setElided(ghrepo::Widen(repTitle).c_str());
-                mv.note.set(L"Talking to the site.");
+                mv.note.set(L"Waiting for the upstream service.");
             } else {
                 const bool ok = (*repState == 1);
                 std::string why;
                 { std::lock_guard<std::mutex> lk(*repWhyMu); why = *repWhy; }
                 mv.danger = !ok;
-                mv.heading.set(ok ? L"REPORT SENT" : L"NOT SENT");
-                mv.body.set(ok ? L"Thank you — this is how the compatibility list grows."
-                               : L"The report did not go through.");
+                mv.heading.set(ok ? L"UPSTREAM LOG SENT" : L"UPSTREAM LOG UNCONFIRMED");
+                mv.body.set(ok ? L"The original Greenhouse service accepted this log."
+                               : L"The upstream service did not acknowledge this log.");
                 // The reason goes in the NOTE, not the detail. A modal's detail is
                 // drawn in ACCENT, which on every theme is the colour of something
                 // having gone RIGHT -- the same mistake the crash screen's own
                 // `reason` line made and had fixed: a green sentence under a red
                 // headline. The note is dim text, which is what a reason is.
                 if (ok) {
-                    mv.note.set(L"Nothing else was sent, and nothing was kept on the console.");
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+                    mv.note.set(L"Press Y on the game failure screen to check your private Nexia PC report and receipt.");
+#else
+                    mv.note.set(L"The compatibility log went to the upstream service.");
+#endif
                 } else {
                     std::wstring nw = ghrepo::Widen(why);
                     if (!nw.empty()) nw += L". ";
@@ -6014,7 +6029,7 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
             if (reportable) {
                 using State = ghcollect::DeliveryState;
-                if (delivery.state == State::Sent && !delivery.receipt.empty()) {
+                if (ghcollect::ConfirmedReceipt(delivery)) {
                     const auto prefix = delivery.receipt.substr(0, 8);
                     sub = L"Crash report received  ·  Receipt " + std::wstring(prefix.begin(), prefix.end());
                 } else if (delivery.state == State::Sending) sub = L"Sending crash report to Nexia PC…";
@@ -6030,7 +6045,7 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
         // the one that goes if a fifth ever turns up: the D-pad is discoverable.
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
         ch.addHint(GH_GLYPH_Y, !reportable ? L"Crash reports" :
-            delivery.state == ghcollect::DeliveryState::Sent ? L"View receipt" : L"Crash report");
+            ghcollect::ConfirmedReceipt(delivery) ? L"View receipt" : L"Nexia crash report");
         if (canReport && *repState != 1) ch.addHint(GH_GLYPH_X, L"Upstream log");
 #else
         if (canReport && *repState != 1) ch.addHint(GH_GLYPH_Y, L"Send a report");

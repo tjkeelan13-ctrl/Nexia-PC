@@ -74,10 +74,10 @@ inline GhMetroFrame Chrome(const wchar_t* title)
 }
 
 inline void Tile(const D2D1_RECT_F& area, const wchar_t* label, GhMetroGlyph glyph,
-                 bool selected, unsigned id, float unit)
+                 bool selected, unsigned id, float unit, bool enabled = true)
 {
     GhUiFocusPaint motion(ghuimotion::Part::Choice, id, area, selected);
-    ghmetro::Panel(area,ghmetro::Color(selected ? GH_ROLE_SELECTION : GH_ROLE_PANEL_ALT),unit);
+    ghmetro::Panel(area,ghmetro::Color(!enabled ? GH_ROLE_BG : selected ? GH_ROLE_SELECTION : GH_ROLE_PANEL_ALT),unit);
     const float iconSize = (std::min)(GhUiH(area) * .58f, 116.f * unit);
     const float mid = (area.left + area.right) * .5f;
     const float labelH = (std::min)(GhUiH(area) * .43f, 50.f * unit * g_ghUi.textScale);
@@ -85,7 +85,7 @@ inline void Tile(const D2D1_RECT_F& area, const wchar_t* label, GhMetroGlyph gly
     const auto art = D2D1::RectF(mid - iconSize * .5f, iconTop, mid + iconSize * .5f, iconTop + iconSize);
     GhMetroTileGlyph(art, glyph);
     ghmetro::Text(label, Type::Tile, D2D1::RectF(area.left + 14.f * unit, area.bottom - labelH - 8.f * unit,
-        area.right - 8.f * unit, area.bottom - 5.f * unit), ghmetro::white);
+        area.right - 8.f * unit, area.bottom - 5.f * unit), enabled ? ghmetro::white : ghmetro::Color(GH_ROLE_TEXT_DIM));
     if (selected) ghmetro::Focus(area,unit);
 }
 
@@ -145,7 +145,7 @@ inline void Report(const ghcollect::DeliveryView& view, ghreportui::Action selec
     }
 }
 
-inline void Sharing(int selected, bool sharing, const wchar_t* capture, const wchar_t* captureAction, bool failed)
+inline void Sharing(int selected, bool sharing, const wchar_t* capture, const wchar_t* captureAction, bool canArm, bool failed)
 {
     const auto f = Chrome(L"sharing settings");
     auto in = Summary(f, selected ? L"Capture next launch" : L"Automatic crash reports",
@@ -153,11 +153,11 @@ inline void Sharing(int selected, bool sharing, const wchar_t* capture, const wc
         failed ? ghreportui::Mark::Warning : ghreportui::Mark::Envelope);
     Copy(selected
         ? L"Share checkpoints and any failure summary for one game launch. If Nexia closes, the inbox keeps its last stage for three days. A checkpoint alone does not confirm a crash."
-        : L"Send a summary of failed games to the private Nexia PC inbox. Shares the build, known title, error codes and available loader events. Raw logs stay here. Reports expire after three days.",
+        : L"Share a launch checkpoint while a game runs and a summary if it fails. Completed games close their checkpoint. Private records expire after three days. Raw logs stay here.",
         Type::Detail, in, ghmetro::Color(GH_ROLE_TEXT_DIM_ON_BG));
     Tile(Button(f, 0, 2), sharing ? L"Disable auto reports" : L"Enable auto reports",
         GhMetroGlyph::Diagnostics, selected == 0, 920, f.unit);
-    Tile(Button(f, 1, 2), captureAction, GhMetroGlyph::Recent, selected == 1, 921, f.unit);
+    Tile(Button(f, 1, 2), sharing ? L"Covered automatically" : captureAction, GhMetroGlyph::Recent, selected == 1 && canArm, 921, f.unit, canArm);
 }
 } // namespace ghreportmetro
 
@@ -165,7 +165,7 @@ inline void GhUiPageReportSharing(int selected, bool sharing, const wchar_t* cap
                                   bool canArm, bool failed)
 {
     if (GhDashboardSteelTheme()) {
-        ghreportmetro::Sharing(selected, sharing, captureState, captureAction, failed);
+        ghreportmetro::Sharing(selected, sharing, captureState, captureAction, canArm, failed);
         return;
     }
     struct Settings { bool sharing; const wchar_t* capture; } settings{sharing, captureState};
@@ -186,12 +186,13 @@ inline void GhUiPageReportSharing(int selected, bool sharing, const wchar_t* cap
             item.right.set(s.sharing ? L"On" : L"Off");
         } else {
             item.title.set(L"Capture next launch");
-            item.right.set(s.capture);
+            item.right.set(s.sharing ? L"Covered automatically" : s.capture);
+            item.disabled = s.sharing;
         }
     };
     if (failed) vm.chrome.status.set(L"Could not save that change.");
     if (selected == 0) {
-        vm.detail.set(L"Send failure summaries to the private Nexia PC inbox. Reports expire after three days.");
+        vm.detail.set(L"Share launch checkpoints and failure summaries with the private Nexia PC inbox. Records expire after three days.");
         vm.detail2.set(L"Shares the build, known title, error codes and available loader events. Raw logs stay on the console.");
     } else {
         vm.detail.set(L"Share checkpoints and any failure summary during one launch. The inbox keeps the latest stage for three days.");

@@ -9,7 +9,7 @@
 static std::mutex g_luiCaptureMutex;
 struct LuiCaptureRun {
     ghcapture::RunKey key{};
-    uint64_t version = 0, startedSec = 0, startedTick = 0;
+    uint64_t version = 0, startedSec = 0, startedTick = 0, automaticConsent = 0;
     std::atomic<bool> openAllowed{true}, expired{false};
     ghsession::Title title = ghsession::Title::Other;
     ghcapture::Outbox outbox;
@@ -42,7 +42,8 @@ static void LuiLoadLaunchCapture() noexcept
         if (!ghrepo::ReadFileAll(LuiCaptureMarker(), record, 64) || record.empty()) return;
         const auto data = std::string_view(reinterpret_cast<const char*>(record.data()), record.size());
         const auto now = LuiCaptureSeconds();
-        if (const auto armed = ghcapture::ArmTime(data, now)) {
+        const auto armed = ghcapture::ArmTime(data, now);
+        if (armed && !LuiCrashCollectionAllowed(g_luiCrashConsent.load())) {
             const std::lock_guard lock(g_luiCaptureMutex);
             g_luiCaptureArmTime = armed;
         } else LuiCaptureDisarmDisk();
@@ -55,7 +56,8 @@ static bool LuiLaunchCaptureArm(bool enable) noexcept
 {
     try {
         const std::lock_guard lock(g_luiCaptureMutex);
-        if (g_luiCaptureRun && g_luiCaptureRun->active) return false;
+        if ((enable && LuiCrashCollectionAllowed(g_luiCrashConsent.load())) ||
+            (g_luiCaptureRun && g_luiCaptureRun->active)) return false;
         if (!enable) {
             g_luiCaptureArmTime = 0;
             const bool ok = LuiCaptureDisarmDisk();
@@ -114,7 +116,8 @@ static void LuiRunCaptureSender(std::shared_ptr<LuiCaptureRun> run) noexcept
         try {
             const auto body = ghcapture::ToJson(run->key, run->version, run->title, *next);
             const auto allowed = [&](uint64_t) noexcept {
-                return LuiCaptureFresh(*run) && (next->close || run->openAllowed.load());
+                return LuiCaptureFresh(*run) && (next->close || (run->openAllowed.load() &&
+                    (!run->automaticConsent || LuiCrashCollectionAllowed(run->automaticConsent))));
             };
             // The same gate runs again immediately before the HTTP send.
             accepted = ghcollect::PostPrivate(L"/v1/checkpoints", body, {}, allowed, 0).status == 204;
@@ -135,31 +138,57 @@ static void LuiKickCaptureSender(const std::shared_ptr<LuiCaptureRun>& run)
     catch (...) { run->worker = false; run->status = ghcapture::Status::Failed; }
 }
 
+// Clear a redundant one-shot marker on preference changes. An active silent
+// capture loses permission to send game information immediately on opt-out.
+// The close uses only its anonymous run key and fixed erasure fields.
+static bool LuiResetCaptureForPreference(bool enable) noexcept
+{
+    const std::lock_guard lock(g_luiCaptureMutex);
+    try {
+        g_luiCaptureArmTime = 0;
+        const auto& run = g_luiCaptureRun;
+        if (run && (!enable || !run->automaticConsent)) {
+            run->openAllowed.store(false);
+            run->active = false;
+            run->outbox.Close();
+            LuiKickCaptureSender(run);
+        }
+        const bool ok = LuiCaptureDisarmDisk();
+        g_luiCaptureSetupFailed = !ok;
+        return ok;
+    } catch (...) { return false; }
+}
+
+// Return true only for the manually armed preflight. Automatic sharing starts
+// the same scoped checkpoint worker in the background and never delays Play.
 static bool LuiBeginLaunchCapture() noexcept
 {
     const std::lock_guard lock(g_luiCaptureMutex);
-    if (!g_luiCaptureArmTime) return false;
+    const auto consent = g_luiCrashConsent.load();
+    const bool automatic = LuiCrashCollectionAllowed(consent);
     const auto armed = std::exchange(g_luiCaptureArmTime, 0);
+    if (!automatic && !armed) return false;
     try {
         const auto now = LuiCaptureSeconds();
         g_luiCaptureRun.reset();
-        if (!LuiCaptureDisarmDisk()) { g_luiCaptureSetupFailed = true; return true; }
-        if (now < armed || now - armed >= ghcapture::armLifetime) return false;
+        if (armed && !LuiCaptureDisarmDisk()) { g_luiCaptureSetupFailed = true; return !automatic; }
+        if (!automatic && (now < armed || now - armed >= ghcapture::armLifetime)) return false;
         auto run = std::make_shared<LuiCaptureRun>();
         if (BCryptGenRandom(nullptr, run->key.data(), static_cast<ULONG>(run->key.size()),
                             BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
             g_luiCaptureSetupFailed = true;
-            return true;
+            return !automatic;
         }
         run->version = GhOwnPackageVersion();
         run->title = ghsession::KnownTitle(g_launcherSelectedApp);
         run->startedSec = now;
         run->startedTick = GetTickCount64();
+        run->automaticConsent = automatic ? consent : 0;
         g_luiCaptureRun = run;
         g_luiCaptureSetupFailed = false;
         LuiKickCaptureSender(run);
     } catch (...) { g_luiCaptureSetupFailed = true; }
-    return true;
+    return !automatic;
 }
 
 static void LuiCapturePhase(ghsession::Phase phase, ghsession::Architecture arch) noexcept
@@ -179,12 +208,12 @@ static bool LuiFinishLaunchCapture(bool discard) noexcept
     if (!run || !run->active) return false;
     run->active = false;
     if (!LuiCaptureFresh(*run)) return false;
-    if (discard) {
+    if (discard || run->automaticConsent) {
         run->openAllowed.store(false);
         run->outbox.Close();
         LuiKickCaptureSender(run);
     }
-    return true;
+    return !run->automaticConsent;  // only a manual arm grants a one-report send
 }
 
 static bool LuiCaptureCanRetry() noexcept
