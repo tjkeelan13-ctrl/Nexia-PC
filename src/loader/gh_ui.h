@@ -69,6 +69,8 @@ struct GhUiState {
     GhCom<IDWriteTextFormat>      fmt[GH_TYPE_COUNT];
     GhCom<ID2D1LinearGradientBrush> gradBg;   // GH_BG_VGRADIENT (opaque stops only)
     GhCom<ID2D1Bitmap>            bgBitmap;    // GH_BG_IMAGE, decoded once per apply
+    GhCom<ID2D1Bitmap>            dashboardAtlas;  // lazily decoded once per dashboard target
+    bool                          dashboardAtlasTried = false;
     GhCom<ID2D1SolidColorBrush>   brushGloss;  // the gloss motif, stacked in bands
     GhCom<ID2D1SolidColorBrush>   brushDim;    // the scrim behind a modal
 
@@ -85,6 +87,10 @@ struct GhUiState {
     // asks for this and gets a family that really is installed.
     std::wstring                  sysFamily = L"Segoe UI";
 
+    GhCom<ID2D1SolidColorBrush> dashboardInk;
+    GhCom<ID2D1LinearGradientBrush> dashboardCaption;
+    GhCom<IDWriteTextFormat> dashboardFormats[7];
+    float dashboardFontScale = 0.f;
     float textScale = 1.f;
     float safeX = 0.f, safeY = 0.f;               // resolved safe-area inset, pixels
     bool  ready = false;
@@ -211,7 +217,13 @@ inline bool GhUiLoadThemeFont(const GhTheme& t)
 inline bool GhUiApply(const GhTheme& t)
 {
     if (!g_ghUi.dc || !g_ghUi.dw) return false;
+    g_ghUi.dashboardAtlas.reset();
+    g_ghUi.dashboardAtlasTried = false;
 
+    g_ghUi.dashboardInk.reset();
+    g_ghUi.dashboardCaption.reset();
+    g_ghUi.dashboardFontScale = 0.f;
+    for (auto& format : g_ghUi.dashboardFormats) format.reset();
     for (int i = 0; i < GH_ROLE_COUNT; ++i) {
         g_ghUi.brush[i].reset();
         if (FAILED(g_ghUi.dc->CreateSolidColorBrush(GhUiColorOf(t, i), g_ghUi.brush[i].put())))
@@ -391,6 +403,10 @@ inline D2D1_RECT_F GhUiFrame()
 inline bool g_ghUiInteractive = false;
 inline bool g_ghUiMotionEnabled = true;
 inline float g_ghUiPointerX = -1.f, g_ghUiPointerY = -1.f; // normalized CoreWindow coordinates
+// CoreWindow dispatch and the dashboard consume these on the same UI thread.
+// A click remembers its own coordinates even if another move arrives this frame.
+inline unsigned g_ghUiClickSerial = 0;
+inline float g_ghUiClickX = -1.f, g_ghUiClickY = -1.f;
 inline ghuimotion::Items g_ghUiMotionItems;
 inline int64_t g_ghUiMotionClockPin = -1; // deterministic WIC fixture time
 
@@ -712,10 +728,15 @@ inline void GhUiSeparator(const D2D1_RECT_F& r, int role = GH_ROLE_EDGE)
 // The page background. This is the one that fixes a real latent bug: nine pages
 // each did their own dc->Clear(0x0E1116) with the colour written out, so
 // changing the background brush left nine screens behind.
-inline void GhUiBackground(const wchar_t* page = L"")
+inline void GhUiBeginMotionFrame(const wchar_t* page)
 {
     if (g_ghUiInteractive && g_ghUiMotionEnabled)
         g_ghUiMotionItems.Begin(g_ghUiMotionClockPin >= 0 ? uint64_t(g_ghUiMotionClockPin) : GetTickCount64(), page);
+}
+
+inline void GhUiBackground(const wchar_t* page = L"")
+{
+    GhUiBeginMotionFrame(page);
     if (!g_ghUi.dc) return;
     const GhTheme& t = GhThemeCurrent();
     if (t.bgKind == GH_BG_IMAGE && g_ghUi.bgBitmap) {

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "gh_ui_dashboard.h"
+#include "gh_metro_menu.h"
 #include "gh_ui_layout.h"
 
 struct GhDashboardPageContext {
@@ -14,7 +15,10 @@ struct GhDashboardPageContext {
     uint32_t recentApp = 0;
     bool crashSharing = false;
     bool diagnosticExport = true;
+    const GhMetroMenu* metro = nullptr;
 };
+
+#include "gh_ui_page_metro.h"
 
 inline bool GhDashboardSteelTheme()
 {
@@ -218,6 +222,7 @@ inline void GhDashboardDrawConsoleCard(const D2D1_RECT_F& rect, bool focused,
 
 inline void GhUiPageDashboard(const GhDashboardPageContext& vm)
 {
+    if (vm.metro && GhDashboardSteelTheme()) { GhMetroPage(vm); return; }
     GhUiChrome chrome;
     chrome.title.set(GhDashboardLabelsFor(1, 0).title);
     chrome.subline.set(L"Home");

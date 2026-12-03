@@ -70,6 +70,10 @@ def verify(stage, version, unpacked, profile):
                 continue
             source_files[f"{destination}/{path.relative_to(directory).as_posix()}"] = path
 
+    if profile == "steam-library":
+        atlas = Path("themes/nexia-console/dashboard-atlas.png")
+        source_files[atlas.as_posix()] = ROOT / "corpus" / atlas
+
     vc = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
           "msvcp140_codecvt_ids.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
     dxc = {"dxcompiler.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",

@@ -9463,6 +9463,8 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     DWORD lastNav = 0;
     bool showDashboard = LuiDashboardEnabled();
     GhDashboardMenu dashboard(LuiDiagnosticsAvailable());
+    GhMetroMenu metro(LuiDiagnosticsAvailable());
+    WORD metroShoulders = 0xFFFF;
     ghinput::MenuController dashboardInput;
     int dashboardRecent = -1, dashboardInstalled = 0;
     std::wstring dashboardRecentDetail;
@@ -9528,6 +9530,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                     dashboardRecent = i;
             }
             dashboard.SetRecent(dashboardRecent >= 0);
+            metro.SetRecent(dashboardRecent >= 0);
             dashboardRecentDetail = dashboardRecent >= 0 ? LuiPlayLine(all[dashboardRecent]) : std::wstring{};
         }
         sel = 0; prev = 0xFFFF;
@@ -9756,6 +9759,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     } pickerUp;
     uint64_t transferRevision = g_luiTransfer.Revision();
     for (;;) {
+        const unsigned clickBeforeEvents = g_ghUiClickSerial;
         const uint64_t revision = g_luiTransfer.Revision();
         if (revision != transferRevision) {
             transferRevision = revision;
@@ -9854,10 +9858,24 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 pad = {g_padState.wButtons, g_padState.sThumbLX, g_padState.sThumbLY,
                        g_padConnected || g_synSticky};
             }
-            const GhDashboardAction action = dashboard.Apply(
-                dashboardInput.Poll(pad, ghinput::MenuBindings{}, GetTickCount()));
+            const auto input = dashboardInput.Poll(pad, ghinput::MenuBindings{}, GetTickCount());
+            const bool mosaic = GhDashboardSteelTheme();
+            const WORD shoulders = pad.buttons & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER);
+            const WORD tabPress = shoulders & ~metroShoulders;
+            metroShoulders = pad.connected ? shoulders : 0xFFFF;
+            GhDashboardAction action;
+            if (mosaic && g_ghUiClickSerial != clickBeforeEvents) {
+                action = ghmetro::Click(metro, g_ghUiClickX*g_ghUi.canvasW, g_ghUiClickY*g_ghUi.canvasH);
+            } else if (mosaic && (tabPress == XINPUT_GAMEPAD_LEFT_SHOULDER || tabPress == XINPUT_GAMEPAD_RIGHT_SHOULDER)) {
+                metro.StepHub(tabPress == XINPUT_GAMEPAD_LEFT_SHOULDER ? -1 : 1);
+                action = GhDashboardAction::None;
+            } else {
+                action = mosaic ? metro.Apply(input) : dashboard.Apply(input);
+            }
             if (action != GhDashboardAction::None) {
-                if (action == GhDashboardAction::Library || action == GhDashboardAction::Recent) {
+                if (action == GhDashboardAction::Library || action == GhDashboardAction::Recent ||
+                    action == GhDashboardAction::Installed || action == GhDashboardAction::Available ||
+                    action == GhDashboardAction::Search) {
                     // The dashboard has no search field. Drop physical keys
                     // typed here so they cannot land in Library search.
                     {
@@ -9869,11 +9887,18 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                     showDashboard = false;
                     prev = 0xFFFF;
                     lastNav = GetTickCount();
+                    if (mosaic || action == GhDashboardAction::Recent) {
+                        ws.drawer = action == GhDashboardAction::Installed ? 1 :
+                                    action == GhDashboardAction::Available ? 2 : 0;
+                        ws.inDrawers = false;
+                        g_pickQuery.clear();
+                        g_pickSelStart = g_pickSelEnd = 0;
+                        sel = 0;
+                        applyFilter();
+                    }
+                    if (action == GhDashboardAction::Search) PickerOskShow();
                     if (action == GhDashboardAction::Recent && dashboardRecent >= 0) {
                         const auto& recent = all[dashboardRecent];
-                        ws.drawer = 0;
-                        ws.inDrawers = false;
-                        applyFilter();
                         for (int i = 0; i < (int)items.size(); ++i) {
                             if (items[i].guest != recent.guest || items[i].app != recent.app) continue;
                             sel = i;
@@ -9885,9 +9910,12 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                     openPackages();
                 } else if (action == GhDashboardAction::Themes) {
                     LauncherThemes();
-                } else {
+                } else if (action == GhDashboardAction::Manage) {
+                    LauncherFromPc();
+                } else if (action == GhDashboardAction::Diagnostics) {
                     LauncherDiagnostics();
                 }
+                metroShoulders = 0xFFFF;
                 dashboardInput.Reset();
                 continue;
             }
@@ -9899,6 +9927,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             data.crashSharing = true;
 #endif
             data.diagnosticExport = GhDiagnosticsEnabled();
+            data.metro = mosaic ? &metro : nullptr;
             g_lui.dc->BeginDraw();
             ghart::BeginFrame();
             GhUiPageDashboard(data);

@@ -1,4 +1,6 @@
-#include "../src/loader/gh_ui_dashboard.h"
+#include "../src/loader/gh_metro_menu.h"
+#include <set>
+#include <vector>
 
 #include <cassert>
 #include <string_view>
@@ -25,8 +27,78 @@ static_assert(wstring_view(GhDashboardLabelsFor(1, -1).breadcrumb) == L"Dashboar
 static_assert(wstring_view(GhDashboardLabelsFor(1, 3).breadcrumb) == L"Dashboard  ›  All titles");
 static_assert(wstring_view(GhDashboardLabelsFor(2, 0).title) == GH_PRODUCT_HEADING);
 
+static void CheckMosaic()
+{
+    using enum GhDashboardAction;
+    for (bool recent : {false,true}) for (bool diagnostic : {false,true}) {
+        for (auto hub : {GhMetroHub::Home,GhMetroHub::Games,GhMetroHub::System}) {
+            GhMetroMenu menu(diagnostic);
+            menu.SetRecent(recent);
+            menu.SelectHub(hub,false);
+            const auto b = menu.Board();
+            std::set<GhDashboardAction> unique;
+            for (int i=0;i<b.count;++i) assert(unique.insert(b.tiles[i].action).second);
+            assert(!unique.contains(None));
+            assert(unique.contains(Recent) == (recent && hub != GhMetroHub::System));
+            assert(unique.contains(Diagnostics) == (diagnostic && hub != GhMetroHub::Games));
+            for (int x=0;x<5;++x) for (int y=0;y<b.rows;++y) {
+                int hits = 0;
+                for (int i=0;i<b.count;++i) {
+                    const auto& t = b.tiles[i];
+                    hits += x>=t.x && x<t.x+t.w && y>=t.y && y<t.y+t.h;
+                }
+                assert(hits==1 && b.At(x,y));
+            }
+            // Traverse from the default focus using only D-pad and A. A large
+            // tile may remember a different entry cell even with the same action.
+            std::set<GhDashboardAction> reached;
+            std::vector<GhMetroMenu> states{menu};
+            for (int depth=0;depth<8 && reached!=unique;++depth) {
+                std::vector<GhMetroMenu> next;
+                for (auto state: states) {
+                    reached.insert(state.Apply(ghinput::Open));
+                    for (auto direction: {ghinput::Up,ghinput::Down,ghinput::Left,ghinput::Right}) {
+                        auto moved=state;
+                        moved.Apply(direction);
+                        if (!moved.OnTabs() && moved.Focus()!=state.Focus()) next.push_back(moved);
+                    }
+                }
+                states.swap(next);
+            }
+            assert(reached==unique);
+            for (auto size : {GhMetroRect{35,25,1245,695},GhMetroRect{80,55,1840,1025}}) {
+                for (float text : {1.f,1.4f}) {
+                    const auto frame=GhMetroArrange(size,text);
+                    assert(frame.header.b < frame.board.t && frame.board.b < frame.footer.t);
+                    assert(frame.tabs.back().r < size.r);
+                    for (int i=0;i<b.count;++i) {
+                        const auto r=frame.Tile(b.tiles[i]);
+                        assert(r.l>=size.l && r.r<=size.r && r.b<=frame.board.b+0.01f && r.t>=frame.board.t);
+                        assert(r.Contains((r.l+r.r)/2,(r.t+r.b)/2) && !r.Contains(r.r,r.b));
+                        for(int j=0;j<i;++j) {
+                            const auto other=frame.Tile(b.tiles[j]);
+                            assert(r.r<=other.l || r.l>=other.r || r.b<=other.t || r.t>=other.b);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    GhMetroMenu m(true);
+    assert(m.Focus()==Library);
+    m.Apply(ghinput::Up); assert(m.OnTabs());
+    m.Apply(ghinput::Right); assert(m.Hub()==GhMetroHub::Games && m.OnTabs());
+    m.Apply(ghinput::Down); assert(!m.OnTabs() && m.Focus()==Library);
+    m.StepHub(1); assert(m.Focus()==Packages && m.Hub()==GhMetroHub::System);
+    m.Apply(ghinput::Back); assert(m.Focus()==Library && m.Hub()==GhMetroHub::Home);
+    assert(m.Apply(ghinput::Back)==Library);
+    m.SetRecent(true); m.Apply(ghinput::Right); assert(m.Focus()==Recent);
+    m.SetRecent(false); assert(m.Focus()==Available);
+}
+
 int main()
 {
+    CheckMosaic();
     using enum GhDashboardAction;
 
     GhDashboardMenu basic(false);
