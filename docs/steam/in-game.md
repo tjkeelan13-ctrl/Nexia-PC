@@ -120,6 +120,11 @@ does not run Steam's own content system, so the shim answers the game's "which i
 and "where is this item installed" questions from that file. Other UGC calls (queries, details) go to the
 engine. With no state file, everything is forwarded unchanged.
 
+When a local Workshop preference is active, the launcher atomically publishes
+`LocalState\gh_workshop_active_<app>.txt` before launch. The packaged x64 bridge reads this filtered
+inventory first. The pause marker mounts zero Workshop items. Disabled IDs are excluded from enumeration, direct install lookups and download requests. Removing the preference restores
+the original inventory. The full sync inventory and account membership remain independent of this file.
+
 ## Friends, lobbies, invites, overlay
 
 The in-game overlay belongs to the loader ([../launcher/overlay.md](../launcher/overlay.md)). It gets

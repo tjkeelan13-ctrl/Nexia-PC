@@ -574,7 +574,7 @@ inline const wchar_t* GhUserAgent()
 inline bool HttpGet(const std::string& url, uint64_t maxBytes, std::vector<uint8_t>* body,
                     HANDLE file, std::string* sha256Out, uint64_t* gotBytes, std::string& why,
                     volatile LONG* cancel = nullptr, uint64_t rangeOff = 0, uint64_t rangeLen = 0,
-                    volatile LONG64* progress = nullptr)
+                    volatile LONG64* progress = nullptr, bool redirects = true)
 {
     std::wstring wurl = Widen(url);
     URL_COMPONENTS uc{}; uc.dwStructSize = sizeof(uc);
@@ -599,6 +599,10 @@ inline bool HttpGet(const std::string& url, uint64_t maxBytes, std::vector<uint8
     req = WinHttpOpenRequest(con, L"GET", obj.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                              uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
     if (!req){ why = "open request failed"; goto done; }
+    if (!redirects) {
+        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        if (!WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy))) { why = "redirect policy failed"; goto done; }
+    }
     if (rangeLen){
         // A byte range of a bigger file (a member of a vendor's zip). The server
         // must answer 206 with exactly that range; a 200 (whole file) is refused.

@@ -2108,16 +2108,32 @@ struct GhWsEntry { uint64_t id, size; uint32_t updated; char folder[MAX_PATH]; }
 static GhWsEntry* g_ws = nullptr;
 static int        g_ws_n = -1;              // -1 = no state file: forward everything
 static FILETIME   g_ws_mtime = {};
+static uint32_t   g_ws_app = 0;
+static bool       g_ws_filtered = false;
+static bool       g_ws_paused = false;
+static int        g_ws_blocked_start = 0, g_ws_capacity = 0;
 static SRWLOCK    g_ws_lk = SRWLOCK_INIT;
 static void gh_ws_load() {
     char path[MAX_PATH];
     strcpy_s(path, MAX_PATH, gh_log_path());
     char* sl = strrchr(path, '\\');
     if (!sl) return;
-    snprintf(sl + 1, MAX_PATH - (size_t)(sl + 1 - path), "gh_workshop_%u.txt", (unsigned)gh_resolve_appid());
+    const uint32_t app = gh_resolve_appid();
+    const size_t available = MAX_PATH - (size_t)(sl + 1 - path);
+    snprintf(sl+1,available,"gh_workshop_active_%u.txt",app);
     WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &fa)) { AcquireSRWLockExclusive(&g_ws_lk); g_ws_n = -1; ReleaseSRWLockExclusive(&g_ws_lk); return; }
-    if (g_ws_n >= 0 && CompareFileTime(&fa.ftLastWriteTime, &g_ws_mtime) == 0) return;
+    const bool filtered = GetFileAttributesExA(path,GetFileExInfoStandard,&fa) != FALSE;
+    if (!filtered) {
+        snprintf(sl+1,available,"gh_workshop_%u.txt",app);
+        if (!GetFileAttributesExA(path,GetFileExInfoStandard,&fa)) {
+            AcquireSRWLockExclusive(&g_ws_lk); g_ws_n = -1; ReleaseSRWLockExclusive(&g_ws_lk); return;
+        }
+    }
+    AcquireSRWLockShared(&g_ws_lk);
+    const bool cached = g_ws_n >= 0 && g_ws_app == app && g_ws_filtered == filtered &&
+                        CompareFileTime(&fa.ftLastWriteTime,&g_ws_mtime) == 0;
+    ReleaseSRWLockShared(&g_ws_lk);
+    if (cached) return;
     HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;
     DWORD sz = GetFileSize(h, nullptr), rd = 0;
@@ -2128,13 +2144,18 @@ static void gh_ws_load() {
     int lines = 1;
     for (DWORD i = 0; i < rd; ++i) lines += buf[i] == '\n';
     GhWsEntry* v = (GhWsEntry*)calloc((size_t)lines, sizeof(GhWsEntry));
-    int n = 0;
+    int n = 0, blockedStart = lines;
+    bool paused = false;
     for (char* line = buf; v && line && *line; ) {
         char* nl = strchr(line, '\n');
         if (nl) *nl = 0;
         char* f[6] = {}; int k = 0;
         for (char* c = line; k < 6; ) { f[k++] = c; char* t = strchr(c, '\t'); if (!t) break; *t = 0; c = t + 1; }
-        if (k >= 5 && f[0][0]) {
+        if (filtered && k == 1 && !strcmp(f[0], "#paused")) paused = true;
+        else if (filtered && k == 2 && !strcmp(f[0], "#disabled")) {
+            // Keep blocked IDs at the end, outside the enumerated install rows.
+            v[--blockedStart].id = _strtoui64(f[1], nullptr, 10);
+        } else if (k >= 5 && f[0][0]) {
             GhWsEntry& e = v[n];
             e.id = _strtoui64(f[0], nullptr, 10);
             e.size = _strtoui64(f[2], nullptr, 10);
@@ -2147,7 +2168,10 @@ static void gh_ws_load() {
     }
     free(buf);
     AcquireSRWLockExclusive(&g_ws_lk);
-    free(g_ws); g_ws = v; g_ws_n = v ? n : -1; g_ws_mtime = fa.ftLastWriteTime;
+    g_ws_paused = filtered && (paused || !v);
+    g_ws_capacity = v ? lines : 0;
+    g_ws_blocked_start = v ? blockedStart : 0;
+    free(g_ws); g_ws = v; g_ws_n = v ? n : (filtered ? 0 : -1); g_ws_mtime = fa.ftLastWriteTime; g_ws_app = app; g_ws_filtered = filtered;
     ReleaseSRWLockExclusive(&g_ws_lk);
     gh_logf("[gh-shim] workshop: %d items from %s", n, path);
 }
@@ -2164,6 +2188,22 @@ enum { kUgcSubscribe = 72, kUgcNumSubscribed = 74, kUgcGetSubscribed = 75, kUgcI
 static void* g_ugc_vt[kUgcSlots];
 static void* g_ugc_orig[kUgcSlots];
 typedef uint64_t PublishedFileId_t;
+static bool gh_ws_excluded(PublishedFileId_t id) {
+    AcquireSRWLockShared(&g_ws_lk);
+    bool excluded = g_ws_n >= 0 && g_ws_paused;
+    if (g_ws_n >= 0 && g_ws_filtered && !excluded) {
+        // The launcher serializes the ordered set first. It is stored backwards.
+        int lo = g_ws_blocked_start, hi = g_ws_capacity;
+        while (lo < hi) {
+            const int mid = lo + (hi - lo) / 2;
+            if (g_ws[mid].id > id) lo = mid + 1;
+            else hi = mid;
+        }
+        excluded = lo < g_ws_capacity && g_ws[lo].id == id;
+    }
+    ReleaseSRWLockShared(&g_ws_lk);
+    return excluded;
+}
 static uint32_t gh_ugc_num_subscribed(void* self, bool local) {
     gh_ws_load();
     if (g_ws_n < 0) return ((uint32_t (*)(void*, bool))g_ugc_orig[kUgcNumSubscribed])(self, local);
@@ -2182,11 +2222,13 @@ static uint32_t gh_ugc_get_subscribed(void* self, PublishedFileId_t* ids, uint32
 }
 static uint32_t gh_ugc_item_state(void* self, PublishedFileId_t id) {
     gh_ws_load();
+    if (gh_ws_excluded(id)) return 0;
     if (gh_ws_find(id, nullptr)) return 1u /*Subscribed*/ | 4u /*Installed*/;
     return ((uint32_t (*)(void*, PublishedFileId_t))g_ugc_orig[kUgcItemState])(self, id);
 }
 static bool gh_ugc_install_info(void* self, PublishedFileId_t id, uint64_t* size, char* folder, uint32_t cap, uint32_t* ts) {
     gh_ws_load();
+    if (gh_ws_excluded(id)) return false;
     GhWsEntry e;
     if (!gh_ws_find(id, &e))
         return ((bool (*)(void*, PublishedFileId_t, uint64_t*, char*, uint32_t, uint32_t*))g_ugc_orig[kUgcInstallInfo])(self, id, size, folder, cap, ts);
@@ -2196,6 +2238,8 @@ static bool gh_ugc_install_info(void* self, PublishedFileId_t id, uint64_t* size
     return true;
 }
 static bool gh_ugc_download_info(void* self, PublishedFileId_t id, uint64_t* done, uint64_t* total) {
+    gh_ws_load();
+    if (gh_ws_excluded(id)) return false;
     GhWsEntry e;
     if (!gh_ws_find(id, &e))
         return ((bool (*)(void*, PublishedFileId_t, uint64_t*, uint64_t*))g_ugc_orig[kUgcDownloadInfo])(self, id, done, total);
@@ -2205,6 +2249,7 @@ static bool gh_ugc_download_info(void* self, PublishedFileId_t id, uint64_t* don
 }
 static bool gh_ugc_download(void* self, PublishedFileId_t id, bool high) {
     gh_ws_load();
+    if (gh_ws_excluded(id)) return false;
     if (gh_ws_find(id, nullptr)) return true;   // already on disk: nothing to do, as Steam answers for an installed item
     gh_logf("[gh-shim] UGC DownloadItem %llu: not synced -> engine", (unsigned long long)id);
     return ((bool (*)(void*, PublishedFileId_t, bool))g_ugc_orig[kUgcDownload])(self, id, high);

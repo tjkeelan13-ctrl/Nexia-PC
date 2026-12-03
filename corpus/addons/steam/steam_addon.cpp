@@ -510,7 +510,6 @@ static int WorkshopSync(uint32_t app)
     DlProgress(nullptr, "workshop: checking subscriptions", 0, 0, 0, 0);
     ghdl::WsSyncResult r;
     if (ghdl::g_logBudget < 1200) ghdl::g_logBudget = 1200;   // two lines per item
-    ghdl::g_cancelFn = HostCancelled;     // B on the sync screen: play with what is installed
     {   // gh_ws_reserve_mb.txt: free MB to leave on the drive (default 4096, floor 512)
         std::string v; uint64_t mb = 4096;
         if (ReadFileBytes(g_ls + L"gh_ws_reserve_mb.txt", v) && atoi(v.c_str()) > 0) mb = (uint64_t)atoi(v.c_str());
@@ -518,13 +517,20 @@ static int WorkshopSync(uint32_t app)
         ghdl::g_wsReserve = mb << 20;
         if (mb != 4096) Log("workshop reserve " + std::to_string(mb) + " MB");
     }
-    int rc = ghdl::WorkshopSync(app, c.sid, c.token, c.account, WsContentRoot(app), WsStatePath(app), DlProgress, nullptr, &r);
+    ghws::Policy policy;
+    const auto local = g_ls + L"NexiaWorkshop_" + std::to_wstring(app) + L".cfg";
+    if (GetFileAttributesW(local.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        std::string data;
+        if (!ReadFileBytes(local,data,128*1024) || !ghws::ParsePolicy(data,policy)) { Scrub(c.token); return -4; }
+    }
+    ghdl::g_cancelFn = HostCancelled; // B during sync plays with the current local cache.
+    int rc = ghdl::WorkshopSync(app, c.sid, c.token, c.account, WsContentRoot(app), WsStatePath(app), DlProgress, nullptr, &r,policy);
     ghdl::g_cancelFn = nullptr;
     Scrub(c.token);
     Log("workshop sync app=" + std::to_string(app) + " rc=" + std::to_string(rc) + " subscribed=" + std::to_string(r.subscribed) +
         " installed=" + std::to_string(r.installed) + " fetched=" + std::to_string(r.fetched) + " removed=" + std::to_string(r.removed) +
         (r.cancelled ? " cancelled" : ""));
-    return rc;
+    return rc==0 && r.cancelled ? -6 : rc;
 }
 
 static int WorkshopQuery(uint32_t app, uint32_t sort, uint32_t page, const wchar_t* search,
@@ -536,36 +542,45 @@ static int WorkshopQuery(uint32_t app, uint32_t sort, uint32_t page, const wchar
     std::string q;
     if (search && *search) {
         int n = WideCharToMultiByte(CP_UTF8, 0, search, -1, nullptr, 0, nullptr, nullptr);
-        if (n > 1) { q.resize(n - 1); WideCharToMultiByte(CP_UTF8, 0, search, -1, &q[0], n, nullptr, nullptr); }
+        if (n > 1) { q.resize(n); WideCharToMultiByte(CP_UTF8, 0, search, -1, q.data(), n, nullptr, nullptr); q.pop_back(); }
     }
-    std::vector<ghdl::WsItem> items;
+    std::vector<ghdl::WsItem> items, membership;
     uint32_t tot = 0;
-    int rc;
-    if (sort == GH_WS_SORT_SUBSCRIBED) {
-        // The account's own list, one page of 20 from GetUserFiles' full walk.
-        ghdl::CmClient cm;
-        rc = -1;
-        if (cm.connect_and_secure() && cm.login_token(c.sid, c.token, c.account)) {
-            std::vector<ghdl::WsItem> all;
-            if (ghdl::ws_subscribed(cm, c.sid, app, all)) {
-                tot = (uint32_t)all.size();
-                const size_t from = (size_t)(page ? page - 1 : 0) * 20;
-                for (size_t i = from; i < all.size() && i < from + 20; ++i) items.push_back(all[i]);
-                rc = 0;
-            } else rc = -3;
+    int rc = -1;
+    ghdl::CmClient cm;
+    if (cm.connect_and_secure() && cm.login_token(c.sid,c.token,c.account)) {
+        if (sort == GH_WS_SORT_SUBSCRIBED) {
+            rc = ghdl::ws_user_page(cm,c.sid,app,page ? page : 1,20,false,true,items,tot) ? 0 : -3;
+        } else {
+            if (ghdl::ws_query(cm,app,sort,page ? page : 1,20,q,items,&tot)) {
+                if (ghdl::ws_membership(cm,app,items,membership)) rc=0;
+                else {
+                    membership.clear();
+                    rc=ghdl::ws_subscribed(cm,c.sid,app,membership,true)?0:-3;
+                }
+            }
         }
-        if (cm.s != INVALID_SOCKET) closesocket(cm.s);
-    } else rc = ghdl::WorkshopQuery(app, c.sid, c.token, c.account, sort, page ? page : 1, q, items, &tot);
+    }
+    if (cm.s != INVALID_SOCKET) closesocket(cm.s);
     Scrub(c.token);
     if (rc) { Log("workshop query app=" + std::to_string(app) + " sort=" + std::to_string(sort) + " rc=" + std::to_string(rc)); return rc; }
     const auto st = ghdl::ws_state_read(WsStatePath(app));
+    std::set<uint64_t> subscribed;
+    for (const auto& entry : membership) subscribed.insert(entry.id);
     for (const auto& it : items) {
         const std::wstring title = W(it.title), desc = W(it.desc);
         GhWorkshopItem w = {};
         w.size = (uint32_t)sizeof w;
-        w.flags = (sort == GH_WS_SORT_SUBSCRIBED ? GH_WS_SUBSCRIBED : 0) | (st.count(it.id) ? GH_WS_INSTALLED | GH_WS_SUBSCRIBED : 0);
+        w.flags = (sort == GH_WS_SORT_SUBSCRIBED || subscribed.count(it.id) ? GH_WS_SUBSCRIBED : 0) | (st.count(it.id) ? GH_WS_INSTALLED : 0);
         w.id = it.id; w.bytes = it.size; w.updated = it.updated; w.subscriptions = it.subs;
         w.title = title.c_str(); w.desc = desc.empty() ? nullptr : desc.c_str();
+        std::vector<std::string> urls;
+        ghws::AddPicture(urls,it.preview_url);
+        for (const auto& u : it.pictures) ghws::AddPicture(urls,u);
+        std::vector<const char*> pointers;
+        for (const auto& u : urls) pointers.push_back(u.c_str());
+        w.pictures = pointers.data();
+        w.pictureCount = uint32_t(pointers.size());
         emit(ctx, &w);
     }
     if (total) *total = tot;
@@ -581,6 +596,41 @@ static int WorkshopSubscribe(uint32_t app, uint64_t id, int subscribe)
     Scrub(c.token);
     Log(std::string("workshop ") + (subscribe ? "subscribe" : "unsubscribe") + " app=" + std::to_string(app) + " id=" +
         std::to_string((unsigned long long)id) + " rc=" + std::to_string(rc));
+    return rc;
+}
+
+static int WorkshopSubscriptions(uint32_t app, void* ctx, void (*emit)(void*,uint64_t))
+{
+    if (!app || !emit) return -1;
+    Cred cred;
+    if (!CredRead(cred)) return -10;
+    ghdl::CmClient cm;
+    std::vector<ghdl::WsItem> items;
+    const bool ok = cm.connect_and_secure() && cm.login_token(cred.sid,cred.token,cred.account) &&
+                    ghdl::ws_subscribed(cm,cred.sid,app,items,true);
+    Scrub(cred.token);
+    if (cm.s != INVALID_SOCKET) closesocket(cm.s);
+    if (!ok) return -3;
+    for (const auto& it : items) emit(ctx,it.id);
+    return 0;
+}
+
+static int WorkshopBatch(uint32_t app, const uint64_t* ids, uint32_t count, int subscribe,
+                         void* ctx, int (*stop)(void*), void (*result)(void*,uint64_t,int))
+{
+    if (!app || !ids || !count || count > ghws::MaxItems || !result) return -1;
+    Cred cred;
+    if (!CredRead(cred)) return -10;
+    ghdl::CmClient cm;
+    const bool ok = cm.connect_and_secure() && cm.login_token(cred.sid,cred.token,cred.account);
+    Scrub(cred.token);
+    int rc = ok ? 0 : -3;
+    for (uint32_t n=0; ok && n<count && !(stop && stop(ctx)); ++n) {
+        const int er = ghdl::ws_subscribe(cm,app,ids[n],subscribe != 0);
+        result(ctx,ids[n], er == 1 ? 0 : -3);
+        if (!er) { rc=-3; break; } // connection lost; leave remaining subscriptions untouched
+    }
+    if (cm.s != INVALID_SOCKET) closesocket(cm.s);
     return rc;
 }
 
@@ -630,6 +680,10 @@ extern "C" __declspec(dllexport) int GhAddonInit(const GhHostApi* host, uint32_t
     if (out->size >= offsetof(GhAddonApi, simultaneousGameDownloads) + sizeof(out->simultaneousGameDownloads))
         out->simultaneousGameDownloads = 1;
     Log(std::string("GhAddonInit ok (host ") + (GH_HOST_HAS(host, signInScreen) ? "has" : "LACKS") + " signInScreen)");
+    if (out->size >= offsetof(GhAddonApi, workshopBatch) + sizeof(out->workshopBatch)) {
+        out->workshopSubscriptions = WorkshopSubscriptions;
+        out->workshopBatch = WorkshopBatch;
+    }
     return 0;
 }
 

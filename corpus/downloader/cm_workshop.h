@@ -30,6 +30,7 @@
 //     bool banned=28; uint32 subscriptions=36; }
 #pragma once
 #include "cm_downloader.h"
+#include "../../src/loader/gh_workshop.h"
 #include <map>
 #include <set>
 
@@ -40,9 +41,10 @@ struct WsItem {
     uint32_t app = 0, result = 0, updated = 0, subs = 0;
     bool banned = false;
     std::string title, filename, file_url, preview_url, desc;
+    std::vector<std::string> pictures;
 };
 
-inline void ws_parse_details(const Bytes& b, WsItem& it){
+inline bool ws_parse_details(const Bytes& b, WsItem& it){
     PbReader r(b.data(), b.size()); uint32_t f, w;
     auto str = [&](std::string& s){ Bytes x = r.lendelim(); s.assign(x.begin(), x.end()); };
     while (r.next(f, w)){
@@ -55,36 +57,84 @@ inline void ws_parse_details(const Bytes& b, WsItem& it){
         else if (f == 11 && w == 2) str(it.preview_url);
         else if (f == 14 && w == 1) it.manifest = r.fix64();
         else if (f == 16 && w == 2) str(it.title);
-        else if (f == 18 && w == 2) str(it.desc);
+        else if (f == 17 && w == 2) { str(it.desc); if (it.desc.size() > 8192) it.desc.resize(8192); }
+        else if (f == 18 && w == 2) { if (it.desc.empty()) str(it.desc); else r.skip(w); }
+        else if (f == 51 && w == 2 && it.pictures.size() < ghws::MaxPictures) {
+            const auto bytes = r.lendelim();
+            PbReader pr(bytes.data(), bytes.size()); uint32_t field, wire, type = 0;
+            std::string url;
+            while (pr.next(field,wire)) {
+                if (field == 3 && wire == 2) { auto u=pr.lendelim(); if (u.size() <= 1500) url.assign(u.begin(),u.end()); }
+                else if (field == 7 && wire == 0) type = uint32_t(pr.varint());
+                else pr.skip(wire);
+            }
+            if (pr.valid && type == 0) ghws::AddPicture(it.pictures,url);
+        }
         else if (f == 20 && w == 0) it.updated  = (uint32_t)r.varint();
         else if (f == 28 && w == 0) it.banned   = r.varint() != 0;
         else if (f == 36 && w == 0) it.subs     = (uint32_t)r.varint();
         else r.skip(w);
     }
+    return r.valid;
 }
 
 // The account's subscriptions for one app, every page. false = the call failed
 // (not "no subscriptions": that is true with out empty).
-inline bool ws_subscribed(CmClient& c, uint64_t sid, uint32_t app, std::vector<WsItem>& out){
-    for (uint32_t page = 1; page <= 50; ++page){
-        Bytes body; pb_fix64(body, 1, sid); pb_u32(body, 2, app); pb_u32(body, 4, page);
-        pb_u32(body, 5, 100); pb_str(body, 6, "mysubscriptions");
-        Bytes resp; int32_t er = 0;
-        if (!c.um("PublishedFile.GetUserFiles#1", body, resp, &er) || er != 1){
-            ghlog("ws subscribed page=" + std::to_string(page) + " er=" + std::to_string(er));
-            return false;
-        }
-        uint32_t total = 0; size_t got = 0;
-        PbReader r(resp.data(), resp.size()); uint32_t f, w;
-        while (r.next(f, w)){
-            if (f == 1 && w == 0) total = (uint32_t)r.varint();
-            else if (f == 3 && w == 2){ WsItem it; ws_parse_details(r.lendelim(), it); if (it.id){ out.push_back(it); ++got; } }
-            else r.skip(w);
-        }
-        if (!got || out.size() >= total) break;
+inline bool ws_user_page(CmClient& c, uint64_t sid, uint32_t app, uint32_t page, uint32_t perPage,
+                         bool idsOnly, bool media, std::vector<WsItem>& out, uint32_t& total) {
+    Bytes body; pb_fix64(body, 1, sid); pb_u32(body, 2, app); pb_u32(body, 4, page);
+    pb_u32(body, 5, perPage); pb_str(body, 6, "mysubscriptions");
+    if (idsOnly) pb_bool(body,18,true);
+    if (media) { pb_bool(body,22,true); pb_bool(body,24,false); pb_bool(body,32,true); }
+    Bytes resp; int32_t er = 0;
+    if (!c.um("PublishedFile.GetUserFiles#1", body, resp, &er) || er != 1) return false;
+    PbReader r(resp.data(),resp.size()); uint32_t f,w; bool haveTotal=false;
+    while (r.next(f,w)) {
+        if (f == 1 && w == 0) { total = uint32_t(r.varint()); haveTotal=true; }
+        else if (f == 3 && w == 2) {
+            WsItem it;
+            if (!ws_parse_details(r.lendelim(),it) || !it.id || (it.app && it.app != app)) return false;
+            out.push_back(std::move(it));
+        } else r.skip(w);
     }
-    ghlog("ws subscribed app=" + std::to_string(app) + " n=" + std::to_string(out.size()));
-    return true;
+    return r.valid && haveTotal;
+}
+inline bool ws_subscribed(CmClient& c, uint64_t sid, uint32_t app, std::vector<WsItem>& out, bool idsOnly=false) {
+    ghws::Snapshot snapshot;
+    for (uint32_t page=1; page<=ghws::MaxItems/100; ++page) {
+        uint32_t total=0;
+        const size_t before=out.size();
+        if (!ws_user_page(c,sid,app,page,100,idsOnly,false,out,total)) return false;
+        std::vector<uint64_t> ids;
+        for (size_t i=before;i<out.size();++i) ids.push_back(out[i].id);
+        const auto state=snapshot.Page(total,ids);
+        if (state!=ghws::Snapshot::More) return state==ghws::Snapshot::Complete;
+    }
+    return false; // never prune installed items from a partial subscription snapshot
+}
+
+// Check only the currently displayed page. Installed state may lag an account change.
+inline bool ws_membership(CmClient& c, uint32_t app, const std::vector<WsItem>& items, std::vector<WsItem>& subscribed) {
+    if (items.empty()) return true;
+    Bytes request, reply;
+    pb_u32(request,1,app); pb_u32(request,3,1);
+    for (const auto& item : items) pb_fix64(request,2,item.id);
+    int32_t er = 0;
+    if (!c.um("PublishedFile.AreFilesInSubscriptionList#1",request,reply,&er) || er != 1) return false;
+    PbReader r(reply.data(),reply.size()); uint32_t f,w;
+    while (r.next(f,w)) {
+        if (f != 1 || w != 2) { r.skip(w); continue; }
+        const auto bytes=r.lendelim(); PbReader row(bytes.data(),bytes.size());
+        uint32_t field,wire; WsItem member; bool in=false;
+        while (row.next(field,wire)) {
+            if (field==1 && wire==1) member.id=row.fix64();
+            else if (field==2 && wire==0) in=row.varint()!=0;
+            else row.skip(wire);
+        }
+        if (!row.valid || !member.id) return false;
+        if (in) subscribed.push_back(std::move(member));
+    }
+    return r.valid;
 }
 
 inline bool ws_details(CmClient& c, uint32_t app, const std::vector<uint64_t>& ids, std::vector<WsItem>& out){
@@ -111,7 +161,9 @@ inline bool ws_query(CmClient& c, uint32_t app, uint32_t qtype, uint32_t page, u
     pb_u32(body, 3, perPage ? perPage : 20); pb_u32(body, 5, app);
     if (!search.empty()) pb_str(body, 11, search);
     if (qtype == 3) pb_u32(body, 14, 7);           // trend window: a week
-    pb_bool(body, 22, true);                       // return_short_description
+    pb_bool(body, 20, true);                       // item pictures and gallery
+    pb_bool(body, 22, false);                      // full descriptions
+    pb_bool(body, 38, true);                       // plain readable text
     pb_bool(body, 37, true);                       // return_details
     Bytes resp; int32_t er = 0;
     if (!c.um("PublishedFile.QueryFiles#1", body, resp, &er) || er != 1){
@@ -189,6 +241,8 @@ inline bool ws_state_write(const std::wstring& path, const std::map<uint64_t, Ws
 
 // Files directly in one item folder (items are flat: a .gma or a legacy .bin).
 inline void ws_clear_folder(const std::wstring& dir){
+    const DWORD attr=GetFileAttributesW(dir.c_str());
+    if (attr==INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_REPARSE_POINT)) return;
     WIN32_FIND_DATAW fd; HANDLE f = FindFirstFileW((dir + L"\\*").c_str(), &fd);
     if (f == INVALID_HANDLE_VALUE) return;
     do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW((dir + L"\\" + fd.cFileName).c_str()); }
@@ -220,7 +274,7 @@ inline void ws_item_prog(void* p, const char*, int pct, int, int, unsigned long 
 // success, >0 = items that failed, <0 = setup failure.
 inline int WorkshopSync(uint32_t app, uint64_t sid, const std::string& token, const std::string& account,
                         const std::wstring& contentRoot, const std::wstring& statePath,
-                        ProgressFn cb, void* ctx, WsSyncResult* res = nullptr){
+                        ProgressFn cb, void* ctx, WsSyncResult* res = nullptr, const ghws::Policy& policy = {}){
     WsSyncResult r;
     if (!sid || token.empty()) return -10;
     if (cb) cb(ctx, "connecting", 0, 0, 0, 0);
@@ -239,6 +293,10 @@ inline int WorkshopSync(uint32_t app, uint64_t sid, const std::string& token, co
         ++idx;
         std::wstring dir = contentRoot + L"\\" + std::to_wstring((unsigned long long)it.id);
         auto old = st.find(it.id);
+        if (!policy.Mount(it.id)) {
+            if (old != st.end()) next[it.id] = old->second; // preserve the cached install
+            continue;
+        }
         const bool current = old != st.end() && old->second.manifest == it.manifest && it.manifest &&
                              GetFileAttributesW(dir.c_str()) != INVALID_FILE_ATTRIBUTES;
         if (current){ next[it.id] = old->second; next[it.id].title = it.title; ++r.installed; continue; }
@@ -306,7 +364,7 @@ inline int WorkshopSync(uint32_t app, uint64_t sid, const std::string& token, co
                 // download leaves without heartbeats: log on again once and retry.
                 ghlog("ws relogon before id=" + std::to_string((unsigned long long)it.id));
                 closesocket(c.s); c = CmClient();
-                if (!c.connect_and_secure() || !c.login_token(sid, token, account)){ ws_state_write(statePath, next); return -2; }
+                if (!c.connect_and_secure() || !c.login_token(sid, token, account)){ if (c.s != INVALID_SOCKET) closesocket(c.s); return -2; }
                 rc = DownloadManifestOn(c, key, servers, app, app, it.manifest, dir, "public", ws_item_prog, &wp);
             }
         } else {
@@ -332,11 +390,13 @@ inline int WorkshopSync(uint32_t app, uint64_t sid, const std::string& token, co
     }
     // Unsubscribed since the last sync: Steam removes the content, and so do we.
     for (auto& kv : st)
-        if (!want.count(kv.first) && !kv.second.folder.empty()){
-            ws_clear_folder(kv.second.folder); RemoveDirectoryW(kv.second.folder.c_str()); ++r.removed;
+        if (!want.count(kv.first)){
+            const auto dir=contentRoot+L"\\"+std::to_wstring(kv.first);
+            ws_clear_folder(dir); if (RemoveDirectoryW(dir.c_str())) ++r.removed;
         }
-    ws_state_write(statePath, next);
+    const bool saved=ws_state_write(statePath, next);
     closesocket(c.s);
+    if (!saved) return -4;
     if (cb) cb(ctx, r.cancelled ? "workshop: skipped" : r.failed ? "workshop: some items failed" : "workshop: up to date",
                100, r.installed, r.subscribed, 0);
     ghlog("ws sync app=" + std::to_string(app) + " subscribed=" + std::to_string(r.subscribed) + " installed=" + std::to_string(r.installed) +

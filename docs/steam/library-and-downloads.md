@@ -183,7 +183,11 @@ the add-on. A title opts in with `"workshop": true` in its title config.
 - In the launcher, starting a Workshop title syncs subscriptions first, and the Workshop browser lists
   Subscribed, Popular, Trending, Newest and Search. See [../launcher/library.md](../launcher/library.md).
 
-How the running game learns about the synced items is in [in-game.md](in-game.md).
+Open Workshop from the game page. LB and RB switch tabs while results load. A opens an item, left and right browse available pictures, and up and down scroll the description. X on the item page enables or disables it for this game on this console. **Menu → Disable all Workshop items on launch** starts a clean Workshop test and keeps the account subscriptions and cached downloads. Resume the Workshop to restore the previous individual choices.
+
+On a results list, X marks an item. Menu offers **Subscribe selected**, **Unsubscribe selected**, **Subscribe all shown** and **Unsubscribe all for this game**. “Shown” includes the pages already loaded in the current tab. Unsubscribe all snapshots the signed-in account’s subscriptions for this Steam app, including further pages. The confirmation shows the count. Leaving during a batch stops remaining requests after the current one. Successful changes affect the Steam account across devices. A failed or inconsistent snapshot leaves the batch untouched. The packaged provider supports snapshots of up to 5,000 items.
+
+An item page uses its Workshop thumbnail and up to eight additional image previews from supported Steam image hosts. Publishers determine which pictures and descriptions are available. Live account changes, GMod mounting and any effect on console loading times still require hardware testing. See [in-game.md](in-game.md).
 
 ## Side-loading without Steam
 
