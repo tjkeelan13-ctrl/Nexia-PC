@@ -15,6 +15,25 @@ namespace ghsession {
 enum class Outcome : uint8_t {
     InProgress, Interrupted, UserQuit, CleanExit, ErrorExit, LaunchFailed, RuntimeFailed, Crash, Unknown
 };
+inline constexpr bool NormalReturn(Outcome outcome) noexcept
+{
+    return outcome == Outcome::CleanExit || outcome == Outcome::UserQuit;
+}
+
+// A Guide quit normally completes on the guest's next shared Present.
+// Some guests render elsewhere. Only an explicit confirmation arms this clock.
+class GuideQuitDeadline {
+    uint64_t first = 0;
+    bool armed = false;
+public:
+    static constexpr uint64_t GraceMs = 1500;
+    bool Ready(bool confirmed, uint64_t now, bool failurePublished, bool transferring) {
+        if (!confirmed) { armed = false; return false; }
+        if (!armed) { first = now; armed = true; }
+        return !failurePublished && !transferring && now - first >= GraceMs;
+    }
+};
+
 enum class Phase : uint8_t { Starting, ResolvingExecutable, ReadingExecutable, MappingImage, GuestExecution, FramePresented };
 enum class Architecture : uint8_t { Unknown, X86Interpreter, X86Native, X64 };
 // Values are stored in the local checkpoint. Append newly supported titles.

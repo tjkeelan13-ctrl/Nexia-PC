@@ -103,7 +103,7 @@ static bool LuiDiagnosticsAvailable() noexcept
 #include "gh_background_download.h"
 #include "../../corpus/downloader/cm_install_marker.h"
 #include "gh_download_speeds.h"
-#include "gh_library_focus.h"
+#include "gh_game_return.h"
 #include "gh_steam_library_source.h"
 #include "gh_steam_game_login.h"
 #include "gh_ui_layout.h"
@@ -9554,6 +9554,8 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     bool showDashboard = LuiDashboardEnabled();
     GhDashboardMenu dashboard(LuiDiagnosticsAvailable());
     GhMetroMenu metro(LuiDiagnosticsAvailable() || kLuiMemorySettings);
+    static ghlibrary::ReturnHandoff returnHandoff;
+    const auto returnPath = std::wstring(kLocalState) + L"NexiaGameReturn.dat";
     GhMetroHover metroHover;
     WORD metroShoulders = 0xFFFF;
     ghinput::MenuController dashboardInput;
@@ -9575,6 +9577,11 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     bool titleOpen = false;
     LuiTitleView titleView;
     ghlibrary::PageOrigin titleOrigin;
+    // The cached library can be empty while Steam loads owned titles. Retain
+    // the desired row/tile for a refresh until the player takes over.
+    std::optional<ghlibrary::Focus> pendingReturnRow;
+    std::optional<GhDashboardAction> pendingReturnTile;
+    auto clearReturnFocus = [&] { pendingReturnRow.reset(); pendingReturnTile.reset(); };
     bool uninstallAsk = false;
     LauncherItem uninstallIt;
     bool verifyAsk = false;
@@ -9592,6 +9599,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         g_ghUiPointerX = g_ghUiPointerY = -1.f;
     };
     auto openTitle = [&](bool fromDashboard) {
+        clearReturnFocus();
         titleOrigin = ghlibrary::PageOrigin::Open(items, sel, ws.drawer, g_pickQuery, fromDashboard);
         titleOpen = true;
         // A local executable can have app ID zero. Every explicit open is a new visit.
@@ -9621,10 +9629,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         sel = items.empty() ? 0 : std::clamp(sel, 0, int(items.size())-1);
     };
 
-    auto closeTitle = [&]() {
-        if (!titleOpen) return;
-        titleOpen = false;
-        titleView = {};
+    auto restorePage = [&](const ghlibrary::PageOrigin& origin) {
         // Mods and other subpages share the OSK. Restore the library's filter
         // before locating the game (its position or install state may differ).
         {
@@ -9632,20 +9637,26 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             g_pickKbChars.clear(); g_pickKbBack = 0; g_pickKbClear = false;
         }
         ws.inDrawers = false;
-        sel = titleOrigin.Return(items, ws.drawer, g_pickQuery, applyFilter);
+        sel = origin.Return(items, ws.drawer, g_pickQuery, applyFilter);
         g_pickQueryChanged = false;
         g_pickSelStart = g_pickSelEnd = int(g_pickQuery.size());
-        if (titleOrigin.home) {
-            showDashboard = true;
+        showDashboard = origin.home && LuiDashboardEnabled();
+        if (showDashboard) {
             dashboardInput.Reset();
             metroShoulders = 0xffff;
         }
-        LuiDashboardSound(ghdashsound::Cue::Back);
         transition();
+    };
+    auto closeTitle = [&]() {
+        if (!titleOpen) return;
+        titleOpen = false;
+        titleView = {};
+        restorePage(titleOrigin);
+        LuiDashboardSound(ghdashsound::Cue::Back);
     };
 
     auto rebuild = [&]() {
-        const auto selected = titleOpen ? titleOrigin.game : ghlibrary::Focus::Capture(items, sel);
+        const auto selected = titleOpen ? titleOrigin.game : pendingReturnRow.value_or(ghlibrary::Focus::Capture(items, sel));
         if (titleOpen) { ws.drawer = titleOrigin.drawer; g_pickQuery = titleOrigin.query; }
         all = LuiEnumerate();
         if (LuiDashboardEnabled()) {
@@ -9662,11 +9673,13 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             }
             dashboard.SetRecent(dashboardRecent >= 0);
             metro.SetRecent(dashboardRecent >= 0);
+            if (pendingReturnTile && metro.RestoreFocus(*pendingReturnTile)) pendingReturnTile.reset();
             dashboardRecentDetail = dashboardRecent >= 0 ? LuiPlayLine(all[dashboardRecent]) : std::wstring{};
         }
         applyFilter();
         const int exact = selected.Find(items);
         sel = exact >= 0 ? exact : selected.Neighbour(items);
+        if (exact >= 0) pendingReturnRow.reset();
         if (titleOpen && exact < 0) closeTitle();
         LuiRemoteMirror(all);           // §66: what a phone sees
     };
@@ -9882,6 +9895,11 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
 #endif
 
     rebuild();
+    if (const auto origin = returnHandoff.Take(returnPath)) {
+        restorePage(origin->page);
+        if (!showDashboard && origin->page.game.Find(items) < 0) pendingReturnRow = origin->page.game;
+        if (LuiDashboardEnabled() && !metro.RestoreFocus(origin->tile)) pendingReturnTile = origin->tile;
+    }
     Diag("LAUNCHER picker items=" + std::to_string(all.size()));
     LuiRepoStartupCheck();              // background index check -> "Packages · N update(s)" badge
     LuiShaderBakeStart();               // §47: gh_shbake knob
@@ -9967,6 +9985,8 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
 #ifdef GH_PACKAGED_STEAM_LIBRARY
                     OverlayPrepareDownloads(all, 0);
 #endif
+                    returnHandoff.Remember(returnPath, {titleOpen ? titleOrigin :
+                        ghlibrary::PageOrigin::Open(items, sel, ws.drawer, g_pickQuery, showDashboard), metro.Focus()});
                     PickerOskHide();
                     return it.guest;
                 }
@@ -9988,6 +10008,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             const auto before = metro.Focus();
             const auto revision = metro.Revision();
             GhDashboardAction action = GhDashboardAction::None;
+            if (clicked || input || shoulder) clearReturnFocus();
             if (clicked) {
                 action = GhMetroClick(metro,frame,g_ghUiClickX*g_ghUi.canvasW,g_ghUiClickY*g_ghUi.canvasH);
             } else if (shoulder) {
@@ -10114,7 +10135,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 g_pickQuery = titleOrigin.query;
                 g_pickSelStart = g_pickSelEnd = int(g_pickQuery.size());
             }
-        } else if (qdirty) { sel = 0; applyFilter(); }
+        } else if (qdirty) { clearReturnFocus(); sel = 0; applyFilter(); }
 
         const auto pad = pageInput.Read(rawPad());
         const WORD b = pad.buttons;
@@ -10130,6 +10151,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         if (lx_lo && navGate) synth |= XINPUT_GAMEPAD_DPAD_LEFT;
         if (lx_hi && navGate) synth |= XINPUT_GAMEPAD_DPAD_RIGHT;
         WORD pressed = synth & ~prev;
+        if (pressed || g_ghUiClickSerial != clickBeforeEvents) clearReturnFocus();
         prev = b;                       // edge off the raw buttons; stick uses navGate
 
         int n = (int)items.size();
@@ -10438,6 +10460,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
 #ifdef GH_PACKAGED_STEAM_LIBRARY
             OverlayPrepareDownloads(all, it.app);
 #endif
+            returnHandoff.Remember(returnPath, {titleOrigin, metro.Focus()});
             PickerOskHide();
             return it.guest;
         }

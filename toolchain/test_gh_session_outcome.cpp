@@ -15,6 +15,28 @@ static std::span<const uint8_t> Bytes(std::string_view text)
 
 int main()
 {
+    // Both x86 backends and x64 publish into the same final UI decision.
+    for (const auto arch : {Architecture::X86Native, Architecture::X86Interpreter, Architecture::X64}) {
+        Result active{};
+        active.architecture = arch;
+        active.phase = Phase::GuestExecution;
+        assert(NormalReturn(Finish(active, false, false, true, 0).outcome));
+        assert(NormalReturn(Finish(active, true, false, false, 0).outcome));
+        assert(!NormalReturn(Finish(active, false, false, true, 1).outcome));
+        assert(!NormalReturn(Finish(active, false, true, true, 0).outcome));
+        assert(!NormalReturn(Finish(active, false, false, false, 0).outcome));
+        active.reason = Reason::RuntimeFailure;
+        assert(!NormalReturn(Finish(active, false, false, true, 0).outcome));
+    }
+    GuideQuitDeadline deadline;
+    assert(!deadline.Ready(false, 90000, false, false)); // background game can be silent indefinitely
+    assert(!deadline.Ready(true, 90001, false, false));
+    assert(!deadline.Ready(true, 90001 + GuideQuitDeadline::GraceMs - 1, false, false));
+    assert(!deadline.Ready(true, 95000, true, false));  // preserve failure handling
+    assert(!deadline.Ready(true, 96000, false, true));  // queued/running downloads stay alive
+    assert(deadline.Ready(true, 97000, false, false));
+    assert(!deadline.Ready(false, 98000, false, false));
+    assert(!deadline.Ready(true, 98001, false, false));
     using ghentry::ReadLauncherApiGroup;
     assert(ReadLauncherApiGroup("GetModuleFileNameW") == Reason::ReadLauncherModule);
     assert(ReadLauncherApiGroup("CreateWindowExW") == Reason::ReadLauncherWindow);
