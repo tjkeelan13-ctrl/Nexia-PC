@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $repo = (Resolve-Path "$PSScriptRoot/../..").Path
 $dll = (Resolve-Path -LiteralPath (Join-Path $Stage 'addons/steam/addon.dll')).Path
+$bridge = (Resolve-Path -LiteralPath (Join-Path $Stage 'addons/steam/steam_api64.dll')).Path
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { throw 'The native Steam startup smoke test needs the x64 MSVC toolchain.' }
@@ -40,9 +41,12 @@ try {
     } finally {
         $rule | Remove-NetFirewallRule
     }
+    # The server browser fixture only loads the bridge and supplies an in-process directory.
+    & cl.exe /nologo /std:c++20 /EHsc /MT /O1 "$repo/toolchain/test_gh_steam_server_browser.cpp" /Fe:server-browser.exe
+    & .\server-browser.exe $bridge
     $runtimeTest = Join-Path $work.FullName 'runtime-cache.exe'
     & cl.exe /nologo /std:c++20 /EHsc /MT /O1 "/I$repo/src/loader" "$repo/toolchain/test_gh_steam_runtime_cache.cpp" "/Fe$runtimeTest" /link bcrypt.lib winhttp.lib
-    & $runtimeTest (Join-Path $work.FullName 'runtime-fixture') (Join-Path $Stage 'addons/steam/steam_api64.dll')
+    & $runtimeTest (Join-Path $work.FullName 'runtime-fixture') $bridge
     & cl.exe /nologo /std:c++20 /utf-8 /EHsc /MT /O1 "/I$repo/src/loader" `
         "$repo/toolchain/test_gh_console_signin.cpp" /Fe:console-signin.exe /link windowsapp.lib advapi32.lib bcrypt.lib
     $run = [Diagnostics.ProcessStartInfo]::new((Resolve-Path console-signin.exe).Path)
