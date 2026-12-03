@@ -73,6 +73,14 @@ int wmain(int argc, wchar_t** argv)
     std::ofstream(working, std::ios::binary) << synthetic;
     assert(perform(Action::Save) == Result::Unavailable && perform(Action::Forget) == Result::Unavailable);
     assert(read(slot) == "fixture");
+    assert(fs::remove(slot) && fs::remove(slot.parent_path()));
+    assert(fs::create_directory(slot.parent_path())); // inherited, untrusted directory
+    assert(fs::remove(working) && fs::remove(Receipt(local.wstring())));
+    assert(perform(Action::Restore) == Result::Unsupported && !HasReceipt(local.wstring()));
+    assert(CanSignOut(perform(Action::Forget), false) && fs::is_directory(slot.parent_path()));
+    std::ofstream(slot, std::ios::binary) << "opaque-fixture";
+    assert(perform(Action::Restore) == Result::Unavailable && HasReceipt(local.wstring()));
+    assert(!CanSignOut(perform(Action::Forget), true) && read(slot) == "opaque-fixture");
     FreeSid(sid);
     std::puts("Console-local sign-in encryption, reinstall recovery, sign-out and ACL rejection passed");
 }
