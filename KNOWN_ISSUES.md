@@ -26,6 +26,8 @@ beyond the title screen, so gameplay and frame rate remain untested.
 
 The same player reported limited server browsing. The actual server count, selected filters and join outcome are unknown. The x64 bridge previously returned empty answers for flat server-list requests and could select the lobby interface when a game asked for the server directory. Test discovery and joining separately on hardware using an owned game and a signed-in session.
 
+The public Steam branch offers a Windows x64 entry as well as the default Windows entry. The previous Nexia configuration explicitly selected the `x86-64` beta. Record the branch used before comparing server counts with the same filters and account. A branch change alone cannot establish why the original list was empty.
+
 ### Investigation targets
 
 The following are investigation targets, not confirmed causes:

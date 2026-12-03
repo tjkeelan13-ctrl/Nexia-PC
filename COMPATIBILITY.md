@@ -197,6 +197,10 @@ On 0.1.2.28, the player reported that pressing Play closed both Geometry Dash an
 
 [NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
 
+## Counter-Strike
+
+The first launch target is the original GoldSrc Counter-Strike (Steam app 10). No Xbox run has been reported. For an owned copy, record whether the main menu opens, whether a local map presents a frame, and whether the game returns to the originating library selection on Quit. Leave multiplayer and performance ungraded until separately observed.
+
 ## CastleMiner Z
 
 The player reports that a separate CastleMiner Z port ran on their Xbox. The Windows Steam release has no Nexia PC hardware result yet.
