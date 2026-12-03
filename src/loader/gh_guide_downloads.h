@@ -29,9 +29,9 @@ struct Cursor {
 
     void Move(int delta, int count)
     {
-        selected = std::clamp(selected + delta, 0, std::max(0, count - 1));
-        first = std::clamp(first, std::max(0, selected - Visible + 1),
-                           std::min(selected, std::max(0, count - Visible)));
+        selected = std::clamp(selected + delta, 0, (std::max)(0, count - 1));
+        first = std::clamp(first, (std::max)(0, selected - Visible + 1),
+                           (std::min)(selected, (std::max)(0, count - Visible)));
     }
 };
 
