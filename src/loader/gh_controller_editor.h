@@ -1,18 +1,67 @@
 // Settings > Controls. All edits stay in memory until the player chooses Save.
 #pragma once
+#include <unordered_set>
+#include "gh_binding_preview.h"
+#include "gh_ui_page_bindings.h"
 
 struct LuiBindingRow {
     std::wstring label;
     std::wstring value;
+    const LauncherItem* game = nullptr; // present only on the game picker
+    uint32_t art = 0;
 };
 
-static int LuiBindingChoice(const std::wstring& title, const std::wstring& status,
+struct LuiBindingContext {
+    const unsigned session = g_luiSteamAccountGeneration;
+    const LauncherItem* game = nullptr; // pinned while editing a game or one of its players
+    const LauncherItem* shown = nullptr;
+    ghbinding::PreviewSource source;
+    GhUiText name;
+    GhUiStr<384> description;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    std::shared_ptr<const ghstore::Page> snapshot;
+#endif
+
+    GhBindingGame Preview(const LauncherItem& item)
+    {
+        const uint64_t now = GetTickCount64();
+        if (shown != &item || source.account != g_luiSteamAccountGeneration) {
+            shown = &item;
+            name.setElided(item.display.c_str());
+            const bool owned = std::find(g_luiArtOwned.begin(),g_luiArtOwned.end(),item.app) != g_luiArtOwned.end();
+            if (source.Select(item.app,!strcmp(item.source,"custom"),owned,g_luiSteamAccountGeneration,now)) {
+                description.clear();
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+                snapshot.reset();
+#endif
+            }
+        }
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        if (source.Poll(now)) {
+            if (!snapshot) ghstore::Request(source.app);
+            auto page = ghstore::Snapshot(source.app);
+            if (page && snapshot != page) {
+                snapshot = std::move(page);
+                description.setElided(GhUtf8ToW(snapshot->details.description).c_str());
+            }
+        }
+#endif
+        const wchar_t* fallback = source.app ? L"No store description available." : L"Local game on this console";
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        if (source.app && !snapshot) fallback = L"Loading game details…";
+#endif
+        return {name.c_str(),description.empty() ? fallback : description.c_str(),source.Art(now)};
+    }
+};
+
+static int LuiBindingChoice(LuiBindingContext& context, const std::wstring& title, const std::wstring& status,
                             const std::vector<LuiBindingRow>& rows, int initial = 0)
 {
     GhUiListVM vm;
     vm.chrome.title.setElided(title.c_str());
     vm.chrome.status.setElided(status.c_str());
-    vm.chrome.footer.set(L"A  Select     B  Back");
+    vm.chrome.addHint(GH_GLYPH_A,L"Select");
+    vm.chrome.addHint(GH_GLYPH_B,L"Back");
     vm.emptyText.set(L"No configurable games");
     vm.emptySub.set(L"Install or add a game to configure its controller.");
     vm.count = int(rows.size());
@@ -22,11 +71,13 @@ static int LuiBindingChoice(const std::wstring& title, const std::wstring& statu
         const auto& item = (*static_cast<const std::vector<LuiBindingRow>*>(ctx))[i];
         row.title.setElided(item.label.c_str());
         row.right.setElided(item.value.c_str());
+        row.appId = item.art;
     };
     ghinput::MenuController nav;
     WORD previous = 0xffff;
     for (;;) {
         LuiPadPressed(previous);
+        if (context.session != g_luiSteamAccountGeneration) return -1;
         ghinput::PadSample sample;
         {
             std::lock_guard<std::mutex> lock(g_padMutex);
@@ -39,8 +90,12 @@ static int LuiBindingChoice(const std::wstring& title, const std::wstring& statu
             if ((actions & ghinput::Down) && vm.sel+1 < vm.count) ++vm.sel;
             if (actions & ghinput::Open) return vm.sel;
         }
+        const auto* selected = context.game ? context.game :
+            vm.sel < 0 ? nullptr : rows[vm.sel].game;
+        const auto preview = selected ? context.Preview(*selected) : GhBindingGame{};
         g_lui.dc->BeginDraw();
-        GhUiPageList(vm);
+        ghart::BeginFrame();
+        GhUiPageBindings(vm,selected ? &preview : nullptr,!context.game);
         g_lui.dc->EndDraw();
         LuiPresent();
         Sleep(16);
@@ -55,7 +110,7 @@ static std::wstring LuiBindingName(GhBind action)
     return name;
 }
 
-static bool LuiPickBinding(int src, bool combination, GhBind& action)
+static bool LuiPickBinding(LuiBindingContext& context, int src, bool combination, GhBind& action)
 {
     std::vector<GhBind> targets{{}};
     if (GhSrcIsAnalog(src)) {
@@ -78,14 +133,14 @@ static bool LuiPickBinding(int src, bool combination, GhBind& action)
         if (target.kind==action.kind && target.vk==action.vk) selection = int(rows.size());
         rows.push_back({LuiBindingName(target),L""});
     }
-    const int picked = LuiBindingChoice(GhSrcLabel(src),
+    const int picked = LuiBindingChoice(context,GhSrcLabel(src),
         combination ? L"Choose the action for this combination." : L"Choose an action for this control.",rows,selection);
     if (picked < 0) return false;
     action = targets[picked];
     return true;
 }
 
-static bool LuiEditButtons(GhInputProfile& profile, bool combinations)
+static bool LuiEditButtons(LuiBindingContext& context, GhInputProfile& profile, bool combinations)
 {
     int selected = 0;
     bool changed = false;
@@ -100,11 +155,11 @@ static bool LuiEditButtons(GhInputProfile& profile, bool combinations)
             }
             rows.push_back({GhSrcLabel(i),value});
         }
-        selected = LuiBindingChoice(combinations ? L"Button combinations" : L"Buttons and sticks",
+        selected = LuiBindingChoice(context,combinations ? L"Button combinations" : L"Buttons and sticks",
             combinations ? L"Choose the button to press while holding a modifier." : L"Unbound controls pass through to the game.",rows,selected);
         if (selected < 0) return changed;
         if (!combinations) {
-            changed |= LuiPickBinding(selected,false,profile.bind[selected]);
+            changed |= LuiPickBinding(context,selected,false,profile.bind[selected]);
             continue;
         }
         std::vector<LuiBindingRow> mods{{L"Clear combination",L""}};
@@ -116,10 +171,10 @@ static bool LuiEditButtons(GhInputProfile& profile, bool combinations)
             mods.push_back({GhSrcLabel(i),L""});
             sources.push_back(i);
         }
-        const int picked = LuiBindingChoice(L"Hold this modifier",L"Tap the modifier alone to use its mapped action.",mods,current);
+        const int picked = LuiBindingChoice(context,L"Hold this modifier",L"Tap the modifier alone to use its mapped action.",mods,current);
         if (picked < 0) continue;
         GhBind action = profile.combo[selected];
-        if (picked && !LuiPickBinding(selected,true,action)) continue;
+        if (picked && !LuiPickBinding(context,selected,true,action)) continue;
         if (!picked || action.kind==GH_TGT_NONE) {
             profile.modifiers[selected] = 0;
             profile.combo[selected] = {};
@@ -131,13 +186,13 @@ static bool LuiEditButtons(GhInputProfile& profile, bool combinations)
     }
 }
 
-static bool LuiTuneController(GhInputProfile& profile)
+static bool LuiTuneController(LuiBindingContext& context, GhInputProfile& profile)
 {
     bool changed = false;
     int chosen = 0;
     for (;;) {
         const int percent = (profile.dead*100+16383)/32767;
-        chosen = LuiBindingChoice(L"Stick and menu settings",L"Use the right stick for precision pointer control.",{
+        chosen = LuiBindingChoice(context,L"Stick and menu settings",L"Use the right stick for precision pointer control.",{
             {L"Pointer sensitivity",std::to_wstring(profile.sens)+L"%"},
             {L"Stick deadzone",std::to_wstring(percent)+L"%"},
             {L"Invert vertical pointer",profile.invertY ? L"On" : L"Off"},
@@ -151,7 +206,7 @@ static bool LuiTuneController(GhInputProfile& profile)
             const int step = chosen==0 ? 5 : 2, start = chosen==0 ? 25 : 0, end = chosen==0 ? 200 : 90;
             std::vector<LuiBindingRow> values;
             for (int i=start;i<=end;i+=step) values.push_back({std::to_wstring(i)+L"%",L""});
-            const int i = LuiBindingChoice(chosen==0 ? L"Pointer sensitivity" : L"Stick deadzone",
+            const int i = LuiBindingChoice(context,chosen==0 ? L"Pointer sensitivity" : L"Stick deadzone",
                 chosen==0 ? L"100% is the default speed." : L"Lower values respond to smaller movements.",values,
                 ((chosen==0 ? profile.sens : percent)-start+step/2)/step);
             if (i<0) continue;
@@ -162,7 +217,7 @@ static bool LuiTuneController(GhInputProfile& profile)
     }
 }
 
-static void LuiEditPlayerBindings(const LauncherItem& game, GhInputScope scope, const std::wstring& dir)
+static void LuiEditPlayerBindings(LuiBindingContext& context, const LauncherItem& game, GhInputScope scope, const std::wstring& dir)
 {
     const auto slash = game.guest.find_last_of(L"/\\");
     const auto base = game.guest.substr(slash==std::wstring::npos ? 0 : slash+1);
@@ -180,19 +235,19 @@ static void LuiEditPlayerBindings(const LauncherItem& game, GhInputScope scope, 
         if (!title || !GhInputLoadFile(title->input.c_str(),draft)) GhInputMakeOff(draft);
         enabled = strcmp(draft.id,"builtin-off")!=0;
     }
-    const std::wstring heading = game.display + L" · Player " + std::to_wstring(scope.player);
+    const std::wstring heading = L"Player " + std::to_wstring(scope.player) + L" bindings";
     bool customized = false;
     int choice = 0;
     std::wstring message = L"Use a separate layout for each game and player.";
     for (;;) {
-        choice = LuiBindingChoice(heading,message,{
+        choice = LuiBindingChoice(context,heading,message,{
             {L"Preset",draft.name},{L"Buttons and sticks",L""},{L"Button combinations",L""},
             {L"Stick and menu settings",L""},{L"Save and use for this game",L""},
             {L"Save without switching players",L""}},choice);
         if (choice<0) return;
         if (choice==0) {
             const char* presets[] = {"builtin-off","builtin-source","builtin-equipment","builtin-wasd","builtin-mouse"};
-            const int p = LuiBindingChoice(L"Controller preset",L"Start from a preset, then customize its controls.",{
+            const int p = LuiBindingChoice(context,L"Controller preset",L"Start from a preset, then customize its controls.",{
                 {L"Native game controls",L""},{L"Classic FPS + menus",L""},{L"Native + bumper wheel",L""},
                 {L"WASD + mouse",L""},{L"Pointer",L""}});
             if (p>=0) {
@@ -201,7 +256,7 @@ static void LuiEditPlayerBindings(const LauncherItem& game, GhInputScope scope, 
                 enabled = p!=0;
             }
         } else if (choice<=3) {
-            const bool edited = choice==3 ? LuiTuneController(draft) : LuiEditButtons(draft,choice==2);
+            const bool edited = choice==3 ? LuiTuneController(context,draft) : LuiEditButtons(context,draft,choice==2);
             if (edited) { customized = true; enabled = 1; }
         } else {
             if (customized) {
@@ -220,29 +275,34 @@ static void LuiEditPlayerBindings(const LauncherItem& game, GhInputScope scope, 
 static void LuiOpenControllerBindings(const std::vector<LauncherItem>& games)
 {
     std::vector<LuiBindingRow> rows;
-    std::vector<const LauncherItem*> titles;
+    LuiBindingContext context;
+    std::unordered_set<uint32_t> listed;
+    const std::unordered_set<uint32_t> owned(g_luiArtOwned.begin(),g_luiArtOwned.end());
     for (const auto& game : games) {
         if (game.kind==LauncherItem::kPlaceholder || game.display.empty() ||
             (!game.app && game.guest.empty())) continue;
-        if (game.app && std::any_of(titles.begin(),titles.end(),[&](const auto* item){return item->app==game.app;})) continue;
-        rows.push_back({game.display,L""});
-        titles.push_back(&game);
+        if (game.app && !listed.insert(game.app).second) continue;
+        const auto art = strcmp(game.source,"custom") && owned.contains(game.app) ? game.app : 0;
+        rows.push_back({game.display,L"",&game,art});
     }
     int sel = 0;
     for (;;) {
-        sel = LuiBindingChoice(L"Controller bindings",L"Choose a game.",rows,sel);
+        if (context.session != g_luiSteamAccountGeneration) return;
+        context.game = nullptr;
+        sel = LuiBindingChoice(context,L"Controller bindings",L"Choose a game.",rows,sel);
         if (sel<0) return;
-        const auto& game = *titles[sel];
+        context.game = rows[sel].game;
+        const auto& game = *context.game;
         const auto slash = game.guest.find_last_of(L"/\\");
         const auto dir = game.guest.substr(0,slash==std::wstring::npos ? 0 : slash+1);
         GhInputScope scope{game.app ? game.app : ghcontrols::LocalKey(game.guest),game.app!=0,1};
         for (;;) {
             const int current = scope.Selected();
-            const int player = LuiBindingChoice(game.display,L"Choose a personal layout for the local game controller.",{
+            const int player = LuiBindingChoice(context,L"Player layouts",L"Choose a personal layout for the local game controller.",{
                 {L"Player 1",current==1 ? L"Active" : L""},{L"Player 2",current==2 ? L"Active" : L""}},current-1);
             if (player<0) break;
             scope.player = player+1;
-            LuiEditPlayerBindings(game,scope,dir);
+            LuiEditPlayerBindings(context,game,scope,dir);
         }
     }
 }

@@ -76,7 +76,7 @@ inline void Text(const wchar_t* label, Type type, D2D1_RECT_F r, unsigned color,
 // DirectWrite trims a no-wrap line reliably, including on the off-console
 // renderer. Measure the first wrap once and feed the remaining text to the
 // second line, whose trimming sign stays wholly inside the tile.
-inline void Summary(const wchar_t* copy, const D2D1_RECT_F& box)
+inline void Summary(const wchar_t* copy, const D2D1_RECT_F& box, unsigned color = 0xCCE7EB)
 {
     if (!copy || !*copy || box.left >= box.right || box.top >= box.bottom) return;
     auto& ui = g_ghUi;
@@ -105,8 +105,8 @@ inline void Summary(const wchar_t* copy, const D2D1_RECT_F& box)
         }
     }
     const float mid = (box.top+box.bottom)*.5f;
-    Text(ui.dashboardSummaryFirst.c_str(),Type::Detail,D2D1::RectF(box.left,box.top,box.right,mid),0xCCE7EB);
-    Text(ui.dashboardSummaryRest.c_str(),Type::Detail,D2D1::RectF(box.left,mid,box.right,box.bottom),0xCCE7EB);
+    Text(ui.dashboardSummaryFirst.c_str(),Type::Detail,D2D1::RectF(box.left,box.top,box.right,mid),color);
+    Text(ui.dashboardSummaryRest.c_str(),Type::Detail,D2D1::RectF(box.left,mid,box.right,box.bottom),color);
 }
 
 // The selection edge, chrome and subtler tile surfaces all come from the active
