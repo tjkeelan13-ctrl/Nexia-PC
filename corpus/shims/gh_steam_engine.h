@@ -323,7 +323,11 @@ static uint32_t gh_target_appid() {
     char b[32];
     DWORD n = GetEnvironmentVariableA("SteamAppId", b, sizeof(b));
     if (n > 0 && n < sizeof(b)) { unsigned v = (unsigned)atoi(b); if (v) return v; }
+#ifdef GH_STEAM_LAUNCHER_ACCOUNT
+    return 0;  // The launcher has no selected game.
+#else
     return 3809440;
+#endif
 }
 // Set by AdvertiseGame after the guest's SteamAPI_Init rebinds the pipe to the
 // launched title. 0 while the launcher is sitting on the picker (login binds
@@ -1936,12 +1940,15 @@ static int gh_steam_engine_init(int waitMs = 10000)
     }
 #endif
 
+#ifndef GH_STEAM_LAUNCHER_ACCOUNT
     // The game's own env may not set these; steamclient reads them at load
     // for AppID resolution. Cheese Rolling AppID 3809440.
     if (!GetEnvironmentVariableA("SteamAppId", nullptr, 0))
         SetEnvironmentVariableA("SteamAppId", "3809440");
     if (!GetEnvironmentVariableA("SteamGameId", nullptr, 0))
         SetEnvironmentVariableA("SteamGameId", "3809440");
+
+#endif
 
     SetLastError(0);
     HMODULE h = LoadLibraryA("steamclient64.dll");
