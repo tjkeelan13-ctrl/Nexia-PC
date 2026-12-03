@@ -5357,12 +5357,13 @@ static void LuiRestartForSteam(const std::wstring& guest)
 static ghsteamlogin::Phase LuiRunGameLogin(HMODULE mod, ghsteamlogin::Attempt& attempt)
 {
     using ghsteamlogin::Phase;
-    using LoginFn = int(*)(void(*)(void*, int), void*);
+    using LoginFn = int(*)(void(*)(void*, int), void*, const wchar_t*);
     if (auto cached = reinterpret_cast<LoginFn>(GetProcAddress(mod, "GhRunCachedGameLogin"))) {
         const auto progress = [](void* ctx, int stage) {
             static_cast<ghsteamlogin::Attempt*>(ctx)->Progress(stage == 1 ? Phase::SigningIn : Phase::Preparing);
         };
-        return cached(progress, &attempt) ? Phase::Ready : Phase::Failed;
+        const std::wstring privateFile = std::wstring(kLocalState) + L"gh_cred.txt";
+        return cached(progress, &attempt, privateFile.c_str()) ? Phase::Ready : Phase::Failed;
     }
     // A legacy bridge can resume an existing real session. Invoking its old
     // launcher-login entry starts an invisible QR flow after a transient timeout.
@@ -5381,6 +5382,16 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
     bool restartReturned = false;
     for (;;) {
         if (!attempt || attempt->phase == Phase::Cancelled) {
+            // The engine reads these at load, before the selected guest's CRT
+            // starts. RunGuest stamps the title again if the player changes games.
+            uint32_t app = GhTitleAppFor(guest);
+            if (!app) {
+                const auto* title = GhTitleForGuest(guest);
+                if (title) app = title->steamAppId;
+            }
+            const std::string value = std::to_string(app);
+            SetEnvironmentVariableA("SteamAppId", app ? value.c_str() : nullptr);
+            SetEnvironmentVariableA("SteamGameId", app ? value.c_str() : nullptr);
             attempt = ghsteamlogin::Attempt::Start(g_luiSteamMetadataMutex, [mod](auto& a) { return LuiRunGameLogin(mod, a); });
             g_luiGameLogin.store(attempt);
         }

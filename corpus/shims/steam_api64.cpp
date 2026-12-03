@@ -218,24 +218,30 @@ void gh_shim_write_library(const char* text, unsigned int len) {
 // SteamID if you must log anything; never the third field.
 //
 // Format (one line each): account name / SteamID / refresh token.
+// Set only while the launcher's worker is completing a saved game login.
+// Guest-initiated engine calls cannot resolve a credential from their cwd.
+static thread_local const wchar_t* g_gh_private_login_file = nullptr;
 static const char* gh_cred_path() {
     static char path[MAX_PATH] = {0};
     if (path[0]) return path;
-    strcpy_s(path, MAX_PATH, gh_log_path());
+    const char* absolute = gh_log_path();
+    if (!absolute[0] || absolute[1] != ':' || absolute[2] != '\\') return nullptr;
+    strcpy_s(path, MAX_PATH, absolute);
     char* s = strrchr(path, '\\');
-    if (s) strcpy_s(s + 1, MAX_PATH - (size_t)(s + 1 - path), "gh_cred.txt");
+    strcpy_s(s + 1, MAX_PATH - (size_t)(s + 1 - path), "gh_cred.txt");
     return path;
 }
 
 void gh_shim_save_credentials(const char* account, unsigned long long steamid, const char* token) {
-#ifdef GH_SHIM_INERT
+#if defined(GH_SHIM_INERT) || defined(GH_STEAM_LAUNCHER_ACCOUNT)
     (void)account; (void)steamid; (void)token; return;   // no Steam login in this build
 #endif
-    if (!account || !*account || !token || !*token || !steamid) return;
+    const char* file = gh_cred_path();
+    if (!file || !account || !*account || !token || !*token || !steamid) return;
     char buf[2048];
     int n = snprintf(buf, sizeof(buf), "%s\n%llu\n%s\n", account, steamid, token);
     if (n <= 0 || n >= (int)sizeof(buf)) return;
-    HANDLE h = CreateFileA(gh_cred_path(), GENERIC_WRITE, 0, nullptr,
+    HANDLE h = CreateFileA(file, GENERIC_WRITE, 0, nullptr,
                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         gh_logf("[gh-shim]   cred save FAILED err=%lu", GetLastError());
@@ -254,8 +260,16 @@ bool gh_shim_load_credentials(char* acctOut, size_t acctSz, unsigned long long* 
     (void)acctSz; (void)tokSz; return false;
 #endif
     if (!acctOut || !sidOut || !tokOut) return false;
-    HANDLE h = CreateFileA(gh_cred_path(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+#ifdef GH_STEAM_LAUNCHER_ACCOUNT
+    if (!g_gh_private_login_file) return false;
+    HANDLE h = CreateFileW(g_gh_private_login_file, GENERIC_READ, FILE_SHARE_READ, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+#else
+    const char* file = gh_cred_path();
+    if (!file) return false;
+    HANDLE h = CreateFileA(file, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+#endif
     if (h == INVALID_HANDLE_VALUE) return false;
     char buf[2048]; DWORD rd = 0;
     BOOL ok = ReadFile(h, buf, sizeof(buf) - 1, &rd, nullptr);
@@ -879,7 +893,15 @@ static DWORD WINAPI gh_launcher_login_thread(LPVOID) { return gh_run_launcher_lo
 
 // The launcher runs this entry on its own worker. Play only uses the saved
 // sign-in. Interactive device authorization belongs to the library provider.
-extern "C" __declspec(dllexport) int GhRunCachedGameLogin(GhLoginProgress progress, void* context) {
+extern "C" __declspec(dllexport) int GhRunCachedGameLogin(GhLoginProgress progress, void* context, const wchar_t* privateFile) {
+    const wchar_t suffix[] = L"\\Packages\\" GH_PKG_FAMILY L"\\LocalState\\gh_cred.txt";
+    const size_t size = privateFile ? wcslen(privateFile) : 0;
+    const size_t tail = _countof(suffix) - 1;
+    if (size < tail + 3 || privateFile[1] != L':' || privateFile[2] != L'\\' ||
+        _wcsicmp(privateFile + size - tail, suffix) != 0) return 0;
+    g_gh_private_login_file = privateFile;
+    struct ResetPath { ~ResetPath() { g_gh_private_login_file = nullptr; } } reset;
+
     if (InterlockedCompareExchange(&g_gh_launch_attempted, 1, 0) != 0) return 0;
     InterlockedExchange(&g_gh_cached_game_login, 1);
     gh_log_truncate();
@@ -2661,7 +2683,11 @@ static AppId_t gh_resolve_appid() {
     if (n > 0 && n < sizeof(buf))
         for (DWORD i = 0; i < n && buf[i] >= '0' && buf[i] <= '9'; ++i)
             v = v * 10 + (AppId_t)(buf[i] - '0');
-    return v ? v : (AppId_t)3809440; // fallback: Cheese Rolling
+#ifdef GH_STEAM_LAUNCHER_ACCOUNT
+    return v;
+#else
+    return v ? v : (AppId_t)3809440; // standalone fixture default
+#endif
 }
 __declspec(dllexport) uint32_t SteamAPI_ISteamUtils_GetAppID(void*) { return gh_resolve_appid(); }
 __declspec(dllexport) uint32_t SteamAPI_ISteamUtils_GetSecondsSinceAppActive(void*) { return 0; }
