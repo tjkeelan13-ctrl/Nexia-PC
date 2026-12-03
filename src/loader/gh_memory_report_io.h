@@ -12,7 +12,7 @@ struct ConsoleInbox {
     Journal journal;
     std::deque<Request> queue;
     std::string latestBody, latestId, active;
-    uint64_t latestTime = 0;
+    uint64_t latestTarget = 0;
     bool loaded = false, blocked = false, worker = false, localError = false;
 };
 inline ConsoleInbox inbox;
@@ -72,12 +72,12 @@ inline DWORD WINAPI Deliver(void*)
 
 // Called under the queue lock. One attempt per startup/completion or explicit button,
 // at most two automatic attempts in the lifetime of a receipt.
-inline void Schedule(bool manual)
+inline void Schedule(bool manual, const std::string& selectedId)
 {
     if (inbox.blocked) return;
     const uint64_t consent = g_luiCrashConsent.load(), now = LuiCrashCollectionClock();
     for (const auto& row : inbox.journal.rows) {
-        if (manual && row.id != inbox.latestId) continue;
+        if (manual && row.id != selectedId) continue;
         if (!row.Eligible(consent, now, manual) || row.id == inbox.active ||
             std::any_of(inbox.queue.begin(), inbox.queue.end(), [&](const auto& item) { return item.id == row.id; })) continue;
         inbox.queue.push_back({row.id, manual ? 0 : consent});
@@ -92,7 +92,15 @@ inline void Schedule(bool manual)
     }
 }
 
-inline void LoadSaved(bool manual = false) noexcept
+// Called under the queue lock. A failed save of the newest run must never
+// let its Send button accidentally submit the previous result of that size.
+inline Record* Selected(uint64_t target)
+{
+    if (!target || target == inbox.latestTarget) return inbox.journal.Find(inbox.latestId);
+    return inbox.journal.Latest(target);
+}
+
+inline void LoadSaved(bool manual = false, uint64_t target = 0) noexcept
 {
     try {
         std::lock_guard lock(inbox.mutex);
@@ -111,6 +119,7 @@ inline void LoadSaved(bool manual = false) noexcept
         }
         inbox.latestBody.clear();
         inbox.latestId.clear();
+        inbox.latestTarget = 0;
         const auto path = std::wstring(kLocalState) + L"NexiaMemoryExperiment.json";
         const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         if (file != INVALID_HANDLE_VALUE) {
@@ -123,38 +132,49 @@ inline void LoadSaved(bool manual = false) noexcept
             CloseHandle(file);
             const auto result = read ? ParseResult({sample, count}) : std::nullopt;
             if (result) {
-                inbox.latestTime = (uint64_t{stamp.dwHighDateTime} << 32) | stamp.dwLowDateTime;
+                inbox.latestTarget = result->target;
+                const uint64_t savedAt = (uint64_t{stamp.dwHighDateTime} << 32) | stamp.dwLowDateTime;
                 inbox.latestBody = ghmemexp::Json(*result);
                 inbox.latestBody.pop_back();
                 for (const auto& r : inbox.journal.rows) {
-                    if (r.savedAt == inbox.latestTime && r.body == inbox.latestBody) inbox.latestId = r.id;
+                    if (r.savedAt == savedAt && r.body == inbox.latestBody) inbox.latestId = r.id;
                 }
                 const uint64_t now = LuiCrashCollectionClock(), consent = g_luiCrashConsent.load();
-                if (inbox.latestId.empty() && !inbox.blocked &&
-                    (manual || (LuiCrashCollectionAllowed(consent) && consent <= inbox.latestTime && inbox.latestTime <= now))) {
+                if (inbox.latestId.empty() && !inbox.blocked) {
+                    // Keep the last measurement per test size locally even when
+                    // sharing is off. Schedule still requires consent or an
+                    // explicit Send for the selected result.
+                    std::string replaceId;
+                    const auto* prior = inbox.journal.Latest(result->target);
+                    if (prior && !prior->attempts && prior->id != inbox.active &&
+                        !prior->Eligible(consent, now, false) &&
+                        std::none_of(inbox.queue.begin(), inbox.queue.end(),
+                            [&](const auto& req) { return req.id == prior->id; })) replaceId = prior->id;
                     auto journal = inbox.journal;
-                    auto* row = inbox.journal.Observe(inbox.latestTime, inbox.latestBody, LuiNewCrashId(), now, GhOwnPackageVersion());
+                    auto* row = inbox.journal.Observe(savedAt, inbox.latestBody, LuiNewCrashId(), now,
+                                                      GhOwnPackageVersion(), replaceId);
                     if (row && Save()) inbox.latestId = row->id;
                     else { inbox.journal = std::move(journal); inbox.localError = true; }
                 }
             } else inbox.localError = true;
         }
-        Schedule(manual);
+        const auto* selected = Selected(target);
+        Schedule(manual, selected ? selected->id : std::string{});
     } catch (...) {}
 }
 
 struct Display { std::wstring text; bool canSend = false; };
-inline Display View()
+inline Display View(uint64_t target = 0)
 {
     std::lock_guard lock(inbox.mutex);
     if (inbox.blocked) return {L"Private delivery unavailable. Local measurements are retained."};
-    auto* row = inbox.journal.Find(inbox.latestId);
+    auto* row = Selected(target);
+    const bool current = !target || target == inbox.latestTarget;
     if (row && row->sent)
         return {L"Private inbox received  " + std::wstring(row->id.begin(), row->id.end())};
     if (row && row->retired) return {L"Memory test inbox closed. Local result retained."};
-    if (inbox.localError) return {L"Local report could not be prepared.", !inbox.latestBody.empty()};
-    if (inbox.latestBody.empty()) return {};
-    if (!row) return {L"Saved on this console", true};
+    if (inbox.localError && current) return {L"Local report could not be prepared.", !inbox.latestBody.empty()};
+    if (!row) return current && !inbox.latestBody.empty() ? Display{L"Saved on this console", true} : Display{};
     if (row->id == inbox.active) return {L"Sending to private inbox…"};
     for (const auto& pending : inbox.queue) if (pending.id == row->id) return {L"Queued for private inbox"};
     if (row->Expired(LuiCrashCollectionClock())) return {L"Delivery window ended. Local result retained."};

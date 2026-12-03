@@ -28,13 +28,17 @@ namespace ghcollect {
 constexpr auto kMemoryRoute = L"/v1/memory-experiments";
 struct HttpResponse { unsigned status; std::string receipt; };
 static std::atomic<unsigned> calls = 0;
+static std::atomic<bool> withholdReceipt = false;
+static std::string lastId, lastBody;
 template<class Allowed>
 static HttpResponse PostPrivate(std::wstring_view route, std::string_view body, const std::string& id,
                                 Allowed allowed, uint64_t grant, uint64_t version)
 {
     assert(route == kMemoryRoute && !body.empty() && allowed(grant) && version == GhOwnPackageVersion());
+    lastId = id;
+    lastBody = body;
     ++calls;
-    return {201, calls == 1 ? "" : id}; // an HTTP success without its receipt is still unconfirmed
+    return {201, calls == 1 || withholdReceipt ? "" : id}; // an HTTP success without its receipt is still unconfirmed
 }
 }
 #include "gh_memory_report_io.h"
@@ -84,6 +88,55 @@ static void CheckSavedDelivery(const ghmemexp::Result& measured)
     ghmemreport::LoadSaved(true);
     WaitForDelivery();
     assert(ghcollect::calls == 3 && !ghmemreport::View().canSend);
+    // With automatic sharing off, keep the latest result of each size.
+    // An unacknowledged quick Send must remain reachable after saving a full
+    // result, even if the launcher exits and reconstructs its journal first.
+    ++quick.readMs;
+    assert(ghrepo::WriteFileAtomic(file, ghmemexp::Json(quick)));
+    ghmemreport::LoadSaved();
+    ghcollect::withholdReceipt = true;
+    ghmemreport::LoadSaved(true, ghmemexp::QuickBytes);
+    WaitForDelivery();
+    assert(ghcollect::calls == 4 && ghmemreport::View(ghmemexp::QuickBytes).canSend);
+    const auto quickId = ghcollect::lastId, quickBody = ghcollect::lastBody;
+    auto full = measured;
+    ++full.readMs;
+    assert(ghrepo::WriteFileAtomic(file, ghmemexp::Json(full)));
+    ghmemreport::LoadSaved();
+    {
+        std::lock_guard lock(ghmemreport::inbox.mutex);
+        ghmemreport::inbox.loaded = false;
+        ghmemreport::inbox.journal = {};
+    }
+    ghmemreport::LoadSaved();
+    assert(ghcollect::calls == 4 && ghmemreport::View(ghmemexp::QuickBytes).canSend &&
+           ghmemreport::View(ghmemexp::FullBytes).canSend);
+    ghcollect::withholdReceipt = false;
+    ghmemreport::LoadSaved(true, ghmemexp::FullBytes);
+    WaitForDelivery();
+    assert(ghcollect::calls == 5 && ghcollect::lastId != quickId && ghcollect::lastBody != quickBody);
+    assert(!ghmemreport::View(ghmemexp::FullBytes).canSend && ghmemreport::View(ghmemexp::QuickBytes).canSend);
+    ghmemreport::LoadSaved(true, ghmemexp::QuickBytes);
+    WaitForDelivery();
+    assert(ghcollect::calls == 6 && ghcollect::lastId == quickId && ghcollect::lastBody == quickBody);
+    assert(!ghmemreport::View(ghmemexp::FullBytes).canSend && !ghmemreport::View(ghmemexp::QuickBytes).canSend);
+    ghmemreport::LoadSaved(true, ghmemexp::QuickBytes);
+    assert(ghcollect::calls == 6);
+    // Neither run has been submitted or even granted consent. Saving a second
+    // size must leave the first available for an explicit Send, without
+    // scheduling the other one.
+    ++quick.writeMs;
+    ++full.writeMs;
+    assert(ghrepo::WriteFileAtomic(file, ghmemexp::Json(quick)));
+    ghmemreport::LoadSaved();
+    assert(ghrepo::WriteFileAtomic(file, ghmemexp::Json(full)));
+    ghmemreport::LoadSaved();
+    assert(ghcollect::calls == 6 && ghmemreport::View(ghmemexp::QuickBytes).canSend &&
+           ghmemreport::View(ghmemexp::FullBytes).canSend);
+    ghmemreport::LoadSaved(true, ghmemexp::QuickBytes);
+    WaitForDelivery();
+    assert(ghcollect::calls == 7 && ghcollect::lastBody + "\n" == ghmemexp::Json(quick));
+    assert(!ghmemreport::View(ghmemexp::QuickBytes).canSend && ghmemreport::View(ghmemexp::FullBytes).canSend);
     assert(std::filesystem::remove(file));
     assert(std::filesystem::remove(ghmemreport::OutboxPath()));
 }

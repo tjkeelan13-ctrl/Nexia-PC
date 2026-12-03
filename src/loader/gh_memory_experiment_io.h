@@ -86,6 +86,7 @@ static void LuiMemoryExperiment()
     std::jthread worker;
     WORD previous = 0xffff;
     bool measurements = false;
+    uint64_t selectedTarget = QuickBytes;
     for (;;) {
         const WORD pressed = LuiPadPressed(previous);
         Result result;
@@ -96,11 +97,16 @@ static void LuiMemoryExperiment()
             done = job.done;
             saved = job.saved;
         }
+        if (!worker.joinable()) {
+            if (pressed & XINPUT_GAMEPAD_DPAD_LEFT) selectedTarget = QuickBytes;
+            if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) selectedTarget = FullBytes;
+        }
+        const uint64_t reportTarget = done ? result.target : selectedTarget;
         const bool showReport = (done && saved) || !worker.joinable();
-        const auto report = showReport ? ghmemreport::View() : ghmemreport::Display{};
+        const auto report = showReport ? ghmemreport::View(reportTarget) : ghmemreport::Display{};
         if (report.canSend && (pressed & XINPUT_GAMEPAD_Y)) {
             LuiDashboardSound(ghdashsound::Cue::Select);
-            ghmemreport::LoadSaved(true);
+            ghmemreport::LoadSaved(true, reportTarget);
         }
         if (done && (pressed & XINPUT_GAMEPAD_X)) measurements = !measurements;
         if (pressed & XINPUT_GAMEPAD_B) {
@@ -122,7 +128,9 @@ static void LuiMemoryExperiment()
             vm.body.set(L"Write synthetic pages, release them from RAM and verify them on readback. "
                         L"The quick test covers 128 MiB. The full test covers 6 GiB and needs 768 MiB free on the development drive. "
                         L"Auto reports share experiment measurements with the private Nexia inbox for three days.");
-            vm.chrome.status.set(report.text.c_str());
+            const std::wstring label = selectedTarget == QuickBytes ? L"Quick test  ·  " : L"Full test  ·  ";
+            vm.chrome.status.set((label + (report.text.empty() ? L"No saved result" : report.text)).c_str());
+            vm.chrome.addHint(GH_GLYPH_LEFTRIGHT, L"Saved test");
             if (report.canSend) vm.chrome.addHint(GH_GLYPH_Y, L"Send saved result");
             vm.chrome.addHint(GH_GLYPH_A, L"Quick test");
             vm.chrome.addHint(GH_GLYPH_X, L"Full test");
