@@ -1,6 +1,18 @@
 # Nexia PC spill compression
 
-The experimental LZ4 codec is available to host tests. The Xbox pager still uses the upstream raw and XPRESS paths. A pager integration will need its own default-off flag and console measurements.
+The experimental launcher includes a controller-operated LZ4 memory experiment. The guest pager continues to use its existing raw and XPRESS paths. Enabling LZ4 for live games will require a separate integration and Series X measurements.
+
+## Run the Xbox memory experiment
+
+Open **Settings → Diagnostics → Memory experiment** at the dashboard. Press **A** for a 128 MiB test or **X** for a 6 GiB test. **B** cancels during a run. At the result, **X** toggles the measurements. Each run writes the latest aggregate result to `LocalState/NexiaMemoryExperiment.json`.
+
+The test reserves one contiguous 64-bit address range and touches every 64 KiB page with a page-specific pattern. It writes packed LZ4 or raw records to one temporary file under DevelopmentFiles and decommits each 4 MiB window. Once the entire working set has been written simultaneously to storage, it restores windows alternating between high and low addresses. Each restored byte is checked against independently regenerated data. A short read, a short write, corruption, or a refused commit stops the test. The OS releases the reservation and deletes the scratch file when its handle closes, including process termination.
+
+The full workload deliberately uses 63 repeating pages and one incompressible page per window. It caps writes at 512 MiB and preserves 256 MiB of free-space headroom. The quick test caps writes at 16 MiB. Buffered I/O can involve the OS file cache. Measurements include actual file API transfer bytes, evicted and verified bytes, peak test-window commit, separate index/scratch bytes, sampled application usage and limit, and end-to-end read/verification times. Zero for the application limit or usage indicates unavailable telemetry. The test does not change the console's memory limit or route a game's allocations through this experiment.
+
+On a Linux host the full test reserved, evicted and verified 6,442,450,944 bytes. It committed up to 4 MiB of test pages at once, with 2,498,560 bytes of index and scratch. It wrote and read 474 MiB each, across 96,768 compressed and 1,536 raw pages. This synthetic result does not predict a game's compression ratio, SSD bandwidth or frame times. Series X results and a real game trace are pending.
+
+Run `toolchain/test_gh_memory_experiment.sh` for the quick regression and failure cases, or append `--full` to reproduce the 6 GiB host experiment. The Windows signing runner exercises the full Windows storage and reservation backend against a temporary test directory.
 
 ## Existing pager
 
