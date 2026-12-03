@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import worker, { validReport } from './worker.mjs';
+
+// Run the Worker's prepared SQL against SQLite so expiry and capped inserts use real database semantics.
+const sqlite = `import json,sqlite3,sys
+path=sys.argv[1]
+queries=json.load(sys.stdin)
+with sqlite3.connect(path) as db:
+ results=[]
+ for sql,args in queries:
+  cursor=db.execute(sql,args)
+  results.append({'rows':cursor.fetchall(),'meta':{'changes':cursor.rowcount}})
+print(json.dumps(results))`;
+
+test('public ingestion, private reads, bounded schema, capacity and 72-hour expiry', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nexia-inbox-'));
+  try {
+    function run(queries) {
+      const p = spawnSync('python3', ['-c', sqlite, join(dir,'test.db')], {input:JSON.stringify(queries),encoding:'utf8'});
+      assert.equal(p.status, 0, p.stderr);
+      return JSON.parse(p.stdout);
+    }
+    const sql = readFileSync(new URL('./drizzle/0000_reports.sql', import.meta.url), 'utf8');
+    run(sql.split('--> statement-breakpoint').map(s => [s.trim(), []]));
+    const DB = {
+      prepare(query) { return {bind(...args) { return {query,args,run:() => run([[query,args]])[0]}; }}; },
+      batch(items) { return run(items.map(i => [i.query, i.args])); },
+    };
+    const r = {schema:'nexia.session-outcome/1',packageVersion:'0.1.2.8',title:'geometry-dash',outcome:'crash',phase:'guest_execution',architecture:'x86_native',reason:'guest_exception',exitCode:null,exceptionCode:0xc0000005,missingApi:false};
+    async function call(path, method, value) {
+      const req = new Request('https://example.invalid/'+path, {method, headers:{'Content-Type':'application/json'},body:value===undefined ? undefined : JSON.stringify(value)});
+      return (await worker.fetch(req, {DB})).status;
+    }
+    assert.equal(await call('v1/crashes','GET'),405);
+    assert.equal(await call('reports','GET'),404);
+    for (const invalid of [{...r,log:'arbitrary'},{...r,title:'local path'},{...r,packageVersion:'0.0.0.65536'},{...r,outcome:'clean_exit'},{...r,exceptionCode:-1},{...r,missingApi:1}]) {
+      assert.equal(validReport(invalid),false);
+      assert.equal(await call('v1/crashes','POST',invalid),400);
+    }
+    assert.equal(await call('v1/crashes','POST',{...r,log:'x'.repeat(1600)}),400);
+    assert.equal(await call('v1/crashes','POST',r),201);
+    const now=Math.floor(Date.now()/1000);
+    run([['UPDATE reports SET received_at=?',[now-72*3600+60]]]);
+    assert.equal(await call('v1/expire','POST'),204);
+    const count=()=>run([['SELECT COUNT(*) FROM reports',[]]])[0].rows[0][0];
+    assert.equal(count(),1);
+    run([['UPDATE reports SET received_at=?',[now-72*3600]]]);
+    assert.equal(await call('v1/expire','POST'),204);
+    assert.equal(count(),0);
+    run([[`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2048) INSERT INTO reports (received_at,package_version,title,outcome,phase,architecture,reason,missing_api) SELECT ?, '0.0.0.0','other','interrupted','starting','unknown','none',0 FROM n`,[now]]]);
+    assert.equal(await call('v1/crashes','POST',r),429);
+    assert.equal(count(),2048);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});

@@ -38,6 +38,7 @@
 // the guest, so a dropped frame never holds it.
 
 #pragma once
+#include "../gh_session_outcome.h"
 
 #include <intrin.h>
 
@@ -130,8 +131,7 @@ struct State {
     uint32_t    nslots = 0;
     std::atomic<const HostFn*>* fns = nullptr;   // per thunk slot, filled under the gil
     HANDLE      exit_event = nullptr;
-    std::atomic<bool>     exiting{false};
-    std::atomic<uint32_t> exit_code{0};
+    ghsession::NativeExitSignal exitState;
     PVOID       veh = nullptr;
     uint32_t    default_stack = Machine::kDefaultStack;
     std::vector<NativeThread*> live;             // every thread of this run, under the gil
@@ -274,11 +274,10 @@ inline NativeCtl* ctl_here()
     return (NativeCtl*)(uintptr_t)((uint32_t)(uintptr_t)NtCurrentTeb() + kCtlOffset);
 }
 
-inline void request_exit(uint32_t code)
+inline void request_exit(uint32_t code, ghsession::NativeEnd kind = ghsession::NativeEnd::Exit)
 {
-    bool was = S.exiting.exchange(true);
-    if (!was) S.exit_code = code;
-    if (S.exit_event) SetEvent(S.exit_event);
+    const bool first = S.exitState.Request(kind, code);
+    if (first && S.exit_event) SetEvent(S.exit_event);
     t_abort = true;
     t_abort_code = code;
 }
@@ -463,9 +462,9 @@ inline uint32_t host_dispatch(NativeCtl* c)
 {
     NativeThread* nt = (NativeThread*)(uintptr_t)c->thread;
     reclaim(c, nt);
-    if (S.exiting && !t_abort) {                     // ExitProcess elsewhere: this thread ends too
+    if (S.exitState.Requested() && !t_abort) {                     // ExitProcess elsewhere: this thread ends too
         t_abort = true;
-        t_abort_code = S.exit_code;
+        t_abort_code = S.exitState.Read().code;
         return abort_frames(c);
     }
     const uint32_t idx = c->idx;
@@ -512,7 +511,7 @@ inline uint32_t host_dispatch(NativeCtl* c)
         if (fn->returns_pointer && (r >> 32)) {
             log(std::string("X86N ") + fn->dll + "!" + fn->name + " returned host pointer " + hex(r) +
                 " above 4GB -- it must be a BED");
-            request_exit(0xC0000005u);
+            request_exit(0xC0000005u, ghsession::NativeEnd::RuntimeFailure);
             return abort_frames(c);
         }
         c->eax = (uint32_t)r;
@@ -539,8 +538,8 @@ inline uint32_t host_dispatch(NativeCtl* c)
 
     if (!ok) {
         log("X86N host call failed on tid " + std::to_string(GetCurrentThreadId()) + ": " + m.err);
-        request_exit(0xC0000139u);                   // STATUS_ENTRYPOINT_NOT_FOUND, the usual cause
-    } else if (m.exit_requested && !S.exiting) {
+        request_exit(0xC0000139u, ghsession::NativeEnd::RuntimeFailure);                   // STATUS_ENTRYPOINT_NOT_FOUND, the usual cause
+    } else if (m.exit_requested && !S.exitState.Requested()) {
         request_exit(m.exit_code);                   // a std bed asked for the process to end
     }
     const bool retry = m.cpu.eip == slot;            // a green-thread bed asked to be re-run
@@ -589,7 +588,7 @@ inline uint32_t host_fault(NativeCtl* c)
             " -- ending the guest instead of spinning");
         S.gil.unlock();
         fpu.leave();
-        request_exit(c->f_code);
+        request_exit(c->f_code, ghsession::NativeEnd::Fault);
         return abort_frames(c);
     }
 
@@ -647,7 +646,7 @@ inline uint32_t host_fault(NativeCtl* c)
     m.dump_stack_at(c->f_eip, c->ebp, "unhandled guest exception");
     log(guest_stack_scan(m, c->esp));
     log(host_call_ring(m));
-    request_exit(code);
+    request_exit(code, ghsession::NativeEnd::Fault);
     S.gil.unlock();
     fpu.leave();
     return abort_frames(c);
@@ -840,7 +839,7 @@ inline DWORD WINAPI NativeThreadProc(void* p)
         S.gil.lock();
         m.threads[(size_t)nt->idx].state = GuestThread::St::Done;
         S.gil.unlock();
-        if (nt->root) request_exit(0xC0000017u);
+        if (nt->root) request_exit(0xC0000017u, ghsession::NativeEnd::RuntimeFailure);
         return 0xC0000017u;
     }
     nt->teb32 = teb;
@@ -896,13 +895,13 @@ inline DWORD WINAPI NativeThreadProc(void* p)
 
     S.gil.lock();
     publish(m, nt);
-    if (!S.exiting) m.detach_current_thread();
-    if (!S.exiting) m.tls_thread_free(teb);          // teb32_pages() below decommits the TEB
+    if (!S.exitState.Requested()) m.detach_current_thread();
+    if (!S.exitState.Requested()) m.tls_thread_free(teb);          // teb32_pages() below decommits the TEB
     t.state = GuestThread::St::Done;
     t.exit_code = r;
     t.teb = 0;                                       // TlsAlloc must not touch it any more
     S.gil.unlock();
-    if (nt->root && !S.exiting) request_exit(r);     // the entry point returned
+    if (nt->root && !S.exitState.Requested()) request_exit(r);     // the entry point returned
     t_nt = nullptr;
     teb32_pages(teb, false);
     return r;
@@ -1261,7 +1260,7 @@ inline void RegisterNativeBeds(Machine& m)
             if (a[0]) std::memcpy(&code, (void*)(uintptr_t)a[0], 4);
             log("X86 guest RaiseFailFastException code " + hex(code) + " from " + hex(a[-1]) +
                 (a[-1] >= m.image_base && a[-1] - m.image_base < m.image_size ? " (exe)" : ""));
-            request_exit(code);
+            request_exit(code, ghsession::NativeEnd::Fault);
             t_abort = true; t_abort_code = code;
             return 0;
         });
@@ -1392,7 +1391,7 @@ inline void RegisterNativeBeds(Machine& m)
                     const uint64_t got = peek_message32(m, a[0], a[2], a[3], true, a[-1], a[1]);
                     S.gil.unlock();
                     if (got) return ((const uint32_t*)(uintptr_t)a[0])[1] == WM_QUIT ? 0 : 1;
-                    if (S.exiting) { write_msg32(a[0], WM_QUIT, 0, 0); return 0; }
+                    if (S.exitState.Requested()) { write_msg32(a[0], WM_QUIT, 0, 0); return 0; }
                     // Posts set the event; input and timers are picked up
                     // within a few ms, which is all a frame needs.
                     WaitForSingleObject(wndq().wake, 4);
@@ -1611,8 +1610,7 @@ inline void RegisterNativeBeds(Machine& m)
 // nothing behind but the TEB32 granules (kept: TEB64s are reused).
 inline void reset_run()
 {
-    S.exiting = false;
-    S.exit_code = 0;
+    S.exitState.Reset();
     S.fs_patches = 0; S.faults = 0; S.gil_calls = 0; S.free_calls = 0;
     S.threads_started = 0; S.bind_reports = 0;
     S.live.clear();
@@ -1626,7 +1624,7 @@ inline void reset_run()
 // Machine go.
 inline void end_run(Machine& m)
 {
-    S.exiting = true;
+    S.exitState.Request(ghsession::NativeEnd::RuntimeFailure, 0);
     std::vector<std::pair<HANDLE, NativeThread*>> alive;
     S.gil.lock();
     for (NativeThread* nt : S.live)
@@ -1638,7 +1636,7 @@ inline void end_run(Machine& m)
         const ULONGLONG now = GetTickCount64();
         DWORD w = WaitForSingleObject(h, now < deadline ? (DWORD)(deadline - now) : 0);
         if (w == WAIT_TIMEOUT) {
-            const BOOL tk = TerminateThread(h, S.exit_code);
+            const BOOL tk = TerminateThread(h, S.exitState.Read().code);
             const DWORD e = tk ? 0 : GetLastError();
             const DWORD w2 = tk ? WaitForSingleObject(h, 2000) : WAIT_FAILED;
             if (w2 == WAIT_OBJECT_0) {
@@ -1754,8 +1752,10 @@ inline void sample_threads(Machine& m, ULONGLONG at_ms)
 // One guest at a time. end_run() frees everything but the TEB32 granules.
 inline bool RunPe32Native(const std::vector<uint8_t>& file, uint32_t& result, std::string& why,
                           const std::wstring& image_path = std::wstring(),
-                          uint32_t region_bytes = 1024u << 20, DWORD timeout_ms = INFINITE)
+                          uint32_t region_bytes = 1024u << 20, DWORD timeout_ms = INFINITE,
+                          void (*onExecution)() = nullptr, ghsession::NativeResult* completion = nullptr)
 {
+    if (completion) *completion = {};
     if (S.stuck) { why = "an earlier guest could not be torn down"; return false; }
     if (S.m) { why = "a guest is already running"; return false; }
     reset_run();
@@ -1843,6 +1843,7 @@ inline bool RunPe32Native(const std::vector<uint8_t>& file, uint32_t& result, st
     m.threads[0].id = tid;
     m.threads[0].handle = G(h);
     const ULONGLONG t0 = GetTickCount64();
+    if (onExecution) onExecution();
     ResumeThread(h);
 
     HANDLE w[2] = { S.exit_event, h };
@@ -1861,19 +1862,24 @@ inline bool RunPe32Native(const std::vector<uint8_t>& file, uint32_t& result, st
     }
     if (r == WAIT_TIMEOUT) {
         why = "guest still running after " + std::to_string(timeout_ms) + " ms";
-        S.exit_code = WAIT_TIMEOUT;
-        S.exiting = true;
+        S.exitState.Request(ghsession::NativeEnd::RuntimeFailure, WAIT_TIMEOUT);
         end_run(m);
         return false;
     }
-    result = S.exit_code;
+    const auto stopped = S.exitState.Read();
+    if (completion) *completion = stopped;
+    result = stopped.code;
     log("X86N guest exited " + hex(result) + " after " + std::to_string(GetTickCount64() - t0) +
         " ms: " + std::to_string(S.free_calls.load()) + " free calls, " +
         std::to_string(S.gil_calls.load()) + " locked calls, " + std::to_string(S.faults.load()) +
         " faults, " + std::to_string(S.fs_patches.load()) + " fs patches, " +
         std::to_string(S.threads_started.load()) + " threads");
     end_run(m);
-    return true;
+    if (stopped.kind == ghsession::NativeEnd::Exit) return true;
+    if (stopped.kind == ghsession::NativeEnd::Fault) why = "FAULT x86 native guest exception " + hex(result);
+    else if (stopped.kind == ghsession::NativeEnd::RuntimeFailure) why = "x86 native runtime stopped " + hex(result);
+    else why = "native runtime ended without a guest exit result";
+    return false;
 }
 
 }   // namespace native

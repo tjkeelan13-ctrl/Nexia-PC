@@ -211,6 +211,19 @@ behavior and settings stability are reliable, and it must fall back cleanly to
 - Confirm that the higher target does not introduce crashes, input instability, or
   uneven pacing.
 
+## HL-004 — Half-Life session ended
+
+**Open · User-reported.** The launcher showed “Session Ended” for Half-Life in
+Series X Developer Mode. The build, trigger, and exit evidence are unavailable.
+This occurrence has its own investigation. [Compatibility report](COMPATIBILITY.md#half-life-session-end-report)
+
+Source review found that the legacy result screen could label a nonzero guest
+exit “Session Ended” and that a prior run’s stub log could affect the current
+result. The current classifier uses typed evidence from the current run.
+Native x86 exit publication now retains the winning thread’s exit code and
+fault type together. Re-test Half-Life on a known artifact to identify what
+actually ended the session.
+
 ## NXP-GD-001
 
 **Open · Launch blocker · Bulk compatibility investigation.** The user reported that Geometry Dash crashes immediately on launch in Series X Developer Mode. The exact loader and game versions, input path, and crash point are unknown. Capture the last successful launch phase and available categorized diagnostics on an identified artifact, then group the failure with other launch crashes if the evidence points to a shared cause. [Compatibility report](COMPATIBILITY.md#geometry-dash-launch-report)

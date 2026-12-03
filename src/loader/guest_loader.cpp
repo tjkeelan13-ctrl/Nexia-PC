@@ -68,6 +68,8 @@
 #include "gh_json.h"     // greenhouse.title/1 configs (GhTitles)
 #include "gh_zip.h"      // §51: mod profile zips (ghdoorstop)
 #include "gh_diagnostics.h"
+#include "gh_session_outcome.h"
+#include <optional>
 #include "gh_injected_messages.h"
 #include "gh_ovl.h"      // §53: a profile's game\ folder shadows the game's files
 #include <cstdlib>
@@ -445,6 +447,20 @@ static int       g_guestExitCode = -999;
 static bool      g_guestExited   = false;
 static volatile bool g_guestCrashed = false;
 static std::string   g_guestFailWhy;              // human reason for the launcher crash screen
+static std::atomic<ghsession::Reason> g_sessionFailure{ghsession::Reason::None};
+static std::atomic<bool> g_sessionMissingApi{false};
+static std::atomic<uint32_t> g_sessionExceptionCode{0};
+static void GhAdvanceSession(ghsession::Phase phase,
+                             ghsession::Architecture arch = ghsession::Architecture::Unknown) noexcept;
+static void GhSessionGuestExecution() noexcept
+{
+    GhAdvanceSession(ghsession::Phase::GuestExecution);
+}
+#ifdef GH_LAUNCHER
+[[maybe_unused]] static std::optional<ghsession::Result> GhLastSessionOutcome();
+[[maybe_unused]] static std::optional<ghsession::Result> GhClaimLastSessionForSharing();
+[[maybe_unused]] static void GhSetSessionSharingArmed(bool armed);
+#endif
 static DWORD         g_guestWorkerTid = 0;
 // #183. The guest worker's stack bounds, up here rather than beside the live
 // sampler because the VEH census below reports headroom at the moment of a raise.
@@ -48616,6 +48632,7 @@ static uint8_t* g_tramPage = nullptr; static size_t g_tramOff = 0, g_tramCap = 0
 
 static uint64_t MissingStubLog(const char* name)
 {
+    g_sessionMissingApi.store(true, std::memory_order_relaxed);
     static std::unordered_map<std::string,int> seen;
     if (seen[name]++ == 0) {
         GhRecordDiagnostic(ghdiag::Cause::StubCalled);
@@ -50521,6 +50538,7 @@ static LONG CrashObserverVehInner(EXCEPTION_POINTERS* ep)
     if (jit) Diag("  fault rip is outside every image (JIT code) -- left to the guest's handler");
     if (!jit && g_guestWorkerTid && GetCurrentThreadId() == g_guestWorkerTid) {
         g_guestCrashed = true;
+        g_sessionExceptionCode.store(code, std::memory_order_relaxed);
         if (g_guestFailWhy.empty()) g_guestFailWhy = line;
         GhGuestExit((int)code, false);           // noreturn: FinishGuestSession + ExitThread
     }
@@ -52827,16 +52845,26 @@ static bool MapAndRun32(const std::vector<uint8_t>& file)
             Diag("CFG gh_x86_trace.txt bytes=" + std::to_string(tb.size()));
         }
     }
-    bool ok = native ? ghx86::native::RunPe32Native(file, result, why, g_guestExePath)
-                     : ghx86::RunPe32Guest(file, result, why, g_guestExePath);
+    GhAdvanceSession(ghsession::Phase::MappingImage, native ? ghsession::Architecture::X86Native
+                                                          : ghsession::Architecture::X86Interpreter);
+    ghsession::NativeResult completion;
+    uint32_t exceptionCode = 0;
+    const bool ok = native
+        ? ghx86::native::RunPe32Native(file, result, why, g_guestExePath, 1024u << 20, INFINITE,
+                                     &GhSessionGuestExecution, &completion)
+        : ghx86::RunPe32Guest(file, result, why, g_guestExePath, 1024u << 20,
+                             &GhSessionGuestExecution, &exceptionCode);
+    if (completion.kind == ghsession::NativeEnd::Fault) exceptionCode = completion.code;
+    if (exceptionCode) g_sessionExceptionCode.store(exceptionCode, std::memory_order_relaxed);
 
     if (!ok) {
         Diag("STAGE=x86_guest_failed " + why);
         g_guestFailWhy = "32-bit guest: " + why;
         // A fault in the guest's own code is a crash, not a failed load (§65: the crash
         // screen's headline and the custom game's lastRun both read this).
-        if (why.rfind("FAULT ", 0) == 0) g_guestCrashed = true;
-        g_guestExited = true;
+        if (exceptionCode || why.rfind("FAULT ", 0) == 0) g_guestCrashed = true;
+        if (!g_guestCrashed)
+            g_sessionFailure.store(ghsession::Reason::RuntimeFailure, std::memory_order_relaxed);
         g_guestExitCode = -1;
         return false;
     }
@@ -52968,12 +52996,23 @@ static bool MapAndRun(std::vector<uint8_t>& file)
     if (dos->e_magic != IMAGE_DOS_SIGNATURE){
         Diag("bad DOS sig");
         g_guestFailWhy = "not a PE (bad DOS signature)";
+        g_sessionFailure.store(ghsession::Reason::InvalidExecutable, std::memory_order_relaxed);
+        return false;
+    }
+    // The x86 dispatch only needs the fixed headers and optional magic.
+    // Validate that prefix before reading the header even when the file is truncated.
+    constexpr size_t prefixBytes = offsetof(IMAGE_NT_HEADERS64, OptionalHeader) + sizeof(WORD);
+    if (dos->e_lfanew < 0 || size_t(dos->e_lfanew) > file.size() ||
+        prefixBytes > file.size() - size_t(dos->e_lfanew)) {
+        g_guestFailWhy = "guest PE header truncated";
+        g_sessionFailure.store(ghsession::Reason::InvalidExecutable, std::memory_order_relaxed);
         return false;
     }
     auto* nt = (IMAGE_NT_HEADERS64*)(file.data() + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE){
         Diag("bad NT sig");
         g_guestFailWhy = "not a PE (bad NT signature)";
+        g_sessionFailure.store(ghsession::Reason::InvalidExecutable, std::memory_order_relaxed);
         return false;
     }
     if (nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC){
@@ -52990,8 +53029,15 @@ static bool MapAndRun(std::vector<uint8_t>& file)
         std::snprintf(b, sizeof(b), "not PE32+ (machine=0x%X opt=0x%X) — x64 guests only",
                       (unsigned)nt->FileHeader.Machine, (unsigned)nt->OptionalHeader.Magic);
         g_guestFailWhy = b;
+        g_sessionFailure.store(ghsession::Reason::UnsupportedImage, std::memory_order_relaxed);
         return false;
     }
+    if (sizeof(IMAGE_NT_HEADERS64) > file.size() - size_t(dos->e_lfanew)) {
+        g_guestFailWhy = "guest PE64 header truncated";
+        g_sessionFailure.store(ghsession::Reason::InvalidExecutable, std::memory_order_relaxed);
+        return false;
+    }
+    GhAdvanceSession(ghsession::Phase::MappingImage, ghsession::Architecture::X64);
 
     const DWORD imageSize = nt->OptionalHeader.SizeOfImage;
     const uint64_t preferred = nt->OptionalHeader.ImageBase;
@@ -52999,7 +53045,11 @@ static bool MapAndRun(std::vector<uint8_t>& file)
     // Reserve+commit the image region (prefer the original base).
     uint8_t* base = (uint8_t*)VirtualAlloc((void*)preferred, imageSize, MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE);
     if (!base) base = (uint8_t*)VirtualAlloc(nullptr, imageSize, MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE);
-    if (!base){ Diag("VirtualAlloc image fail err=" + Hex(GetLastError())); return false; }
+    if (!base){
+        Diag("VirtualAlloc image fail err=" + Hex(GetLastError()));
+        g_sessionFailure.store(ghsession::Reason::ImageAllocation, std::memory_order_relaxed);
+        return false;
+    }
     InterlockedExchange(&g_formerRipArmed, 0);   // §56: this range is live code again
     g_guestImageBase = base;
     g_guestImageSize = imageSize;
@@ -53128,6 +53178,7 @@ static bool MapAndRun(std::vector<uint8_t>& file)
             Diag("WARN: RtlAddFunctionTable failed");
     }
 
+    GhSessionGuestExecution();
     RunGuestTlsCallbacks(base);
 
     // #183. Before the entry point, not after: its own prologue is the first
@@ -53147,6 +53198,7 @@ static bool MapAndRun(std::vector<uint8_t>& file)
         if (!CallGuestEntry(fn, &rc)) {
             Diag("STAGE=guest_seh code=" + Hex((uint32_t)rc));
             g_guestCrashed = true;
+            g_sessionExceptionCode.store(static_cast<uint32_t>(rc), std::memory_order_relaxed);
             if (g_guestFailWhy.empty()) g_guestFailWhy = "guest exception " + Hex((uint32_t)rc);
         }
         g_guestExitCode = rc; g_guestExited = true;
@@ -54465,6 +54517,7 @@ static void RunGuest()
     // loadable by GhProbeLocalStateLoad, err=0). Fall back to the packaged
     // <install>\guest\<name>. Only the guest GAME is dual-sourced; package resources
     // (cacert.pem, ship-along DLLs) still resolve from \guest\ via GuestPath.
+    GhAdvanceSession(ghsession::Phase::ResolvingExecutable);
     std::wstring gp = GuestPath(guestName);   // packaged; also sets g_installDir (needed for pkg resources)
     if (guestName.size() >= 2 && guestName[1] == L':') {
         // ABSOLUTE path (e.g. "E:\LethalCompany\Lethal Company.exe") -> RUN-FROM-USB.
@@ -54498,7 +54551,10 @@ static void RunGuest()
     Diag("guest=" + std::string(gp.begin(), gp.end()));
     g_guestExePath = gp;
     g_mainModule = GetModuleHandleW(nullptr);   // real host exe base; GetModuleFileName beds map it to the guest
-    if (!GhTitleBegin(gp)) return;              // per-title knob defaults + package seeds, before any guest code
+    if (!GhTitleBegin(gp)) {
+        g_sessionFailure.store(ghsession::Reason::TitleInitialization, std::memory_order_relaxed);
+        return;
+    }              // per-title knob defaults + package seeds, before any guest code
     // Read here, not in GhInitGuestDisplay: the launcher handoff runs that before the
     // title is chosen, so a title config's "knobs" would not reach it.
     g_gpuVendor = GhCfgNum(L"gh_gpu_vendor.txt", "GH_GPU_VENDOR", 0) & 0xFFFF;
@@ -54863,10 +54919,12 @@ static void RunGuest()
             Diag(std::string("  GetModuleHandle(opengl32.dll) = ") + (by == sm ? "STUB" : (by ? "OTHER" : "NULL")));
         }
     }
+    GhAdvanceSession(ghsession::Phase::ReadingExecutable);
     std::vector<uint8_t> bytes;
     if (!ReadWholeFile(gp, bytes)){
         Diag("FATAL: cannot read guest");
         g_guestFailWhy = "cannot read guest exe";
+        g_sessionFailure.store(ghsession::Reason::UnreadableExecutable, std::memory_order_relaxed);
         return;
     }
     Diag("STAGE=guest_read size=" + std::to_string(bytes.size()));
@@ -54875,6 +54933,7 @@ static void RunGuest()
     if (bytes.size() < 64) {
         Diag("FATAL: guest PE empty/truncated");
         g_guestFailWhy = "guest PE empty/truncated (" + std::to_string(bytes.size()) + " bytes)";
+        g_sessionFailure.store(ghsession::Reason::InvalidExecutable, std::memory_order_relaxed);
         return;
     }
 
@@ -54975,8 +55034,11 @@ static void RunGuest()
                                          Diag("STAGE=msvcrt_stdio_redirected"); } }
         }
     }
-    if (!MapAndRun(bytes) && g_guestFailWhy.empty())
-        g_guestFailWhy = "MapAndRun failed";
+    if (!MapAndRun(bytes)) {
+        if (g_guestFailWhy.empty()) g_guestFailWhy = "MapAndRun failed";
+        auto unset = ghsession::Reason::None;
+        g_sessionFailure.compare_exchange_strong(unset, ghsession::Reason::ImageMapping);
+    }
     FinishGuestSession();
 }
 
@@ -55041,6 +55103,7 @@ static const char* GhConsoleModelName() { return "UNKNOWN"; }   // launcher_ui.h
 #ifdef GH_LAUNCHER
 #include "gh_input.h"
 #include "launcher_ui.h"
+#include "gh_session_outcome_io.h"
 #include "gh_d3d9.h"     // D3D9 over the console's d3d9on12 (Garry's Mod)
 
 // ---------------------------------------------------------------------------
@@ -55304,6 +55367,10 @@ static void GhKeepAlivePresent()
 }
 #endif
 
+#ifndef GH_LAUNCHER
+static void GhAdvanceSession(ghsession::Phase, ghsession::Architecture) noexcept {}
+#endif
+
 struct App : implements<App, IFrameworkView, IFrameworkViewSource>
 {
     IFrameworkView CreateView(){ return *this; }
@@ -55316,11 +55383,18 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
         Diag("STAGE=app_activated");
 #ifdef GH_LAUNCHER
         LuiDiagnosticsStart();
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+        LuiCrashCollectionStart();
+#endif
+        GhRestoreSessionOutcome();
         g_nexiaPadRosterEnabled.store(LuiFeatureOptIn(L"gh_nexia_pad_roster.txt", "GH_NEXIA_PAD_ROSTER"), std::memory_order_relaxed);
         g_uiThreadId = GetCurrentThreadId();
 #endif
         CoreWindow window = CoreWindow::GetForCurrentThread();
         window.Activate();
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+        LuiCrashCollectionAfterSession();   // recover an eligible previous run after activation
+#endif
         // #165. Ghost of Tsushima is killed ~45 s after launch, and for the ~17 s
         // before that the WHOLE process is frozen: 0% CPU at every WDP poll, a
         // frozen working set, no new diag bytes, byte-identical HDMI captures --
@@ -55579,6 +55653,8 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             g_guestSessionLive = true;
             LuiRemoteSetPlaying(g_launcherSelectedName);   // §66: a phone sees "Playing <name>"
             g_guestRunning = true;
+            GhStartSessionOutcome();
+            const ULONGLONG sessionStart = GetTickCount64();
             GhStartGuestWorker();
             // #165. Time every step of the pump. A step that never blocks never
             // prints, so this is silent on a healthy run and names the culprit on
@@ -55603,7 +55679,17 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             g_uiTid = GetCurrentThreadId();
             const ULONGLONG guestT0 = GetTickCount64();
             bool modStarted = false;
+            bool sessionPresented = false;
+            auto observeSessionFrame = [&] {
+                if (sessionPresented) return;
+                const auto present = InterlockedCompareExchange64(&g_presentDoneTick, 0, 0);
+                if (static_cast<ULONGLONG>(present) > sessionStart) {
+                    GhAdvanceSession(ghsession::Phase::FramePresented);
+                    sessionPresented = true;
+                }
+            };
             while (!g_guestDone){
+                observeSessionFrame();
                 if (!modStarted && g_modsArmedRun && GetTickCount64() - guestT0 >= kModRunStartedMs){
                     modStarted = true;
                     GhModRunStarted();          // §52: the failure streak ends
@@ -55639,6 +55725,11 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 g_guestWorkerH = nullptr;
             }
             NeutralizePreviousGuest();
+            observeSessionFrame();
+            const auto sessionOutcome = GhPublishSessionOutcome();
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            LuiCrashCollectionAfterSession();
+#endif
             const bool modRun = g_modsArmedRun;
             const bool modBad = modRun && !g_guestUserQuit &&
                 (g_guestCrashed || g_guestExitCode != 0 || !g_guestFailWhy.empty());
@@ -55672,35 +55763,25 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                  (g_guestCrashed ? " crashed" : "") +
                  (g_guestFailWhy.empty() ? "" : (" why=" + g_guestFailWhy)));
             auto lines = DiagRingCopy();
-            bool stubbed = false;
-            for (const auto& l : lines)
-                if (l.find("STUB-CALLED") != std::string::npos) { stubbed = true; break; }
-            bool bad = g_guestCrashed || g_guestExitCode == -999 || !g_guestFailWhy.empty() || stubbed;
-            // Record on the UI thread after the guest has returned. Exception
-            // handlers never allocate or write an export during fault handling.
-            if (g_guestCrashed) GhRecordDiagnostic(ghdiag::Cause::GuestCrash);
-            else if (g_guestExitCode == -999 || !g_guestFailWhy.empty())
+            if (sessionOutcome.outcome == ghsession::Outcome::Crash)
+                GhRecordDiagnostic(ghdiag::Cause::GuestCrash);
+            else if (sessionOutcome.outcome == ghsession::Outcome::LaunchFailed)
                 GhRecordDiagnostic(ghdiag::Cause::LaunchFailed);
             LuiDiagnosticsCheckpoint();
-            // A guest that faulted ran its own code, so it crashed; "launch failed" is
-            // for a load that never got going (a refused import, a stub, no entry).
-            std::wstring title = !bad ? L"SESSION ENDED" : g_guestCrashed ? L"GAME CRASHED" : L"LAUNCH FAILED";
+            const std::wstring title = GhSessionTitle(sessionOutcome.outcome);
             std::wstring reason;
             if (!g_guestFailWhy.empty())
-                // Not a byte-for-byte widen: these reasons are built by snprintf
-                // from source literals, and the source is UTF-8, so a `—` or `·`
-                // in one of them became two garbage glyphs on the crash page
-                // (seen for real: "not PE32+ ... ¬夘 x64 guests only").
                 reason = GhUtf8ToW(g_guestFailWhy);
+            else if (sessionOutcome.hasExitCode)
+                reason = L"Guest exit code " + std::to_wstring(g_guestExitCode);
             else
-                reason = L"exit code " + std::to_wstring(g_guestExitCode);
-            if (stubbed && g_guestFailWhy.empty())
-                reason = L"guest called a stubbed import (see log) · exit " + std::to_wstring(g_guestExitCode);
+                reason = L"No guest exit code was recorded";
+            if (sessionOutcome.missingApi)
+                reason += L" · An unresolved guest API was called";
             if (modBad) {
                 // §52: a modded launch that crashed offers the same game without
                 // its mods. Unity cannot start twice in one process, so the
                 // vanilla launch happens in a restarted host.
-                if (!bad) title = modStarted ? L"GAME CRASHED" : L"LAUNCH FAILED";
                 reason = L"with mods (" + LuiModsProfileLabel() + L") · " + reason;
                 // Drawn by the restarted host (LuiModsRecoverAtStart): this
                 // process can stall whole until the shell kills it.
