@@ -1190,14 +1190,15 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     ch.statusDot  = true;
     ch.statusRole = GH_ROLE_ACCENT;
     ch.status.setElided(LuiTransferStatus(status).c_str());
-    // Settings stays in the header as the library selection changes.
-    ch.addAction(GH_GLYPH_LB, L"Settings");
+    if (!LuiDashboardEnabled()) {
+        ch.addAction(GH_GLYPH_LB, L"Settings");
     // §65: the browser page -- your own games, added from a PC.
 #ifdef GH_REMOTE_RELAY
-    ch.addAction(GH_GLYPH_RB, L"PC & phone");     // §66: Manage from anywhere is Y on that page
+        ch.addAction(GH_GLYPH_RB, L"PC & phone");     // §66: Manage from anywhere is Y on that page
 #else
-    ch.addAction(GH_GLYPH_RB, L"From a PC");
+        ch.addAction(GH_GLYPH_RB, L"From a PC");
 #endif
+    }
 
     // The drawers, and the breadcrumb naming the one in front. Three, not
     // four: there is no "Updates" drawer because nothing reports a game update
@@ -1253,13 +1254,13 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
         if (allowed) ch.addHint(GH_GLYPH_X, L"Uninstall");
     }
     ch.addHint(GH_GLYPH_Y,      L"Search");
-    {   // The count comes from LuiRepoStartupCheck's background fetch.
+    if (!LuiDashboardEnabled()) {   // The legacy library is also its system entry point.
         const int up = g_repoUpdates.load();
         std::wstring pk = L"Updates";
         if (up > 0) pk += L" · " + std::to_wstring(up) + (up == 1 ? L" update" : L" updates");
         ch.addHint(GH_GLYPH_START, pk.c_str());
     }
-    if (LuiDiagnosticsAvailable() && !g_pickOskOpen)
+    if (!LuiDashboardEnabled() && LuiDiagnosticsAvailable() && !g_pickOskOpen)
         ch.addHint(GH_GLYPH_VIEW, L"Diagnostics");
     if (LuiDashboardEnabled() && !g_pickOskOpen && !ws.inDrawers && query.empty() && !promptKind)
         ch.addHint(GH_GLYPH_B, L"Dashboard");
@@ -8122,22 +8123,23 @@ static void LuiOpenControllerBindings(const std::vector<LauncherItem>& games);
 static void LuiMemoryExperiment();
 #endif
 
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+static constexpr bool kLuiMemorySettings = true;
+#else
+static constexpr bool kLuiMemorySettings = false;
+#endif
+
 static void LauncherSettings(const std::vector<LauncherItem>& games,
                              ghsettings::Tab initial = ghsettings::Tab::Display)
 {
     if (!LuiInit()) return;
     using namespace ghsettings;
-#ifdef GH_PACKAGED_STEAM_LIBRARY
-    constexpr bool memory = true;
-#else
-    constexpr bool memory = false;
-#endif
 #ifdef GH_NEXIA_CONSOLE_THEME
     constexpr bool sounds = true;
 #else
     constexpr bool sounds = false;
 #endif
-    Menu menu(LuiDiagnosticsAvailable(), memory, initial, sounds);
+    Menu menu(LuiDiagnosticsAvailable(), kLuiMemorySettings, initial, sounds);
     ghinput::MenuController nav;
     WORD previous = 0xffff;
     std::wstring status;
@@ -9446,7 +9448,8 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     DWORD lastNav = 0;
     bool showDashboard = LuiDashboardEnabled();
     GhDashboardMenu dashboard(LuiDiagnosticsAvailable());
-    GhMetroMenu metro(LuiDiagnosticsAvailable());
+    GhMetroMenu metro(LuiDiagnosticsAvailable() || kLuiMemorySettings);
+    GhMetroHover metroHover;
     WORD metroShoulders = 0xFFFF;
     ghinput::MenuController dashboardInput;
     int dashboardRecent = -1, dashboardInstalled = 0;
@@ -9866,20 +9869,30 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         if (showDashboard) {
             const auto pad = pageInput.Read(rawPad());
             const auto input = dashboardInput.Poll(pad, ghinput::MenuBindings{}, GetTickCount());
-            const bool mosaic = GhDashboardSteelTheme();
             const WORD shoulders = pad.buttons & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER);
             const WORD tabPress = shoulders & ~metroShoulders;
             metroShoulders = pad.connected ? shoulders : 0xFFFF;
-            GhDashboardAction action;
-            if (mosaic && g_ghUiClickSerial != clickBeforeEvents) {
-                action = GhMetroClick(metro, ghmetro::Frame(), g_ghUiClickX * g_ghUi.canvasW,
-                                      g_ghUiClickY * g_ghUi.canvasH);
-            } else if (mosaic && (tabPress == XINPUT_GAMEPAD_LEFT_SHOULDER || tabPress == XINPUT_GAMEPAD_RIGHT_SHOULDER)) {
-                metro.StepHub(tabPress == XINPUT_GAMEPAD_LEFT_SHOULDER ? -1 : 1);
-                action = GhDashboardAction::None;
+            const bool shoulder = tabPress==XINPUT_GAMEPAD_LEFT_SHOULDER || tabPress==XINPUT_GAMEPAD_RIGHT_SHOULDER;
+            const bool clicked = g_ghUiClickSerial != clickBeforeEvents;
+            const auto frame = ghmetro::PointerFrame(metro);
+            const float pointerX = g_ghUiPointerX * g_ghUi.canvasW;
+            const float pointerY = g_ghUiPointerY * g_ghUi.canvasH;
+            const bool hover = metroHover.Moved(pointerX,pointerY,GhMetroTarget(metro,frame,pointerX,pointerY));
+            const auto before = metro.Focus();
+            const auto revision = metro.Revision();
+            GhDashboardAction action = GhDashboardAction::None;
+            if (clicked) {
+                action = GhMetroClick(metro,frame,g_ghUiClickX*g_ghUi.canvasW,g_ghUiClickY*g_ghUi.canvasH);
+            } else if (shoulder) {
+                metro.StepHub(tabPress==XINPUT_GAMEPAD_LEFT_SHOULDER ? -1 : 1);
             } else {
-                action = mosaic ? metro.Apply(input) : dashboard.Apply(input);
+                action = metro.Apply(input);
             }
+            if (!clicked && !shoulder && (input & ghinput::Back))
+                LuiDashboardSound(ghdashsound::Cue::Back);
+            else if (revision != metro.Revision()) LuiDashboardSound(ghdashsound::Cue::Tab);
+            else if (action != GhDashboardAction::None) LuiDashboardSound(ghdashsound::Cue::Select);
+            else if (before != metro.Focus() || hover) LuiDashboardSound(ghdashsound::Cue::Focus);
             if (action != GhDashboardAction::None) {
                 if (action == GhDashboardAction::Library || action == GhDashboardAction::Recent ||
                     action == GhDashboardAction::Installed || action == GhDashboardAction::Available ||
@@ -9895,15 +9908,13 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                     showDashboard = false;
                     prev = 0xFFFF;
                     lastNav = GetTickCount();
-                    if (mosaic || action == GhDashboardAction::Recent) {
-                        ws.drawer = action == GhDashboardAction::Installed ? 1 :
-                                    action == GhDashboardAction::Available ? 2 : 0;
-                        ws.inDrawers = false;
-                        g_pickQuery.clear();
-                        g_pickSelStart = g_pickSelEnd = 0;
-                        sel = 0;
-                        applyFilter();
-                    }
+                    ws.drawer = action == GhDashboardAction::Installed ? 1 :
+                                action == GhDashboardAction::Available ? 2 : 0;
+                    ws.inDrawers = false;
+                    g_pickQuery.clear();
+                    g_pickSelStart = g_pickSelEnd = 0;
+                    sel = 0;
+                    applyFilter();
                     if (action == GhDashboardAction::Search) PickerOskShow();
                     if (action == GhDashboardAction::Recent && dashboardRecent >= 0) {
                         const auto& recent = all[dashboardRecent];
@@ -9920,7 +9931,10 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                     LauncherSettings(all);
                 } else if (action == GhDashboardAction::Manage) {
                     LauncherFromPc();
+                } else if (action == GhDashboardAction::Diagnostics) {
+                    LauncherSettings(all,ghsettings::Tab::Diagnostics);
                 }
+                metroHover.Reset();
                 metroShoulders = 0xFFFF;
                 dashboardInput.Reset();
                 continue;
@@ -9930,7 +9944,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                                         recent ? recent->display.c_str() : nullptr,
                                         dashboardRecentDetail.c_str(), recent ? recent->app : 0};
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-            if (recent && (!mosaic || metro.Hub() != GhMetroHub::System) && std::strcmp(recent->source, "custom")) {
+            if (recent && metro.Hub() == GhMetroHub::Home && std::strcmp(recent->source, "custom")) {
                 const auto now = GetTickCount64();
                 if (recentStoreApp != recent->app) {
                     recentStoreApp = recent->app;
@@ -9951,7 +9965,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 if (!recentStoreText.empty()) data.recentDetail = recentStoreText.c_str();
             }
 #endif
-            data.metro = mosaic ? &metro : nullptr;
+            data.metro = &metro;
             g_lui.dc->BeginDraw();
             ghart::BeginFrame();
             GhUiPageDashboard(data);
@@ -10168,7 +10182,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             }
         }
         if (pressed & XINPUT_GAMEPAD_BACK) {
-            if (!titleOpen && !g_pickOskOpen && LuiDiagnosticsAvailable()) {
+            if (!LuiDashboardEnabled() && !titleOpen && !g_pickOskOpen && LuiDiagnosticsAvailable()) {
                 LauncherDiagnostics();
                 prev = 0xFFFF;
                 continue;
@@ -10196,18 +10210,18 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             prev = 0xFFFF;              // buttons held when the Mods screen closed
             continue;
         }
-        if ((pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) && !titleOpen && !g_pickOskOpen) {
+        if (!LuiDashboardEnabled() && (pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) && !titleOpen && !g_pickOskOpen) {
             LauncherFromPc();           // §65
             prev = 0xFFFF;
             continue;
         }
-        if ((pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) && !titleOpen && !g_pickOskOpen) {
+        if (!LuiDashboardEnabled() && (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) && !titleOpen && !g_pickOskOpen) {
             Diag("LAUNCHER settings");
             LauncherSettings(all);
             prev = 0xFFFF;              // ignore buttons held while returning from Settings
             continue;
         }
-        if ((pressed & XINPUT_GAMEPAD_START) && !titleOpen && !g_pickOskOpen) {
+        if (!LuiDashboardEnabled() && (pressed & XINPUT_GAMEPAD_START) && !titleOpen && !g_pickOskOpen) {
             openPackages();
             continue;
         }
