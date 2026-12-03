@@ -17,6 +17,10 @@
 #include <thread>
 #include <vector>
 
+#ifndef GH_RECOVERY_FIXTURE_STEP
+#define GH_RECOVERY_FIXTURE_STEP(name) ((void)0)
+#endif
+
 namespace ghconsolelogin {
 constexpr DWORD maxSession = 16 * 1024;
 constexpr DWORD maxEnvelope = 128 * 1024;
@@ -114,12 +118,18 @@ public:
         PSID owner = nullptr;
         PACL dacl = nullptr;
         PSECURITY_DESCRIPTOR sd = nullptr;
+        GH_RECOVERY_FIXTURE_STEP("read_acl");
         if (Security().GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                             &owner, nullptr, &dacl, nullptr, &sd) != ERROR_SUCCESS) return false;
         SECURITY_DESCRIPTOR_CONTROL control{};
         DWORD revision = 0;
         bool valid = sd && SameSid(owner, user) && dacl && dacl->AceCount == 2 &&
                      Security().GetSecurityDescriptorControl(sd, &control, &revision) && (control & SE_DACL_PROTECTED);
+        if (!valid) {
+            if (!sd || !SameSid(owner, user)) GH_RECOVERY_FIXTURE_STEP("acl_owner");
+            else if (!dacl || dacl->AceCount != 2) GH_RECOVERY_FIXTURE_STEP("acl_entry_count");
+            else GH_RECOVERY_FIXTURE_STEP("acl_protection");
+        }
         bool hasUser = false, hasPackage = false;
         for (DWORD i = 0; valid && i < 2; ++i) {
             void* raw = nullptr;
@@ -127,11 +137,13 @@ public:
             auto* ace = static_cast<ACCESS_ALLOWED_ACE*>(raw);
             valid = ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE && !ace->Header.AceFlags &&
                     ace->Mask == FILE_ALL_ACCESS;
+            if (!valid) GH_RECOVERY_FIXTURE_STEP("acl_rights");
             if (valid) {
                 hasUser |= SameSid(&ace->SidStart, user);
                 hasPackage |= SameSid(&ace->SidStart, package);
             }
         }
+        if (valid && (!hasUser || !hasPackage)) GH_RECOVERY_FIXTURE_STEP("acl_principals");
         LocalFree(sd);
         return valid && hasUser && hasPackage;
     }
@@ -175,23 +187,22 @@ inline bool Transform(bool protect, const Bytes& input, Bytes& output)
             struct Uninit { ~Uninit() { winrt::uninit_apartment(); } } uninit;
             using DP = DataProtection::DataProtectionProvider;
             auto source = CryptographicBuffer::CreateFromByteArray(winrt::array_view<const uint8_t>(input));
-            struct Wipe {
-                winrt::Windows::Storage::Streams::IBuffer buffer;
-                ~Wipe() noexcept {
-                    try { if (buffer && buffer.Length()) SecureZeroMemory(buffer.data(), buffer.Length()); } catch (...) {}
-                }
-            };
-            // These operations consume their input asynchronously. On timeout
-            // cancel and leave its immutable input alone until the OS releases it.
+            // OS-owned IBuffer data may be read-only. Copy through the
+            // documented WinRT API and erase only the caller-owned byte arrays.
             auto op = protect ? DP(L"LOCAL=user").ProtectAsync(source) : DP().UnprotectAsync(source);
             if (op.wait_for(std::chrono::seconds(5)) != winrt::Windows::Foundation::AsyncStatus::Completed) {
                 op.Cancel(); return;
             }
-            Wipe original{source};
-            Wipe result{op.GetResults()};
-            const size_t length = result.buffer.Length();
+            const auto result = op.GetResults();
+            const size_t length = result.Length();
             if (!length || length > (protect ? maxEnvelope : maxSession)) return;
-            output.assign(result.buffer.data(), result.buffer.data() + length);
+            struct Copy {
+                winrt::com_array<uint8_t> bytes;
+                ~Copy() { if (!bytes.empty()) SecureZeroMemory(bytes.data(), bytes.size()); }
+            } copy;
+            CryptographicBuffer::CopyToByteArray(result, copy.bytes);
+            if (copy.bytes.size() != length) return;
+            output.assign(copy.bytes.begin(), copy.bytes.end());
             ok = true;
         } catch (...) {}
     });
@@ -209,7 +220,7 @@ inline std::wstring Receipt(const std::wstring& local)
 }
 inline bool Mark(const std::wstring& receipt)
 {
-    winrt::file_handle h(CreateFileW(receipt.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+    winrt::file_handle h(CreateFileW(receipt.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
                                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     return h && Regular(h.get(), false) && FlushFileBuffers(h.get());
 }
@@ -246,29 +257,36 @@ inline Result RunBound(Action action, std::wstring local, std::wstring root, Pri
             if (action == Action::Restore) Mark(receipt);
             return Result::Unavailable;
         }
+        GH_RECOVERY_FIXTURE_STEP("make_private_directory");
         const auto path = root + L"\\" + access.slot;
-        bool created = false;
-        if (action == Action::Save) {
-            created = CreateDirectoryW(path.c_str(), &access.attributes) != FALSE;
-            if (!created && GetLastError() != ERROR_ALREADY_EXISTS) return Result::Unavailable;
-        }
-        winrt::file_handle dir(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES | READ_CONTROL | (created ? DELETE : 0),
-                                      FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                      nullptr, OPEN_EXISTING, flags, nullptr));
+        if (action == Action::Save && !CreateDirectoryW(path.c_str(), &access.attributes) &&
+            GetLastError() != ERROR_ALREADY_EXISTS) return Result::Unavailable;
+        // Pin without DELETE access. Windows opens this parent during a
+        // child-file rename and rejects a conflicting DELETE-access handle.
+        // Never delete the directory if the filesystem ignored its ACL.
+        winrt::file_handle dir(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES | READ_CONTROL,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, flags, nullptr));
         if (!dir) {
             if (Missing(GetLastError())) return Result::Absent;
-            if (action == Action::Restore) Mark(receipt); // existing or inaccessible slot after reinstall
+            if (action == Action::Restore) Mark(receipt);
             return Result::Unavailable;
         }
-        if (!Regular(dir.get(), true) || !access.Check(dir.get())) {
-            if (created) {
-                FILE_DISPOSITION_INFO disp{TRUE};
-                SetFileInformationByHandle(dir.get(), FileDispositionInfo, &disp, sizeof(disp));
-            }
+        if (!Regular(dir.get(), true)) {
             if (action == Action::Restore) Mark(receipt);
             return Result::Unavailable;
         }
         const auto saved = path + L"\\session.bin", temp = path + L"\\pending.bin";
+        if (!access.Check(dir.get())) {
+            // A filesystem can ignore an explicit DACL even when creating an
+            // empty directory succeeds. Never open its contents. A previous
+            // receipt still requires confirmed cleanup before sign-out.
+            auto absent = [](const std::wstring& file) {
+                return GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES && Missing(GetLastError());
+            };
+            if (absent(saved) && absent(temp)) return Result::Unsupported;
+            if (action == Action::Restore) Mark(receipt);
+            return Result::Unavailable;
+        }
         auto remove = [&](const std::wstring& name) {
             winrt::file_handle h(CreateFileW(name.c_str(), DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES, 0, nullptr,
                                         OPEN_EXISTING, flags, nullptr));
@@ -281,24 +299,33 @@ inline Result RunBound(Action action, std::wstring local, std::wstring root, Pri
             return remove(temp) && remove(saved) ? Result::Done : Result::Unavailable;
         Bytes plain, encrypted;
         if (action == Action::Save) {
+            GH_RECOVERY_FIXTURE_STEP("read_working_session");
             winrt::file_handle cred(CreateFileW(local.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                            OPEN_EXISTING, flags, nullptr));
-            if (!cred || !Read(cred.get(), plain, maxSession) || !Transform(true, plain, encrypted) ||
-                !remove(temp)) return Result::Unavailable;
+            if (!cred || !Read(cred.get(), plain, maxSession)) return Result::Unavailable;
+            GH_RECOVERY_FIXTURE_STEP("protect_session");
+            if (!Transform(true, plain, encrypted)) return Result::Unavailable;
+            GH_RECOVERY_FIXTURE_STEP("remove_prior_temporary");
+            if (!remove(temp)) return Result::Unavailable;
             {
+                GH_RECOVERY_FIXTURE_STEP("check_existing_backup");
                 winrt::file_handle existing(CreateFileW(saved.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
                              FILE_SHARE_READ, nullptr, OPEN_EXISTING, flags, nullptr));
                 if (existing ? (!Regular(existing.get(), false) || !access.Check(existing.get()))
                              : !Missing(GetLastError())) return Result::Unavailable;
             }
+            GH_RECOVERY_FIXTURE_STEP("open_temporary");
             winrt::file_handle target(CreateFileW(temp.c_str(), GENERIC_WRITE | READ_CONTROL | FILE_READ_ATTRIBUTES, 0,
                                              &access.attributes, CREATE_NEW, flags, nullptr));
             if (!target || !Regular(target.get(), false) || !access.Check(target.get())) return Result::Unavailable;
+            GH_RECOVERY_FIXTURE_STEP("write_temporary");
             const bool written = Write(target.get(), encrypted);
             target.close();
-            if (written && Mark(receipt) && MoveFileExW(temp.c_str(), saved.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            const bool receiptReady = written && Mark(receipt);
+            if (receiptReady && MoveFileExW(temp.c_str(), saved.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
                 return Result::Done;
             remove(temp);
+            GH_RECOVERY_FIXTURE_STEP(!written ? "write_temporary" : !receiptReady ? "record_receipt" : "publish_backup");
             return Result::Unavailable;
         }
         winrt::file_handle backup(CreateFileW(saved.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ, nullptr,
