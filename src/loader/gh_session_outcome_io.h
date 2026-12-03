@@ -139,6 +139,27 @@ static void GhAdvanceSession(ghsession::Phase phase, ghsession::Architecture arc
 #endif
 }
 
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+// The SEH guard has already returned here. If the process shuts down in later
+// cleanup, the next launch can recover this confirmed fault from the usual
+// private checkpoint. Uncaught process loss still yields the last known phase.
+static void GhCheckpointLauncherRead(ghsession::Reason reason, uint32_t code, uint16_t site) noexcept
+{
+    std::lock_guard lock(g_sessionOutcomeMutex);
+    if (!site || !g_sessionActive || g_guestUserQuit || !g_crashTraceWorker ||
+        g_crashTraceWorker != g_sessionInProgress.traceGeneration) return;
+    auto fault = g_sessionInProgress;
+    fault.outcome = ghsession::Outcome::Crash;
+    fault.reason = reason;
+    fault.exceptionCode = code;
+    if (!ghsession::HasLauncherReadEvidence(fault)) return;
+    fault.launcherSite = site;
+    fault.recordedAtSeconds = GhSessionTimeSeconds();
+    g_sessionInProgress = fault;
+    if (GhSessionCaptureEnabled()) GhWriteSessionCheckpoint(fault);
+}
+#endif
+
 static ghsession::Result GhPublishSessionOutcome()
 {
     std::lock_guard<std::mutex> lock(g_sessionOutcomeMutex);

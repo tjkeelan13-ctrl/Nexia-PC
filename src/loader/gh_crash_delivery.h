@@ -21,6 +21,7 @@ struct DeliveryRecord {
 inline bool SameIncident(ghsession::Result left, ghsession::Result right)
 {
     left.shareArmed = right.shareArmed = false; // claiming changes only the local policy bit
+    left.launcherSite = right.launcherSite = 0; // an older journal may lack the optional evidence
     return ghsession::Checkpoint(left) == ghsession::Checkpoint(right);
 }
 
@@ -58,7 +59,10 @@ public:
                 if (SameIncident(it->report, result)) { observed = *it; return; }
             }
         }
-        observed = DeliveryRecord{result, trace, std::move(id)};
+        Trace evidence = trace;
+        if (!ghsession::HasLauncherReadEvidence(result)) evidence.SetLauncherSite(0);
+        else if (result.launcherSite) evidence.SetLauncherSite(result.launcherSite);
+        observed = DeliveryRecord{result, evidence, std::move(id)};
         storageError = false;
     }
 

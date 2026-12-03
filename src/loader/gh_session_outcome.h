@@ -88,8 +88,17 @@ struct Result {
     Reason reason = Reason::None;
     uint32_t exitCode = 0, exceptionCode = 0;
     bool hasExitCode = false, missingApi = false, shareArmed = false;
+    uint16_t launcherSite = 0;  // build-local ID for a confirmed x64 read fault in the launcher
     uint64_t traceGeneration = 0;  // in-memory only; restored outcomes must never borrow another run’s log
 };
+
+inline bool HasLauncherReadEvidence(const Result& result) noexcept
+{
+    return result.outcome == Outcome::Crash && result.architecture == Architecture::X64 &&
+        !result.hasExitCode && result.exceptionCode == 0xc0000005u &&
+        (result.reason == Reason::ReadLauncher ||
+         (result.reason >= Reason::ReadLauncherStartup && result.reason <= Reason::ReadLauncherApi));
+}
 
 inline bool Recent(const Result& result, uint64_t now)
 {
@@ -199,6 +208,10 @@ private:
 // Fixed-size private checkpoint. A CRC rejects partial or corrupt records.
 // The export always serializes enum labels and numbers from the typed result.
 inline constexpr size_t CheckpointBytes = 38;
+// Exit codes are present only on clean/error exits. A crash can use this
+// otherwise empty word for the exact build-local site. Older readers keep the
+// same record size, version, checksum and public exitCode=null semantics.
+inline constexpr uint32_t CheckpointSiteTag = 0x4e530000u;
 inline constexpr uint32_t CheckpointMagic = 0x3153454eu; // NES1
 
 inline std::string Checkpoint(const Result& result)
@@ -217,7 +230,9 @@ inline std::string Checkpoint(const Result& result)
     put(static_cast<unsigned>(result.hasExitCode) | (static_cast<unsigned>(result.missingApi) << 1) |
         (static_cast<unsigned>(result.shareArmed) << 2), 1);
     put(result.packageVersion, 8);
-    put(result.exitCode, 4);
+    const auto codeWord = result.launcherSite && HasLauncherReadEvidence(result)
+        ? CheckpointSiteTag | result.launcherSite : result.exitCode;
+    put(codeWord, 4);
     put(result.exceptionCode, 4);
     put(result.recordedAtSeconds, 8);
     put(ghzip::Crc32(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()), 4);
@@ -248,6 +263,11 @@ inline bool Restore(std::span<const uint8_t> bytes, Result& result)
     read.exitCode = ghzip::Rd32(p + 18);
     read.exceptionCode = ghzip::Rd32(p + 22);
     read.recordedAtSeconds = ghzip::Rd32(p + 26) | (uint64_t(ghzip::Rd32(p + 30)) << 32);
+    if (!read.hasExitCode && (read.exitCode & 0xffff0000u) == CheckpointSiteTag) {
+        if (!HasLauncherReadEvidence(read) || !(read.exitCode & 0xffff)) return false;
+        read.launcherSite = static_cast<uint16_t>(read.exitCode);
+        read.exitCode = 0;
+    }
     if (read.outcome == Outcome::InProgress) {
         read.outcome = Outcome::Interrupted;
         read.reason = Reason::MissingExitEvidence;

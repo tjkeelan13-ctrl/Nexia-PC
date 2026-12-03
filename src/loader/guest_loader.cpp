@@ -52924,7 +52924,10 @@ static void GhSeedGuestCookie(uint8_t* base, IMAGE_NT_HEADERS64* nt)
 #include "gh_repo.h"
 #include "gh_launcher_sites.h"
 #endif
-static ghsession::Reason GhReadFaultOwner(const void* instruction, bool beforeEntry, std::string_view& api)
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+static void GhCheckpointLauncherRead(ghsession::Reason reason, uint32_t code, uint16_t site) noexcept;
+#endif
+static ghsession::Reason GhReadFaultOwner(const void* instruction, bool beforeEntry, std::string_view& api, uint16_t& siteId)
 {
     using ghsession::Reason;
     MEMORY_BASIC_INFORMATION mem{};
@@ -52932,7 +52935,7 @@ static ghsession::Reason GhReadFaultOwner(const void* instruction, bool beforeEn
         return Reason::AccessRead;
     if (mem.AllocationBase == GetModuleHandleW(nullptr)) {
         if (const void* start = ghentry::FunctionStart(instruction)) {
-#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
             const auto offset = reinterpret_cast<uintptr_t>(start) - reinterpret_cast<uintptr_t>(mem.AllocationBase);
             try {
                 std::vector<uint8_t> directory;
@@ -52940,6 +52943,7 @@ static ghsession::Reason GhReadFaultOwner(const void* instruction, bool beforeEn
                     ghrepo::ReadFileAll(g_installDir + L"launcher-sites.txt", directory, 1024 * 1024) && !directory.empty()) {
                     const auto site = ghentry::ExactLauncherSite(
                         {reinterpret_cast<const char*>(directory.data()), directory.size()}, static_cast<uint32_t>(offset));
+                    siteId = site.id;
                     g_crashTrace.RecordLauncherSite(g_crashTraceWorker, site.id);
                 }
             } catch (...) {} // optional evidence must never mask the original failure
@@ -53203,12 +53207,16 @@ static bool MapAndRun(std::vector<uint8_t>& file)
         if (!ghentry::Call(GhRunMappedStartup, &startup, reinterpret_cast<uintptr_t>(base),
                            imageSize, rc, fault)) {
             const bool glUnavailable = GhTakeFailedGlContext();
-#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
             if (glUnavailable) g_crashTrace.Record(g_crashTraceWorker, ghcollect::TraceEvent::GlContextDeclined);
 #endif
             std::string_view api;
             if (fault.reason == ghsession::Reason::AccessRead) {
-                fault.reason = GhReadFaultOwner(fault.readInstruction, !startup.entryStarted, api);
+                uint16_t site = 0;
+                fault.reason = GhReadFaultOwner(fault.readInstruction, !startup.entryStarted, api, site);
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+                if (site) GhCheckpointLauncherRead(fault.reason, static_cast<uint32_t>(rc), site);
+#endif
                 if (fault.reason == ghsession::Reason::AccessRead && glUnavailable)
                     fault.reason = ghsession::Reason::ReadAfterGlProbe;
             }
