@@ -7,9 +7,13 @@ const outcomes = new Set(['interrupted', 'error_exit', 'launch_failed', 'runtime
 const phases = new Set(['starting', 'resolving_executable', 'reading_executable', 'mapping_image', 'guest_execution', 'frame_presented']);
 const architectures = new Set(['unknown', 'x86_interpreter', 'x86_native', 'x64']);
 const nativeStops = new Set(['native_missing_import', 'native_call_frame', 'native_pointer_width',
-  'native_thread_setup', 'native_wait', 'native_unreported']);
+  'native_thread_setup', 'native_wait', 'native_unreported',
+  'native_missing_crt', 'native_missing_system', 'native_missing_graphics', 'native_missing_audio',
+  'native_missing_input', 'native_missing_network', 'native_missing_steam']);
 const accessFaults = new Set(['access_read', 'access_write', 'access_execute',
-  'main_image_access_read', 'main_image_access_write', 'main_image_access_execute']);
+  'main_image_access_read', 'main_image_access_write', 'main_image_access_execute',
+  'read_graphics_library', 'read_audio_library', 'read_game_engine', 'read_steam_library',
+  'read_launcher', 'read_system_library', 'read_after_gl_probe']);
 const reasons = new Set(['none', 'title_initialization', 'unreadable_executable', 'invalid_executable',
   'unsupported_image', 'image_allocation', 'image_mapping', 'runtime_failure', 'guest_exception',
   'missing_exit_evidence', ...nativeStops, ...accessFaults]);

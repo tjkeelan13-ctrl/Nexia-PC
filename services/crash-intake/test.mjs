@@ -38,14 +38,17 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
     }
     assert.equal(validReport({...r,outcome:'unknown',reason:'missing_exit_evidence'}),true);
     for (const reason of ['native_missing_import', 'native_call_frame', 'native_pointer_width',
-      'native_thread_setup', 'native_wait', 'native_unreported']) {
+      'native_thread_setup', 'native_wait', 'native_unreported', 'native_missing_crt', 'native_missing_system',
+      'native_missing_graphics', 'native_missing_audio', 'native_missing_input', 'native_missing_network', 'native_missing_steam']) {
       const stop = {...r, architecture:'x86_native', outcome:'runtime_failed', reason, exceptionCode:null};
       assert.equal(validReport(stop), true, reason);
       assert.equal(validReport({...stop,architecture:'x64'}), false);
     }
     assert.equal(validReport({...r,reason:'native_thread_setup',phase:'mapping_image',outcome:'launch_failed',exceptionCode:null}), true);
     for (const reason of ['access_read', 'access_write', 'access_execute',
-      'main_image_access_read', 'main_image_access_write', 'main_image_access_execute']) {
+      'main_image_access_read', 'main_image_access_write', 'main_image_access_execute',
+      'read_graphics_library', 'read_audio_library', 'read_game_engine', 'read_steam_library',
+      'read_launcher', 'read_system_library', 'read_after_gl_probe']) {
       const fault = {...r, architecture:'x64', reason};
       assert.equal(validReport(fault), true, reason);
       assert.equal(validReport({...fault,exceptionCode:null}), false);
