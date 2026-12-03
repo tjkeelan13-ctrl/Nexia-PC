@@ -13,7 +13,8 @@
 
 using ULONG = unsigned long;
 struct FILETIME { uint32_t dwLowDateTime, dwHighDateTime; };
-static uint64_t clockSeconds = 10000;
+static std::atomic<uint64_t> clockSeconds{10000}, clockTicks{1000};
+static uint64_t GetTickCount64() { return clockTicks.load(); }
 static void GetSystemTimeAsFileTime(FILETIME* ft) {
     const auto n = clockSeconds * 10000000;
     *ft = {uint32_t(n), uint32_t(n >> 32)};
@@ -57,8 +58,9 @@ bool blockTransport = false;
 unsigned begun = 0;
 int reply = 204;
 struct Response { int status; };
+template<class Allowed>
 Response PostPrivate(std::wstring_view path, std::string_view body, std::string_view id,
-                     bool (*allowed)(uint64_t) noexcept, uint64_t permission) {
+                     Allowed allowed, uint64_t permission) {
     std::unique_lock lock(gate);
     assert(path == L"/v1/checkpoints" && id.empty());
     ++begun;
@@ -107,9 +109,9 @@ int main()
 
     assert(LuiLaunchCaptureArm(true));
     { const std::lock_guard lock(ghcollect::gate); ghcollect::blockTransport = true; }
-    assert(LuiBeginLaunchCapture() && !marker && LuiCaptureCanRetry());
+    assert(LuiBeginLaunchCapture() && !marker);
     waitForAttempt(1);
-    assert(LuiLaunchCaptureStatus() == Status::Sending);
+    assert(LuiLaunchCaptureStatus() == Status::Sending && !LuiCaptureCanRetry() && !LuiRetryCapture());
     LuiCapturePhase(Phase::MappingImage, Architecture::X64); // not shareable
     LuiCapturePhase(Phase::GuestExecution, Architecture::X64);
     LuiCapturePhase(Phase::FramePresented, Architecture::X64);
@@ -130,11 +132,12 @@ int main()
     ghcollect::reply = 200;
     assert(LuiBeginLaunchCapture());
     waitForIdle();
-    assert(LuiLaunchCaptureStatus() == Status::Failed); // only a committed 204 counts
+    assert(LuiLaunchCaptureStatus() == Status::Failed && LuiCaptureCanRetry()); // only a committed 204 counts
     ghcollect::reply = 204;
-    LuiRetryCapture();
+    assert(LuiRetryCapture());
     waitForIdle();
     assert(LuiLaunchCaptureStatus() == Status::Confirmed);
+    assert(!LuiRetryCapture() && LuiLaunchCaptureStatus() == Status::Confirmed);
     assert(ghcollect::bodies[2] == ghcollect::bodies[3] && ghcollect::bodies[2] != open);
 
     // Cancel while a phase waits for its network request. The sender skips that
@@ -147,7 +150,8 @@ int main()
     ghcollect::ready.notify_all();
     waitForIdle();
     assert(LuiLaunchCaptureStatus() == Status::Off && ghcollect::bodies.size() == 5);
-    assert(ghcollect::bodies.back().ends_with(R"("event":"close"})"));
+    assert(ghcollect::bodies.back().ends_with(
+        R"("packageVersion":"0.0.0.0","title":"other","phase":"starting","architecture":"unknown","event":"close"})"));
     assert(ghcollect::bodies.back().find("02020202020202020202020202020202") != std::string::npos);
 
     assert(LuiLaunchCaptureArm(true));
@@ -159,5 +163,44 @@ int main()
     assert(LuiLaunchCaptureArm(true));
     clockSeconds += ghcapture::armLifetime;
     assert(!LuiBeginLaunchCapture() && !marker && ghcollect::bodies.size() == 5);
+    // A suspended game cannot reopen a row pruned by the server after 72h.
+    assert(LuiLaunchCaptureArm(true) && LuiBeginLaunchCapture());
+    waitForIdle();
+    const auto beforeExpiry = ghcollect::bodies.size();
+    clockSeconds += ghcapture::armLifetime;
+    LuiCapturePhase(Phase::GuestExecution, Architecture::X64);
+    assert(!LuiRetryCapture() && !LuiFinishLaunchCapture(true));
+    assert(ghcollect::bodies.size() == beforeExpiry);
+    // A wall-clock rollback cannot resurrect this permission.
+    clockSeconds -= ghcapture::armLifetime;
+    assert(LuiLaunchCaptureStatus() == Status::Off);
+    assert(LuiLaunchCaptureArm(true) && LuiBeginLaunchCapture());
+    waitForIdle();
+    clockSeconds--;
+    assert(!LuiFinishLaunchCapture(false)); // clock predates the start
+    clockSeconds++;
+    assert(LuiLaunchCaptureStatus() == Status::Off);
+    assert(LuiLaunchCaptureArm(true) && LuiBeginLaunchCapture());
+    waitForIdle();
+    clockSeconds++; // moved backwards within interval while the process slept
+    clockTicks += ghcapture::armLifetime * 1000;
+    assert(!LuiFinishLaunchCapture(false)); // bounded even if wall time barely advanced
+    // The transport re-checks after DNS/connection. Expiry while a send is
+    // waiting discloses no bytes, even if the clock is adjusted back later.
+    unsigned attempts;
+    {
+        const std::lock_guard lock(ghcollect::gate);
+        attempts = ghcollect::begun;
+        ghcollect::blockTransport = true;
+    }
+    const auto beforeDelayedSend = ghcollect::bodies.size();
+    assert(LuiLaunchCaptureArm(true) && LuiBeginLaunchCapture());
+    waitForAttempt(attempts + 1);
+    clockSeconds += ghcapture::armLifetime;
+    { const std::lock_guard lock(ghcollect::gate); ghcollect::blockTransport = false; }
+    ghcollect::ready.notify_all();
+    waitForIdle();
+    assert(ghcollect::bodies.size() == beforeDelayedSend && LuiLaunchCaptureStatus() == Status::Off);
+    assert(!LuiFinishLaunchCapture(false));
     std::cout << "One-shot consent, phase coalescing, real receipt status, retry, close and expiry passed\n";
 }

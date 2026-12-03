@@ -9,15 +9,15 @@
 static std::mutex g_luiCaptureMutex;
 struct LuiCaptureRun {
     ghcapture::RunKey key{};
-    uint64_t version = 0, permission = 0;
+    uint64_t version = 0, startedSec = 0, startedTick = 0;
+    std::atomic<bool> openAllowed{true}, expired{false};
     ghsession::Title title = ghsession::Title::Other;
     ghcapture::Outbox outbox;
     ghcapture::Status status = ghcapture::Status::Sending;
     bool worker = false, active = true;
 };
 static std::shared_ptr<LuiCaptureRun> g_luiCaptureRun;
-static std::atomic<uint64_t> g_luiCaptureOpenPermission{};
-static uint64_t g_luiCaptureSequence = 0, g_luiCaptureArmTime = 0;
+static uint64_t g_luiCaptureArmTime = 0;
 static bool g_luiCaptureSetupFailed = false;
 
 static uint64_t LuiCaptureSeconds() noexcept
@@ -65,11 +65,28 @@ static bool LuiLaunchCaptureArm(bool enable) noexcept
         const auto now = LuiCaptureSeconds();
         if (!now || !ghrepo::WriteFileAtomic(LuiCaptureMarker(), std::string(ghcapture::armPrefix) + std::to_string(now) + "\n"))
             return false;
+        if (g_luiCaptureRun) g_luiCaptureRun->openAllowed.store(false);
         g_luiCaptureRun.reset();
         g_luiCaptureArmTime = now;
         g_luiCaptureSetupFailed = false;
         return true;
     } catch (...) { return false; }
+}
+
+// A suspended launch cannot refresh an expired inbox row on resume. Wall time
+// detects a forward jump or a clock earlier than launch; the monotonic bound
+// prevents a rollback within the interval from extending it.
+static bool LuiCaptureFresh(LuiCaptureRun& run) noexcept
+{
+    if (run.expired.load()) return false;
+    const auto now = LuiCaptureSeconds();
+    const auto tick = GetTickCount64();
+    if (now < run.startedSec || now - run.startedSec >= ghcapture::armLifetime ||
+        tick < run.startedTick || tick - run.startedTick >= ghcapture::armLifetime * 1000) {
+        run.expired.store(true);
+        return false;
+    }
+    return true;
 }
 
 static ghcapture::Status LuiLaunchCaptureStatus() noexcept
@@ -81,16 +98,8 @@ static ghcapture::Status LuiLaunchCaptureStatus() noexcept
             return ghcapture::Status::Armed;
     }
     if (g_luiCaptureSetupFailed) return ghcapture::Status::Failed;
-    return g_luiCaptureRun ? g_luiCaptureRun->status : ghcapture::Status::Off;
+    return g_luiCaptureRun && LuiCaptureFresh(*g_luiCaptureRun) ? g_luiCaptureRun->status : ghcapture::Status::Off;
 }
-
-static bool LuiCaptureMayOpen(uint64_t permission) noexcept
-{
-    return permission && g_luiCaptureOpenPermission.load() == permission;
-}
-// Closing only erases the checkpoint for the specific, previously authorized
-// random capability, even when the player has since armed a different run.
-static bool LuiCaptureMayClose(uint64_t permission) noexcept { return permission != 0; }
 
 static void LuiRunCaptureSender(std::shared_ptr<LuiCaptureRun> run) noexcept
 {
@@ -104,8 +113,11 @@ static void LuiRunCaptureSender(std::shared_ptr<LuiCaptureRun> run) noexcept
         bool accepted = false;
         try {
             const auto body = ghcapture::ToJson(run->key, run->version, run->title, *next);
-            accepted = ghcollect::PostPrivate(L"/v1/checkpoints", body, {},
-                next->close ? LuiCaptureMayClose : LuiCaptureMayOpen, run->permission).status == 204;
+            const auto allowed = [&](uint64_t) noexcept {
+                return LuiCaptureFresh(*run) && (next->close || run->openAllowed.load());
+            };
+            // The same gate runs again immediately before the HTTP send.
+            accepted = ghcollect::PostPrivate(L"/v1/checkpoints", body, {}, allowed, 0).status == 204;
         } catch (...) {}
         const std::lock_guard lock(g_luiCaptureMutex);
         run->outbox.Complete(*next, accepted);
@@ -141,8 +153,8 @@ static bool LuiBeginLaunchCapture() noexcept
         }
         run->version = GhOwnPackageVersion();
         run->title = ghsession::KnownTitle(g_launcherSelectedApp);
-        run->permission = ++g_luiCaptureSequence;
-        g_luiCaptureOpenPermission.store(run->permission);
+        run->startedSec = now;
+        run->startedTick = GetTickCount64();
         g_luiCaptureRun = run;
         g_luiCaptureSetupFailed = false;
         LuiKickCaptureSender(run);
@@ -154,7 +166,7 @@ static void LuiCapturePhase(ghsession::Phase phase, ghsession::Architecture arch
 {
     const std::lock_guard lock(g_luiCaptureMutex);
     const auto& run = g_luiCaptureRun;
-    if (run && run->active && run->outbox.Advance(phase, arch)) LuiKickCaptureSender(run);
+    if (run && run->active && LuiCaptureFresh(*run) && run->outbox.Advance(phase, arch)) LuiKickCaptureSender(run);
 }
 
 // Keep a last-known phase after a failed reproduction. The explicit private
@@ -166,8 +178,9 @@ static bool LuiFinishLaunchCapture(bool discard) noexcept
     const auto& run = g_luiCaptureRun;
     if (!run || !run->active) return false;
     run->active = false;
+    if (!LuiCaptureFresh(*run)) return false;
     if (discard) {
-        g_luiCaptureOpenPermission.store(0);
+        run->openAllowed.store(false);
         run->outbox.Close();
         LuiKickCaptureSender(run);
     }
@@ -177,15 +190,16 @@ static bool LuiFinishLaunchCapture(bool discard) noexcept
 static bool LuiCaptureCanRetry() noexcept
 {
     const std::lock_guard lock(g_luiCaptureMutex);
-    return g_luiCaptureRun && g_luiCaptureRun->active;
+    return g_luiCaptureRun && g_luiCaptureRun->active && LuiCaptureFresh(*g_luiCaptureRun) &&
+           g_luiCaptureRun->status == ghcapture::Status::Failed && g_luiCaptureRun->outbox.CanRetry();
 }
 
-static void LuiRetryCapture() noexcept
+static bool LuiRetryCapture() noexcept
 {
     const std::lock_guard lock(g_luiCaptureMutex);
-    if (g_luiCaptureRun && g_luiCaptureRun->active) {
-        g_luiCaptureRun->outbox.Retry();
-        g_luiCaptureRun->status = ghcapture::Status::Sending;
-        LuiKickCaptureSender(g_luiCaptureRun);
-    }
+    if (!g_luiCaptureRun || !g_luiCaptureRun->active || !LuiCaptureFresh(*g_luiCaptureRun) ||
+        g_luiCaptureRun->status != ghcapture::Status::Failed || !g_luiCaptureRun->outbox.Retry()) return false;
+    g_luiCaptureRun->status = ghcapture::Status::Sending;
+    LuiKickCaptureSender(g_luiCaptureRun);
+    return true;
 }
