@@ -198,6 +198,7 @@ struct LauncherItem {
     std::wstring guest;      // empty => "continue with default guest"
     std::wstring sub;        // source hint shown dim (e.g. "installed", "USB", "configured")
     uint32_t     app = 0;    // title id (Steam appid): SteamAppId env, input profiles, downloads
+    std::wstring updateBranch; // prior install needs a verified switch to this Steam branch
     bool         incomplete = false;  // gh_install.txt complete=0, or <64-byte PE
     enum Kind : uint8_t { kLaunch, kPlaceholder, kAcquire } kind = kLaunch;
     const char*  source = "";               // id of the LibrarySource that made the row
@@ -931,7 +932,7 @@ static void LuiPickFillRow(void* ctx, int index, GhUiRow& out)
     if (percent >= 0) {
         out.setLibraryTransfer(percent, queued);
     } else if (it.incomplete) {
-        out.tray.set(L"Part copied");
+        out.tray.set(it.updateBranch.empty() ? L"Part copied" : L"Branch update");
     }
     const std::wstring mods = LuiModsBadge(it);
     if (!mods.empty()) {
@@ -994,6 +995,9 @@ static void LuiTitleState(const LauncherItem& it, GhUiBadge& chip, std::wstring&
     if (it.kind == LauncherItem::kAcquire) {
         chip.label.set(L"Not installed"); chip.role = GH_ROLE_TEXT_DIM; chip.filled = false;
         verb = L"Install";
+    } else if (!it.updateBranch.empty()) {
+        chip.label.set(L"Branch update"); chip.role = GH_ROLE_WARN; chip.filled = false;
+        verb = L"Install " + it.updateBranch;
     } else if (it.incomplete) {
         chip.label.set(L"Part copied");   chip.role = GH_ROLE_WARN;     chip.filled = false;
         verb = L"Resume";
@@ -1060,6 +1064,8 @@ static GhUiModalVM LuiTitleModel(const LauncherItem& it)
     else if (!it.blocked.empty())
         mv.note.setElided((it.display + L" " + it.blocked +
                            L".  Install it from Updates, then try again.").c_str());
+    else if (!it.updateBranch.empty())
+        mv.note.setElided((L"Switch to Steam’s " + it.updateBranch + L" build. Matching files are reused.").c_str());
     else if (!compatLine.empty())
         mv.note.setElided(compatLine.c_str());
     else if (it.kind == LauncherItem::kAcquire)
@@ -1665,6 +1671,25 @@ static bool LuiGuestOnDisk(std::wstring guest)
 // --- installed: D:\DevelopmentFiles\gh_games (Dev scratch) then leftover
 // <LocalState>\game. One row per steam_appid.txt. Guest is an absolute path so
 // RunGuest uses the USB/ABSOLUTE branch.
+static const GhTitle* LuiSteamInstallTitle(uint32_t app)
+{
+    if (app) for (const auto& title : GhTitles())
+        if (title.steamAppId == app && !title.launch.empty()) return &title;
+    return nullptr;
+}
+
+static std::string LuiSteamBranchRecord(const GhTitle& title)
+{
+    return "app=" + std::to_string(title.steamAppId) + "\nbranch=" + title.steamBranch + "\n";
+}
+
+static bool LuiSteamBranchMatches(const std::wstring& folder, const GhTitle& title)
+{
+    std::vector<uint8_t> record;
+    return ghrepo::ReadFileAll(folder + L"nexia_steam_branch.txt", record, 128) &&
+           std::string(record.begin(), record.end()) == LuiSteamBranchRecord(title);
+}
+
 static void LuiSrcInstalledScan(std::vector<LauncherItem>& out, const std::wstring& gameDir, const wchar_t* tag)
 {
     WIN32_FIND_DATAW fd{};
@@ -1685,11 +1710,11 @@ static void LuiSrcInstalledScan(std::vector<LauncherItem>& out, const std::wstri
         }
         const std::wstring folder = gameDir + sub + L"\\";
         const auto install = ghdl::read_install_marker(folder, app);
-        std::wstring exe;
-        if (app)
-            for (const GhTitle& t : GhTitles())
-                if (t.steamAppId == app && !t.launch.empty()) { exe = t.launch; break; }
-        if (exe.empty() || (install == ghdl::InstallState::Missing && LuiFileSize(folder + exe) < 64))
+        const auto* title = LuiSteamInstallTitle(app);
+        const bool updateBranch = title && !title->previousSteamBranch.empty() &&
+                                  !LuiSteamBranchMatches(folder, *title);
+        std::wstring exe = title ? title->launch : L"";
+        if (exe.empty() || (!updateBranch && install == ghdl::InstallState::Missing && LuiFileSize(folder + exe) < 64))
             exe = LuiPickExe(folder, sub);
         if (exe.empty()) exe = sub + L".exe";
         LauncherItem it;
@@ -1704,8 +1729,12 @@ static void LuiSrcInstalledScan(std::vector<LauncherItem>& out, const std::wstri
             wchar_t fb[48]; swprintf(fb, 48, L"Unnamed game %u", app); it.display = fb;
         }
         DWORD gsz = LuiFileSize(it.guest);
-        if (gsz < 64 && (!app || install == ghdl::InstallState::Missing)) continue;    // Empty or abandoned folders are not games.
-        if (install == ghdl::InstallState::Incomplete || gsz < 64) { it.sub = L"incomplete"; it.incomplete = true; }
+        if (gsz < 64 && !updateBranch && (!app || install == ghdl::InstallState::Missing)) continue;    // Empty or abandoned folders are not games.
+        if (updateBranch) {
+            it.sub = L"branch update";
+            it.updateBranch = GhUtf8ToW(title->steamBranch);
+            it.incomplete = true;
+        } else if (install == ghdl::InstallState::Incomplete || gsz < 64) { it.sub = L"incomplete"; it.incomplete = true; }
         else it.sub = L"installed";
         Diag(std::string("LAUNCHER slot '") + LuiNarrow(it.display) + "' " + LuiNarrow(tag) +
              " folder='" + LuiNarrow(sub) + "' exe='" + LuiNarrow(exe) +
@@ -2171,6 +2200,26 @@ static bool g_luiLastAcqCancelled = false;   // UI thread: the last acquire ende
 #ifdef GH_PACKAGED_STEAM_LIBRARY
 static const GhAddonApi* LuiPackagedTransfer();
 #endif
+static bool LuiAcquireGame(const GhAddonApi& api, GhAddonRow& row, int mode)
+{
+    const auto* title = LuiSteamInstallTitle(row.app);
+    if (!title || title->previousSteamBranch.empty() || !api.id || strcmp(api.id, "steam"))
+        return api.acquire(&row, mode) != 0;
+
+    const std::wstring dir = LuiInstallDir(row.app, L"") + L"\\";
+    // A fresh download needs no verification pass. On every older managed
+    // tree, compare shipped files to the selected branch's Steam manifests.
+    const bool migrate = !LuiSteamBranchMatches(dir, *title) &&
+        (row.kind == GH_ROW_LAUNCH || ghdl::read_install_marker(dir, row.app) != ghdl::InstallState::Missing);
+    if (!api.acquire(&row, migrate ? GH_ACQ_VERIFY : mode)) return false;
+    if (ghdl::read_install_marker(dir, row.app) != ghdl::InstallState::Complete ||
+        LuiFileSize(dir + title->launch) < 64) {
+        Diag("STEAM branch verification missing completion marker or expected executable");
+        return false;
+    }
+    return ghrepo::WriteFileAtomic(dir + L"nexia_steam_branch.txt", LuiSteamBranchRecord(*title));
+}
+
 template <int K> static bool LuiAddonAcquire(const LauncherItem& it, int mode)
 {
     if (g_luiTransfer.Active() || !g_luiAddons[K].api.acquire) return false;
@@ -2213,7 +2262,7 @@ template <int K> static bool LuiAddonAcquire(const LauncherItem& it, int mode)
     LuiKeepAwake(true);
     g_luiAddonAcqTid = GetCurrentThreadId();
     g_luiAddonAcquiring = true;
-    const bool ok = transfer.acquire(&r, m) != 0;
+    const bool ok = LuiAcquireGame(transfer, r, m);
     if (!ok && !(cancels && g_luiAddonCancel))
         GhRecordDiagnostic(ghdiag::InstallFailure(g_dlProg.phase));
     if (g_dlProg.fastSteamAcquire) {
@@ -2773,7 +2822,7 @@ static LuiStartDl LuiStartTransfer(LauncherItem it, LuiAcquireMode mode, const s
             Request awake{nullptr};
             try { awake = Request(); awake.RequestActive(); } catch (...) { awake = nullptr; }
             auto row = LuiItemToAddonRow(it);
-            const bool ok = api->acquire(&row, mode == kAcqVerify ? GH_ACQ_VERIFY : mode == kAcqResume ? GH_ACQ_RESUME : GH_ACQ_NEW) != 0;
+            const bool ok = LuiAcquireGame(*api, row, mode == kAcqVerify ? GH_ACQ_VERIFY : mode == kAcqResume ? GH_ACQ_RESUME : GH_ACQ_NEW);
             if (!ok && !job.stop.load())
                 GhRecordDiagnostic(ghdiag::InstallFailure(job.Read().second.phase));
             if (awake) { try { awake.RequestRelease(); } catch (...) {} }
@@ -10444,7 +10493,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                          "' app=" + std::to_string(it.app) + " incomplete=" +
                          std::to_string((int)it.incomplete) + " sz=" + std::to_string(sz));
                     if (it.acq && it.acq->acquire) {
-                        download(it, kAcqResume);
+                        download(it, it.updateBranch.empty() ? kAcqResume : kAcqVerify);
                     } else {
                         // No library source can repair this tree (a USB copy, or a build
                         // with no Steam): say so instead of silently doing nothing.

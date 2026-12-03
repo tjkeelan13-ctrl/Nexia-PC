@@ -69,6 +69,16 @@ The host gives the add-on a logger, progress callbacks, a `signInScreen` that dr
 install folder for an app (`installDir`), the branch and skipped depots from the title config
 (`steamBranch`, `steamSkipDepots`), and `cancelRequested`.
 
+## Garry’s Mod public build
+
+App 4000 downloads the `public` Steam branch and launches the publisher’s Windows x64 entry, `gmod_win64.exe` in the game root. The older `bin/win64/gmod.exe` entry belongs to the `x86-64` beta. The public branch also lists a separate default Windows executable. Nexia selects the public x64 option so the existing 64-bit server-browser bridge is available. Public-branch startup and multiplayer discovery still need Series X testing. [Publisher’s Steam launch entries](https://steamdb.info/app/4000/config/)
+
+An existing installation without a verified public branch record shows **Install public** on the game page. Selecting it checks the installed files against Steam’s public manifests and reuses matching content. The launcher records completion after the provider succeeds, the install marker is complete and the public executable exists. An interrupted switch can be retried from the same page. The transfer repairs files that Steam ships. Earlier installations have no file ownership inventory, so beta-only files, locally added files and Workshop data outside the public manifests stay in place. The launcher selects the public entry explicitly.
+
+## Counter-Strike launch preparation
+
+The profile for original Counter-Strike (Steam app 10) selects Windows `hl.exe -steam -game cstrike` with the Nexia software renderer and Classic FPS controller profile. A Steam app ID is required to select it. Half-Life (70) and unidentified `hl.exe` launches keep their existing profile. Downloads require the signed-in account’s normal entitlement. This preparation targets startup and the local menu. Engine startup, maps, multiplayer and protected servers have no hardware result for this profile. [Steam launch entries](https://steamdb.info/app/10/config/)
+
 ## Two builds of `steam_api64.dll`
 
 The same source builds twice.
