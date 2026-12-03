@@ -327,15 +327,9 @@ static int GhTgtFromTok(const char* t, int* vkOut)
     if (_strnicmp(t, "key", 3) == 0) {
         const char* p = t + 3;
         while (*p == ' ' || *p == '=' || *p == '_') ++p;
-        int vk = 0;
-        if (p[0] && !p[1] && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')))
-            vk = (int)(unsigned char)toupper((unsigned char)p[0]);
-        else if (p[0] && !p[1] && p[0] >= '0' && p[0] <= '9')
-            vk = (int)p[0];
-        else
-            vk = (int)strtol(p, nullptr, 0);
+        const int vk = ghcontrols::ReadKey(p);
         if (vkOut) *vkOut = vk;
-        return GH_TGT_KEY;
+        return vk ? GH_TGT_KEY : GH_TGT_NONE;
     }
     return GH_TGT_NONE;
 }
@@ -433,7 +427,7 @@ static std::string GhInputSerialize(const GhInputProfile& p)
     for (int i = 0; i < GH_SRC_COUNT; ++i) {
         if (p.bind[i].kind == GH_TGT_NONE) continue;
         if (p.bind[i].kind == GH_TGT_KEY) {
-            snprintf(buf, sizeof(buf), "bind %s key %d\n", GhSrcTok(i), p.bind[i].vk);
+            snprintf(buf, sizeof(buf), "bind %s %s\n", GhSrcTok(i), ghcontrols::KeyTarget(p.bind[i].vk).c_str());
         } else {
             snprintf(buf, sizeof(buf), "bind %s %s\n", GhSrcTok(i), GhTgtTok(p.bind[i]));
         }
@@ -445,7 +439,7 @@ static std::string GhInputSerialize(const GhInputProfile& p)
         if (!p.modifiers[i]) continue;
         s += std::string("chord ") + GhSrcTok(p.modifiers[i]-1) + " " + GhSrcTok(i) + " ";
         const auto& binding = p.combo[i];
-        s += binding.kind == GH_TGT_KEY ? "key " + std::to_string(binding.vk) : GhTgtTok(binding);
+        s += binding.kind == GH_TGT_KEY ? ghcontrols::KeyTarget(binding.vk) : GhTgtTok(binding);
         s += '\n';
     }
     return s;

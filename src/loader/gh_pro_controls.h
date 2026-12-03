@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cwctype>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 
@@ -35,6 +36,26 @@ inline std::wstring ScopeName(uint32_t game, bool steam, int player)
     return std::wstring(steam ? L"s" : L"l") + std::to_wstring(game) +
            (player==0 ? L"-active.txt" : player==2 ? L"-2.txt" : L"-1.txt");
 }
+inline std::string KeyTarget(int vk)
+{
+    constexpr char hex[] = "0123456789abcdef";
+    std::string encoded = "key 0x00";
+    encoded[6] = hex[(vk >> 4)&15];
+    encoded[7] = hex[vk&15];
+    return encoded;
+}
+inline int ReadKey(const char* key)
+{
+    if (!key || !key[0]) return 0;
+    if (!key[1]) {
+        if (*key>='a' && *key<='z') return *key-'a'+'A';
+        if ((*key>='A' && *key<='Z') || (*key>='0' && *key<='9')) return *key;
+    }
+    char* end = nullptr;
+    const long value = std::strtol(key,&end,0);
+    return *end==0 && value>0 && value<256 ? int(value) : 0;
+}
+
 inline bool ProfileId(std::string_view id)
 {
     return !id.empty() && id.size()<32 && id.find_first_not_of(
