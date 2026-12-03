@@ -2,6 +2,11 @@
 
 ## Experimental integration builds
 
+- Home previews System on the right, and System previews Home on the left. The D-pad, left stick, bumper hint and clickable preview agree with the direction of travel. Pressing outward at the end of the dashboard keeps the current selection.
+- Quick and full memory tests can send their measurements to the private Nexia inbox and display a receipt. Auto reports also picks up an eligible test saved by a previous build. With automatic sharing off, press **Y** in **Settings → Diagnostics → Memory experiment** to send the saved result. [Memory experiment](docs/architecture/nexia-spill.md)
+- Saved Steam sign-in now distinguishes local account loading, reconnecting and waiting for account confirmation. A timed-out request offers a retry or **B** to go back. A late successful sign-in can continue the game without a second login. Long saved sign-in records and Windows line endings are supported.
+- Geometry Dash now preserves a caught game-engine read fault before cleanup. A full report can show whether window registration and window creation succeeded before the crash. The Series X startup blocker remains open. [Geometry Dash evidence](COMPATIBILITY.md#geometry-dash-launch-report)
+
 - Steam runtime repair can recover when both development-volume cache folders fail their contents checks. Nexia copies only hash-verified libraries to a private fallback and leaves unknown files in place. This addresses the setup failure captured in two 0.1.2.24 Half-Life reports. [Changes to trailers, downloads, controls and the library in 0.1.2.25](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/v0.1.2.25)
 
 - Press **A** on a playing game-page trailer for fullscreen, **A** again to pause or resume, and **B** to return to the same place on the page. The video shows elapsed time and total duration when the player has it.
