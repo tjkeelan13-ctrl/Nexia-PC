@@ -46,10 +46,30 @@ inline std::string InitialSharingRecord(bool preferenceMissing, bool onboardingM
 }
 
 #if defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT) || defined(GH_NEXIA_CRASH_COLLECTION_TEST)
+// A Play attempt can fail before a guest exists. Its title is reduced to the
+// same reviewed label used by guest sessions; there are no account or path fields.
+inline std::optional<ghsession::Result> SteamSetupReport(uint32_t app, ghsession::Reason reason,
+        uint64_t packageVersion, uint64_t now, bool sharing)
+{
+    if (!ghsession::IsSteamSetupFailure(reason)) return {};
+    ghsession::Result result;
+    result.packageVersion = packageVersion;
+    result.title = ghsession::KnownTitle(app);
+    result.reason = reason;
+    result.outcome = ghsession::Outcome::LaunchFailed;
+    result.recordedAtSeconds = now;
+    result.shareArmed = sharing;
+    return result;
+}
+
 constexpr bool Reportable(const ghsession::Result& report) noexcept
 {
     using ghsession::Outcome;
     const auto outcome = report.outcome;
+    if (ghsession::IsSteamSetupFailure(report.reason))
+        return outcome == Outcome::LaunchFailed && report.phase == ghsession::Phase::Starting &&
+            report.architecture == ghsession::Architecture::Unknown && !report.hasExitCode && !report.exitCode &&
+            !report.exceptionCode && !report.missingApi && !report.launcherSite;
     return outcome == Outcome::Crash || outcome == Outcome::Interrupted || outcome == Outcome::LaunchFailed ||
            outcome == Outcome::RuntimeFailed || outcome == Outcome::ErrorExit ||
            (outcome == Outcome::Unknown && report.reason == ghsession::Reason::MissingExitEvidence);

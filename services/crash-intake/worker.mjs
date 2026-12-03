@@ -20,11 +20,17 @@ const accessFaults = new Set(['access_read', 'access_write', 'access_execute',
   'read_launcher', 'read_system_library', 'read_after_gl_probe',
   'read_launcher_startup', 'read_launcher_window', 'read_launcher_input', 'read_launcher_graphics',
   'read_launcher_file', 'read_launcher_module', 'read_launcher_api']);
+const steamSetupFailures = new Set(['steam_setup_bridge_missing', 'steam_setup_storage', 'steam_setup_cache_contents',
+  'steam_setup_download', 'steam_setup_integrity', 'steam_setup_memory', 'steam_setup_worker', 'steam_setup_bridge_load']);
 const reasons = new Set(['none', 'title_initialization', 'unreadable_executable', 'invalid_executable',
   'unsupported_image', 'image_allocation', 'image_mapping', 'runtime_failure', 'guest_exception',
-  'missing_exit_evidence', ...nativeStops, ...accessFaults]);
+  'missing_exit_evidence', ...nativeStops, ...accessFaults, ...steamSetupFailures]);
 
 function matchesReason(r) {
+  if (steamSetupFailures.has(r.reason)) {
+    return r.outcome === 'launch_failed' && r.phase === 'starting' && r.architecture === 'unknown' &&
+      r.exitCode === null && r.exceptionCode === null && r.missingApi === false && !Object.hasOwn(r, 'events');
+  }
   if (nativeStops.has(r.reason)) {
     return r.architecture === 'x86_native' && (r.outcome === 'runtime_failed' ||
       (r.reason === 'native_thread_setup' && r.outcome === 'launch_failed'));
