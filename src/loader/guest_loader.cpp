@@ -454,6 +454,10 @@ static std::string   g_guestFailWhy;              // human reason for the launch
 static std::atomic<ghsession::Reason> g_sessionFailure{ghsession::Reason::None};
 static std::atomic<bool> g_sessionMissingApi{false};
 static std::atomic<uint32_t> g_sessionExceptionCode{0};
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+// The exception/exit path only signals. The UI owns persistence and delivery.
+static std::atomic<bool> g_sessionFailureReady{false};
+#endif
 static void GhAdvanceSession(ghsession::Phase phase,
                              ghsession::Architecture arch = ghsession::Architecture::Unknown) noexcept;
 static void GhSessionGuestExecution() noexcept
@@ -54093,6 +54097,11 @@ static void FinishGuestSession()
 {
     if (g_sessionFinished) return;
     g_sessionFinished = true;
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+    if (g_guestCrashed || g_sessionFailure.load(std::memory_order_relaxed) != ghsession::Reason::None ||
+        (g_guestExited && g_guestExitCode != 0))
+        g_sessionFailureReady.store(true, std::memory_order_release);
+#endif
 
     RestoreHooks();
     RestoreCommandLineBuffers();
@@ -55077,18 +55086,63 @@ static const char* GhConsoleModelName() { return "UNKNOWN"; }   // launcher_ui.h
 #ifdef GH_LAUNCHER
 #include "gh_input.h"
 #include "launcher_ui.h"
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+#include "gh_launch_capture_io.h"
+#endif
 #include "gh_session_outcome_io.h"
 #include "gh_d3d9.h"     // D3D9 over the console's d3d9on12 (Garry's Mod)
 
 // The previous guest still owns executable memory. Only a new host process can
 // accept Play now. Existing install tickets and the terminal checkpoint survive
 // restart; while transfers are active, give them the opportunity to finish.
-static void GhReturnToFreshLauncher()
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+// Only an explicitly armed reproduction gets this preflight. The game can
+// start immediately with A. While waiting we continue to present and pump
+// input, and the UI never mistakes a queued HTTP request for a received one.
+static bool LuiPrepareLaunchCapture() noexcept
+{
+    if (!LuiBeginLaunchCapture() || !g_lui.dc) return true;
+    WORD previous = 0xffff;
+    ULONGLONG waiting = GetTickCount64(), confirmedAt = 0;
+    for (;;) {
+        const WORD pressed = LuiPadPressed(previous);
+        if (pressed & XINPUT_GAMEPAD_B) { LuiFinishLaunchCapture(true); return false; }
+        if (pressed & XINPUT_GAMEPAD_A) return true;
+        const auto now = GetTickCount64();
+        const auto status = LuiLaunchCaptureStatus();
+        const bool confirmed = status == ghcapture::Status::Confirmed;
+        const bool retry = !confirmed && (status == ghcapture::Status::Failed || now - waiting >= 5000);
+        if (confirmed) {
+            if (!confirmedAt) confirmedAt = now;
+            if (now - confirmedAt >= 650) return true;
+        } else if (retry && (pressed & XINPUT_GAMEPAD_X)) {
+            LuiRetryCapture();
+            waiting = now;
+        }
+        GhUiMessageVM vm;
+        vm.chrome.title.set(L"Nexia PC");
+        vm.heading.set(confirmed ? L"Launch checkpoint received" : retry ? L"Checkpoint not confirmed" : L"Sending launch checkpoint");
+        vm.body.set(confirmed ? L"The private inbox received the start of this launch. Opening your game."
+                    : retry ? L"You can continue without confirmation, or go back to Diagnostics."
+                    : L"Nexia is sending the starting stage before opening the game.");
+        vm.chrome.addHint(GH_GLYPH_A, L"Open game");
+        vm.chrome.addHint(GH_GLYPH_B, L"Back");
+        if (retry && LuiCaptureCanRetry()) vm.chrome.addHint(GH_GLYPH_X, L"Retry");
+        g_lui.dc->BeginDraw(); GhUiPageMessage(vm); g_lui.dc->EndDraw(); LuiPresent();
+        Sleep(16);
+    }
+}
+#endif
+
+static void GhReturnToFreshLauncher(bool offerReport)
 {
     using namespace winrt::Windows::Foundation;
     using winrt::Windows::ApplicationModel::Core::AppRestartFailureReason;
     IAsyncOperation<AppRestartFailureReason> restart{nullptr};
-    bool automatic = true;
+    // Keep a failing session visible until the player has had a chance to
+    // send its report or read the receipt. Headless recovery can restart.
+    bool automatic = !offerReport || !g_lui.dc;
+    bool restartTried = false;
     ULONGLONG started = 0;
     WORD previous = 0xffff;
     for (;;) {
@@ -55109,8 +55163,16 @@ static void GhReturnToFreshLauncher()
         }
         const bool canRender = static_cast<bool>(g_lui.dc);
         const bool transferring = canRender && g_luiTransfer.Active();
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+        if (canRender && !restart && offerReport && (pressed & XINPUT_GAMEPAD_Y)) {
+            LuiShowPrivateReport();
+            previous = 0xffff;
+            continue;
+        }
+#endif
         if (!restart && ((pressed & XINPUT_GAMEPAD_A) || (automatic && !transferring))) {
             automatic = false;
+            restartTried = true;
             started = GetTickCount64();
             try { restart = CoreApplication::RequestRestartAsync(L""); }
             catch (...) { restart = nullptr; }
@@ -55125,11 +55187,18 @@ static void GhReturnToFreshLauncher()
         vm.heading.set(L"Restart to return to the dashboard");
         if (restart)
             vm.body.set(L"Restarting Nexia PC. Queued installs can resume when your Steam library opens.");
+        else if (offerReport && !restartTried)
+            vm.body.set(transferring
+                ? L"The game stopped. You can send a report here and let current installs finish before restarting."
+                : L"The game stopped. You can send a report here before restarting Nexia PC.");
         else if (automatic && transferring)
             vm.body.set(L"Nexia could not confirm all game threads stopped. Downloads can finish here, or you can restart now and resume them.");
         else
             vm.body.set(L"Xbox could not finish the restart. Retry, or close Nexia PC and open it again.");
-        if (!restart) vm.chrome.addHint(GH_GLYPH_A, automatic ? L"Restart now" : L"Retry restart");
+        if (!restart) vm.chrome.addHint(GH_GLYPH_A, restartTried ? L"Retry restart" : L"Restart now");
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+        if (!restart && offerReport) vm.chrome.addHint(GH_GLYPH_Y, L"Crash report");
+#endif
         vm.chrome.addHint(GH_GLYPH_B, L"Close Nexia PC");
         g_lui.dc->BeginDraw();
         GhUiPageMessage(vm);
@@ -55418,6 +55487,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
         LuiDiagnosticsStart();
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
         LuiCrashCollectionStart();
+        LuiLoadLaunchCapture();
 #endif
         GhRestoreSessionOutcome();
         g_nexiaPadRosterEnabled.store(LuiFeatureOptIn(L"gh_nexia_pad_roster.txt", "GH_NEXIA_PAD_ROSTER"), std::memory_order_relaxed);
@@ -55650,7 +55720,13 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             }
             // A title-specific host restart above re-enters with the same game
             // and app id. Start its engine once, in the process that will play.
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            if (!LuiPrepareLaunchCapture()) { LuiShaderBakeStart(); continue; }
+#endif
             if (!LuiSteamBeforePlay(picked)) {
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+                LuiFinishLaunchCapture(true);   // setup cancelled; no guest was launched
+#endif
                 LuiShaderBakeStart();
                 continue;
             }
@@ -55666,6 +55742,9 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             g_guestSessionLive = true;
             LuiRemoteSetPlaying(g_launcherSelectedName);   // §66: a phone sees "Playing <name>"
             g_guestRunning = true;
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            g_sessionFailureReady.store(false, std::memory_order_relaxed);
+#endif
             GhStartSessionOutcome();
             const ULONGLONG sessionStart = GetTickCount64();
             GhStartGuestWorker();
@@ -55701,8 +55780,22 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                     sessionPresented = true;
                 }
             };
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            std::optional<ghsession::Result> published;
+            auto submitOutcome = [&] {
+                if (published) return;
+                published = GhPublishSessionOutcome();
+                const bool reportable = ghcollect::Reportable(*published);
+                const bool oneShot = LuiFinishLaunchCapture(!reportable);
+                LuiCrashCollectionObserved(*published);
+                if (oneShot && reportable) LuiSendLatestCrash();
+            };
+#endif
             while (!g_guestDone){
                 observeSessionFrame();
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+                if (g_sessionFailureReady.load(std::memory_order_acquire)) submitOutcome();
+#endif
                 if (!modStarted && g_modsArmedRun && GetTickCount64() - guestT0 >= kModRunStartedMs){
                     modStarted = true;
                     GhModRunStarted();          // §52: the failure streak ends
@@ -55722,9 +55815,17 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             // The worker publishes its outcome before setting g_guestDone.
             // Persist it before audio shutdown, TLS detach or image cleanup:
             // if those close the host, the next activation can still recover
-            // the known failure. Start the network sender only after cleanup.
+            // the known failure. Queue the upload from the UI thread now: the
+            // old game can still bring down this process during cleanup.
             observeSessionFrame();
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            submitOutcome();
+            const auto sessionOutcome = *published;
+            const bool offerPrivateReport = ghcollect::Reportable(sessionOutcome);
+#else
             const auto sessionOutcome = GhPublishSessionOutcome();
+            constexpr bool offerPrivateReport = false;
+#endif
             g_guestRunning = false;
             g_nexiaPadAssignmentOpen.store(false, std::memory_order_relaxed);
             LuiRemoteSetPlaying(L"");
@@ -55745,9 +55846,6 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 g_guestWorkerH = nullptr;
             }
             const bool safeToRelaunch = NeutralizePreviousGuest();
-#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-            LuiCrashCollectionAfterSession();
-#endif
             const bool modRun = g_modsArmedRun;
             const bool modBad = modRun && !g_guestUserQuit &&
                 (g_guestCrashed || g_guestExitCode != 0 || !g_guestFailWhy.empty());
@@ -55756,7 +55854,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             if (!safeToRelaunch) {
                 if (sessionOutcome.outcome == ghsession::Outcome::Crash) GhRecordDiagnostic(ghdiag::Cause::GuestCrash);
                 LuiDiagnosticsCheckpoint();
-                GhReturnToFreshLauncher();
+                GhReturnToFreshLauncher(offerPrivateReport);
                 return;  // This host cannot run the picker or map another game.
             }
             if (g_guestUserQuit) {

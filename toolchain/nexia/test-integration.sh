@@ -8,6 +8,7 @@ suites=(
   toolchain/test_gh_diagnostics.sh
   toolchain/test_gh_session_outcome.sh
   toolchain/test_gh_crash_collection.sh
+  toolchain/test_gh_launch_capture.sh
   toolchain/test_gh_universal_input.sh
   toolchain/test_gh_injected_messages.sh
   toolchain/test_gh_ui_dashboard.sh

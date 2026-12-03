@@ -130,6 +130,10 @@ static void GhAdvanceSession(ghsession::Phase phase, ghsession::Architecture arc
     g_sessionInProgress.missingApi = g_sessionMissingApi.load(std::memory_order_relaxed);
     g_sessionInProgress.recordedAtSeconds = GhSessionTimeSeconds();
     if (GhSessionCaptureEnabled()) GhWriteSessionCheckpoint(g_sessionInProgress);
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    if (phase == ghsession::Phase::GuestExecution || phase == ghsession::Phase::FramePresented)
+        LuiCapturePhase(phase, g_sessionInProgress.architecture);
+#endif
 }
 
 static ghsession::Result GhPublishSessionOutcome()

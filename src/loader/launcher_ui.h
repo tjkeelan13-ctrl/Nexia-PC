@@ -59,6 +59,11 @@
 // The original Greenhouse crash report is confirmed separately on each use.
 #include "gh_crash.h"
 #include "gh_crash_collection.h"
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+#include "gh_launch_capture.h"
+static ghcapture::Status LuiLaunchCaptureStatus() noexcept;
+static bool LuiLaunchCaptureArm(bool enable) noexcept;
+#endif
 
 static bool LuiDiagnosticsAvailable() noexcept
 {
