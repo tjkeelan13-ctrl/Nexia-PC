@@ -1136,7 +1136,7 @@ static void PaintTokenSheet(const GhTheme& t)
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
     "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-transition", "dashboard-system", "dashboard-library", "settings", "settings-dropdown", "settings-diagnostics", "title", "title-owned", "title-wall",
-    "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "title-install", "title-install-trailer", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
+    "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "trailer-fullscreen", "trailer-fullscreen-unknown", "title-install", "title-install-trailer", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "workshop-item", "entry", "crash", "report", "report-fail", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
     "onboard1", "onboard4",
@@ -1231,7 +1231,8 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     }
     // The title screen, which is a MODAL with `titlePage` -- see MakeTitleFixture.
     const bool installingTitle = page == "title-install" || page == "title-install-trailer";
-    const bool playingTrailer = page == "title-trailer-playing" || page == "title-install-trailer";
+    const bool fullscreen = page == "trailer-fullscreen" || page == "trailer-fullscreen-unknown";
+    const bool playingTrailer = fullscreen || page == "title-trailer-playing" || page == "title-install-trailer";
     if (installingTitle || page == "title" || page == "title-owned" || page == "title-wall" ||
         page == "title-about" || page == "title-about-scrolled" || page == "title-reviews" || page == "title-trailer" || playingTrailer) {
         auto vm = page == "title-owned" ? MakeTitleOwnedFixture() :
@@ -1275,7 +1276,8 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
             if (playingTrailer) {
                 // Synthetic frame in the exact callback used by the device media player.
                 video.trailer = scroll.Current().trailer;
-                video.action = L"Pause";
+                video.action = fullscreen ? L"Pause" : L"Fullscreen";
+                video.time = page == "trailer-fullscreen-unknown" ? L"0:37 / --:--" : L"0:37 / 2:13";
                 video.context = &frameDrawn;
                 video.draw = [](void* flag, const D2D1_RECT_F& bounds) {
                     const float w = (std::min)(GhUiW(bounds), GhUiH(bounds) * 16.f / 9.f);
@@ -1284,7 +1286,8 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
                 };
             }
         }
-        if (scroll.index) GhUiGamePage(vm, listing, scroll, video, false, installingTitle ? &transfer : nullptr);
+        if (fullscreen) GhUiFullscreenTrailer(video);
+        else if (scroll.index) GhUiGamePage(vm, listing, scroll, video, false, installingTitle ? &transfer : nullptr);
         if (playingTrailer && !frameDrawn) return false;
         return true;
     }

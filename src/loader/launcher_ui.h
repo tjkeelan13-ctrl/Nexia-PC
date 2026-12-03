@@ -10157,15 +10157,30 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         if (titleOpen) {
 #ifdef GH_PACKAGED_STEAM_LIBRARY
             if (!g_pickOskOpen) {
+                // Fullscreen owns the pad. Returning keeps the same movie, scroll
+                // stop and job; held controls cannot reach the underlying game.
+                if (titleView.fullscreen) {
+                    if (pressed & XINPUT_GAMEPAD_B) { titleView.Back(); transition(); }
+                    else if (pressed & XINPUT_GAMEPAD_A) titleView.Activate();
+                    if (pressed || !titleView.fullscreen || titleView.NeedsFullscreenPaint()) {
+                        LuiDrawTitlePage(items[sel], titleView, 0, nullptr);
+                        LuiPresent();
+                    }
+                    Sleep(16);
+                    continue;
+                }
+                // A on prose or a trailer must never launch the game underneath.
+                if ((pressed & XINPUT_GAMEPAD_B) && titleView.Back()) { transition(); continue; }
+                if ((pressed & XINPUT_GAMEPAD_A) && titleView.Activate()) {
+                    if (titleView.fullscreen) transition();
+                    continue;
+                }
                 const bool down = navDown || ((b & XINPUT_GAMEPAD_DPAD_DOWN) && navGate);
                 const bool up = navUp || ((b & XINPUT_GAMEPAD_DPAD_UP) && navGate);
                 if (up != down) {
                     titleView.Move(down ? 1 : -1);
                     lastNav = now;
                 }
-                // A on prose or a trailer must never launch the game underneath.
-                if ((pressed & XINPUT_GAMEPAD_A) && titleView.Activate()) continue;
-                if ((pressed & XINPUT_GAMEPAD_B) && titleView.Back()) continue;
                 if (!titleView.transfer && LuiTransferOwns(items[sel].app)) titleView.Attach(items[sel], items[sel].app);
                 if (const auto transfer = titleView.transfer) {
                     const auto state = transfer->Status();

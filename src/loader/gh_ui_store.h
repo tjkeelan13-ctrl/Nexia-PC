@@ -22,9 +22,36 @@ struct GhTitleVideo {
     int trailer = -1;
     const wchar_t* action = L"Watch trailer";
     const wchar_t* status = L"";
+    const wchar_t* time = L"";
     void* context = nullptr;
     void (*draw)(void*, const D2D1_RECT_F&) = nullptr;
 };
+
+// Render the same video frame into the screen. The player owns aspect fitting
+// and leaves any unused space black; the controls stay inside the TV safe area.
+inline void GhUiFullscreenTrailer(const GhTitleVideo& video)
+{
+    const auto screen = GhUiScreen();
+    const auto safe = GhUiSafe();
+    GhUiFill(screen, GH_ROLE_BLACK, 0);
+    if (video.draw) video.draw(video.context, screen);
+    else GhUiTextDraw(video.status, GH_TYPE_ITEM, safe, GH_ROLE_WHITE, DWRITE_TEXT_ALIGNMENT_CENTER);
+
+    GhUiHint hints[2]{};
+    hints[0].glyph = GH_GLYPH_A;
+    hints[0].label.set(video.action);
+    hints[1].glyph = GH_GLYPH_B;
+    hints[1].label.set(L"Back");
+    const float line = GhUiLineHeight(GH_TYPE_SMALL) + 12.f*g_ghUi.textScale;
+    const auto bar = D2D1::RectF(safe.left,safe.bottom-line,safe.right,safe.bottom);
+    const float timeWidth = GhUiMeasure(video.time, GH_TYPE_SMALL);
+    const bool wrap = GhUiHintsWidth(hints,2) + timeWidth + 24.f*g_ghUi.textScale > GhUiW(bar);
+    const float timeBottom = wrap ? bar.top : bar.bottom;
+    GhUiScrimUp(D2D1::RectF(screen.left,timeBottom-2.f*line,screen.right,screen.bottom),.95f);
+    GhUiHintBar(hints,2,bar,DWRITE_TEXT_ALIGNMENT_LEADING,GH_ROLE_WHITE);
+    GhUiTextDraw(video.time, GH_TYPE_SMALL, D2D1::RectF(safe.left,timeBottom-line,safe.right,timeBottom),
+                 GH_ROLE_WHITE,DWRITE_TEXT_ALIGNMENT_TRAILING);
+}
 
 // This tray remains in the safe area when the article scrolls or a trailer plays.
 struct GhTitleTransfer {
@@ -197,7 +224,11 @@ inline void GhUiGamePage(const GhUiModalVM& vm, GhTitleListing& listing,
         }
         const float tx = movieBox.right + gap;
         const int ink = selected ? GH_ROLE_TEXT_ON_SEL : GH_ROLE_TEXT;
-        GhUiParagraph(listing.trailers[i].c_str(), GH_TYPE_ITEM, rect(tx, y + gap*.5f, right - gap, y + cardH - smallH - gap), ink);
+        const float actionTop = y + cardH - smallH - gap;
+        const bool showTime = playing && *video.time;
+        const float textEnd = showTime ? actionTop - smallH - gap*.25f : actionTop;
+        GhUiParagraph(listing.trailers[i].c_str(), GH_TYPE_ITEM, rect(tx, y + gap*.5f, right - gap, textEnd), ink);
+        if (showTime) GhUiTextDraw(video.time, GH_TYPE_SMALL, rect(tx,textEnd,right-gap,actionTop),ink);
         const auto action = rect(tx, y + cardH - smallH - gap, right - gap, y + cardH - gap*.5f);
         float x = action.left;
         if (selected) x += GhUiGlyphDraw(GH_GLYPH_A, x, (action.top + action.bottom)*.5f, ink) + gap*.65f;
