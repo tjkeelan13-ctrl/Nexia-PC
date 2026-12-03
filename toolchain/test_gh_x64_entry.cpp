@@ -8,6 +8,8 @@
 #include <limits>
 #include <thread>
 
+#pragma comment(lib, "user32.lib")
+
 using ghsession::Reason;
 
 static LONG observed = 0;
@@ -152,8 +154,16 @@ static void CheckWindowProperties()
     assert(!Wide::Read<Operation::Get>(fixtureWindow, reinterpret_cast<const wchar_t*>(42)));
     assert(!Wide::Set(fixtureWindow, nullptr, context));
     assert(!Wide::Set(fixtureWindow, std::wstring(256, L'x').c_str(), context));
+    // A console test starts before any USER32 call has connected its thread
+    // to a window station. A real window owner already has this connection.
+    MSG msg{};
+    PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
     const ATOM atom = GlobalAddAtomW(L"NexiaWindowFixture");
-    assert(atom && Wide::Set(fixtureWindow, reinterpret_cast<const wchar_t*>(static_cast<UINT_PTR>(atom)), context));
+    if (!atom) std::fprintf(stderr, "GlobalAddAtomW failed, Win32 error %lu\n", GetLastError());
+    assert(atom);
+    const BOOL stored = Wide::Set(fixtureWindow, MAKEINTRESOURCEW(atom), context);
+    if (!stored) std::fprintf(stderr, "SetPropW on named atom failed, Win32 error %lu\n", GetLastError());
+    assert(stored);
     assert(Ansi::Read<Operation::Remove>(fixtureWindow, "nexiawindowfixture") == context);
     GlobalDeleteAtom(atom);
     assert(Ansi::Read<Operation::Remove>(fixtureWindow, "WINDOW CONTEXT") == context);
