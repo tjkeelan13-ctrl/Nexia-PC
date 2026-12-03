@@ -6,6 +6,16 @@ in the repository or in a Greenhouse package. Where the code is: `corpus/addons/
 `LuiCheckSteamRuntime` in `src/loader/launcher_ui.h`.
 How it was found: [launcher-and-library.md](../writeups/launcher-and-library.md)
 
+## Nexia PC experimental MSIX
+
+The `steam-library` build includes the source-built library provider and game bridge under `addons/steam/`. On each Steam Play the launcher uses the bridge from its signed MSIX. A previously installed account provider can continue to supply the owned library.
+
+On first Play, Nexia checks the installed Steam package. If the three required runtime libraries are unavailable, it looks for verified copies from older versioned package folders and fetches missing libraries directly from Valve's official CDN. A fresh setup transfers about 9.8 MiB. The compiled recipe pins the compressed ranges, uncompressed lengths and SHA-256 digests for Steam client build 10.41.26.25. Valve's unmodified files live on the console. The MSIX carries the project's bridge and recipe.
+
+The cache under `D:\DevelopmentFiles\nexia_steam_7ae579f51378\` is independent of the launcher version. A subsequent Play checks the files before handing them to the loader. An app reinstall can reuse the files if the development volume is preserved. Clearing the development volume requires another first-use download. The runtime cache contains only runtime libraries. Account sign-in has a separate lifecycle.
+
+**B** returns to the library during setup. Verified files survive an interruption. If the source is unavailable or a digest differs, setup offers a retry. Previously installed signed Steam packages remain supported.
+
 ## Why
 
 The engine path ([in-game.md](in-game.md)) uses Valve's own client runtime. Those files are Valve's and
@@ -82,8 +92,8 @@ On each Steam Play, `LuiVerifiedSteamDir()` hashes the installed files against
 used; with no runtime the engine does not come up and games get the shim's default answers.
 
 So two independent pins must agree with the bytes: the signed package manifest and the loader's own
-table. **When Valve publishes a new build and you move to it, update `vendor.json` and
-`kSteamRuntimePin` in the same change**, or the loader will refuse what the repository delivers.
+table. **When Valve publishes a new build and you move to it, update `vendor.json`, `gh_steam_runtime_cache.h` and
+`kSteamRuntimePin` together**, or the loader will refuse what the repository delivers.
 
 ## Build-side guard
 

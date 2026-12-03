@@ -2229,6 +2229,7 @@ static int LuiAddonCallInit(GhAddonInitFn init, const GhHostApi* host, GhAddonAp
 }
 
 static ghrepo::Config LuiRepoConfig();   // Packages page, below
+#include "gh_steam_runtime_cache.h"
 
 // #258: the Valve runtime the console fetched from Valve's own CDN (package
 // steam-runtime; its manifest pins each file by hash and names the byte range of
@@ -2250,9 +2251,9 @@ static ghrepo::Config LuiRepoConfig();   // Packages page, below
 // game only checks that it EXISTS at the install path it reads from the registry.
 static const struct { const wchar_t* name; const char* sha256; const char* sha256Alt; bool opt; } kSteamRuntimePin[] = {
     { L"steamclient64.dll", "3bae281da1059a4b71b3540af63df52adaf3256f9fd640af0dfd68b9d8dc671f",
-                            "71b391fe9f3e2006cbc81a5c75eef3eb4186012deabfdb2c8b7e8d4850ecf640", false },
-    { L"tier0_s64.dll",     "af89cb6e94b20a5660d8f33427460fcd3b5e43e16b13372321d09cebab1288b8", nullptr, false },
-    { L"vstdlib_s64.dll",   "9bb287b195f0a246f68ea462371178d9a2ebc23b03df295606ef189910aee2d2", nullptr, false },
+                            ghsteamrt::kLibraries[0].sha256, false },
+    { L"tier0_s64.dll",     ghsteamrt::kLibraries[1].sha256, nullptr, false },
+    { L"vstdlib_s64.dll",   ghsteamrt::kLibraries[2].sha256, nullptr, false },
     { L"steam.exe",         "1d2fbcc0402dc5a1f64b2e1d924e6e38e1dd76197c0246ddf89094fb86fda915", nullptr, true  },
 };
 
@@ -2465,23 +2466,25 @@ static const GhAddonApi* LuiSteamSource()
 }
 
 #ifdef GH_PACKAGED_STEAM_LIBRARY
+static std::wstring LuiPackagedSteamDir()
+{
+    UINT32 len = 0;
+    if (GetCurrentPackagePath(&len, nullptr) != ERROR_INSUFFICIENT_BUFFER || len < 2 || len > 32768) return {};
+    std::vector<wchar_t> path(len);
+    if (GetCurrentPackagePath(&len, path.data()) != ERROR_SUCCESS) return {};
+    std::wstring dir(path.data());
+    if (dir.empty()) return {};
+    if (dir.back() != L'\\') dir += L'\\';
+    return dir + ghsteamlib::kAddonDirectory;
+}
+
 static bool LuiInitPackagedSteam(LuiAddon& a)
 {
-    // Get the registered MSIX root, independent of the guest's directory or any writable setting.
-    UINT32 len = 0;
-    if (GetCurrentPackagePath(&len, nullptr) != ERROR_INSUFFICIENT_BUFFER || len < 2 || len > 32768) {
-        Diag("ADDON packaged Steam library unavailable: no package path"); return false;
-    }
-    std::vector<wchar_t> root(len);
-    if (GetCurrentPackagePath(&len, root.data()) != ERROR_SUCCESS) {
-        Diag("ADDON packaged Steam library unavailable: package path lookup failed"); return false;
-    }
     a = LuiAddon{};
     a.bundled = true;
     a.pkg = "packaged Steam library";
-    a.dir = root.data();
-    if (a.dir.back() != L'\\') a.dir += L'\\';
-    a.dir += ghsteamlib::kAddonDirectory;
+    a.dir = LuiPackagedSteamDir();
+    if (a.dir.empty()) return false;
     const std::wstring dll = a.dir + L"addon.dll";
     a.mod = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!a.mod) {
@@ -2780,6 +2783,46 @@ struct LuiSteamRuntime {
     bool installed = false;
 };
 
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+struct LuiRuntimePreparation {
+    std::atomic<bool> done{false};
+    volatile LONG cancel = 0;
+    volatile LONG64 downloaded = 0;
+    std::atomic<bool> fetching{false};
+    LuiSteamRuntime result;
+    ghsteamrt::Failure failure = ghsteamrt::Failure::None;
+};
+
+static void LuiPrepareRuntime(LuiRuntimePreparation& job, const ghrepo::Config& cfg, const std::wstring& shim)
+{
+    if (shim.empty() || GetFileAttributesW(shim.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        job.failure = ghsteamrt::Failure::Storage;
+        return;
+    }
+    // Retain a valid registered package (including older separated providers).
+    // Its immutable first-party bridge now comes from this MSIX.
+    const auto st = ghrepo::LoadState(cfg.stateDir);
+    if (const auto* installed = ghrepo::FindInstalled(st, ghsteamlib::kSteamPackage);
+        installed && installed->type == "addon") {
+        const auto dir = LuiVerifiedSteamDir(*installed);
+        if (!dir.empty()) { job.result = {dir, shim, true}; return; }
+    }
+    const auto cache = std::wstring(kDevRoot) + ghsteamrt::kDirectory;
+    auto c = cfg;
+    c.cancel = &job.cancel;
+    c.progDone = &job.downloaded;
+    job.failure = ghsteamrt::Prepare(cache, ghsteamrt::kLibraries, ghsteamrt::PreviousInstalls(c.addonRoot), job.cancel,
+        [&](const ghsteamrt::Member& member, const std::wstring& part) {
+            job.fetching = true;
+            std::string why;
+            if (ghrepo::FetchFrom(c, ghsteamrt::Source(member), part, why)) return true;
+            if (!job.cancel) Diag("STEAMRT official download failed for " + std::string(member.name) + ": " + why);
+            return false;
+        });
+    if (job.failure == ghsteamrt::Failure::None) job.result = {cache, shim, true};
+}
+
+#else
 static LuiSteamRuntime LuiCheckSteamRuntime()
 {
     const auto st = ghrepo::LoadState(LuiRepoConfig().stateDir);
@@ -2811,6 +2854,8 @@ static LuiSteamRuntime LuiCheckSteamRuntime()
     }
     return {std::move(dir), std::move(shim), true};
 }
+
+#endif
 
 static std::wstring LuiServiceLabel(const std::string& service)
 {
@@ -3019,11 +3064,15 @@ static void LuiRepoAutoSync(const ghrepo::Config& c, const ghrepo::Index& idx)
     int done = 0, failed = 0;
     for (const ghrepo::IndexEntry& e : idx.packages) {
         if (!e.autoInstall) continue;
-        const ghrepo::Installed* p = ghrepo::FindInstalled(ghrepo::LoadState(c.stateDir), e.id);
-        if (p && p->ver >= e.ver) continue;
         std::string why;
         bool ok;
-        { std::lock_guard<std::mutex> lk(g_repoInstallMu); ok = ghrepo::Install(c, idx, e.id, why); }
+        {
+            std::lock_guard<std::mutex> lk(g_repoInstallMu);
+            const auto state = ghrepo::LoadState(c.stateDir);
+            const auto* installed = ghrepo::FindInstalled(state, e.id);
+            if (installed && installed->ver >= e.ver) continue;
+            ok = ghrepo::Install(c, idx, e.id, why);
+        }
         if (ok) ++g_packGen;
         Diag("REPO auto: " + e.id + " " + e.version + (ok ? " installed" : " FAILED: " + why));
         (ok ? done : failed)++;
@@ -4655,7 +4704,11 @@ static void LuiPkgFillRow(void* ctx, int index, GhUiRow& out)
     // person reading it is that this one is on the console but is not on offer
     // any more -- so it stays installed, and there is nothing to update to.
     if (r.steam && r.inst.empty())
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        st = L"runtime checked on Play";
+#else
         st = r.repo.empty() ? L"runtime unavailable" : L"install game runtime";
+#endif
     else if (r.repo.empty())       st = L"installed " + ghrepo::Widen(r.inst) + L" · no longer offered";
     else if (r.inst.empty())       st = L"available " + ghrepo::Widen(r.repo);
     else if (r.repoV > r.instV)    st = L"update " + ghrepo::Widen(r.inst) + L" → " + ghrepo::Widen(r.repo);
@@ -5444,6 +5497,49 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
     }
 }
 
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+// The UI owns this slot. A cancelled worker may finish its current WinHTTP
+// request while the player returns to the library. A second Play never races it.
+static bool LuiCheckOrPrepareSteamRuntime(LuiSteamRuntime& runtime)
+{
+    static std::shared_ptr<LuiRuntimePreparation> working;
+    const auto cfg = LuiRepoConfig();
+    const auto package = LuiPackagedSteamDir();
+    WORD previous = 0xffff;
+    for (;;) {
+        if (!working) {
+            working = std::make_shared<LuiRuntimePreparation>();
+            try {
+                std::thread([job = working, cfg, package] {
+                    try {
+                        LuiPrepareRuntime(*job, cfg, package.empty() ? L"" : package + L"steam_api64.dll");
+                    } catch (...) { job->failure = ghsteamrt::Failure::Storage; }
+                    job->done.store(true);
+                }).detach();
+            } catch (...) { working.reset(); return false; }
+        }
+        if (working->done.load()) {
+            auto finished = std::move(working);
+            if (finished->cancel) continue;
+            runtime = std::move(finished->result);
+            if (finished->failure != ghsteamrt::Failure::None)
+                Diag(finished->failure == ghsteamrt::Failure::Storage ?
+                     "STEAMRT setup needs writable development storage" : "STEAMRT setup could not verify official libraries");
+            return true;
+        }
+        if (LuiPadPressed(previous) & XINPUT_GAMEPAD_B) {
+            InterlockedExchange(&working->cancel, 1);
+            return false;
+        }
+        const LONG64 received = InterlockedCompareExchange64(&working->downloaded, 0, 0);
+        const auto status = working->fetching.load()
+            ? L"Preparing Steam from Valve  ·  " + std::to_wstring(received / 1024) + L" KiB received  ·  B  Back"
+            : std::wstring(L"Checking saved Steam runtime…   B  Back");
+        LuiDrawStatus(status); LuiPresent(); Sleep(16);
+    }
+}
+#endif
+
 // A guest can enter from Home, the library, a saved launch marker, or recovery.
 // All routes reach this check immediately before handing the game to the loader.
 static bool LuiSteamBeforePlay(const std::wstring& guest)
@@ -5462,10 +5558,14 @@ static bool LuiSteamBeforePlay(const std::wstring& guest)
         if (!LuiInit()) return false;
         LuiDrawStatus(L"Checking Steam runtime…"); LuiPresent();
         LuiSteamRuntime runtime;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        if (!LuiCheckOrPrepareSteamRuntime(runtime)) return false;
+#else
         {
             std::lock_guard<std::mutex> lock(g_repoInstallMu);
             runtime = LuiCheckSteamRuntime();
         }
+#endif
         std::wstring shim = runtime.shim.empty() ? g_launcherPkgGuest + L"steam_api64.dll" : runtime.shim;
 #if !defined(GH_RELEASE) && !defined(GH_PACKAGED_STEAM_LIBRARY)
         const std::wstring overlay = std::wstring(kLocalState) + L"ovl\\steam_api64.dll";
@@ -5497,7 +5597,15 @@ static bool LuiSteamBeforePlay(const std::wstring& guest)
             vm.note.set(restart ? L"Restarting closes this session and interrupts active downloads."
                         : runtime.installed ? L"Choose Repair runtime on the Steam package."
                                             : L"Open Steam in Packages to install the runtime.");
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+            if (!restart) {
+                vm.body.set(L"Steam runtime setup could not finish.");
+                vm.note.set(L"Check your connection to Valve and available development storage.");
+            }
+            vm.addChoice(restart ? L"A  Restart Nexia PC" : L"A  Retry setup");
+#else
             vm.addChoice(restart ? L"A  Restart Nexia PC" : L"A  Open Steam package");
+#endif
             if (offline) vm.addChoice(L"X  Play without runtime");
             vm.addChoice(L"B  Back");
             WORD prev = 0xffff;
@@ -5513,7 +5621,9 @@ static bool LuiSteamBeforePlay(const std::wstring& guest)
                         prev = 0xffff;
                         continue;
                     }
+#ifndef GH_PACKAGED_STEAM_LIBRARY
                     if (!LauncherPackages(true)) return false;
+#endif
                     recheck = true;
                     break;
                 }

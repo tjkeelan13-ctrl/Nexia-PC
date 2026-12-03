@@ -40,6 +40,9 @@ try {
     } finally {
         $rule | Remove-NetFirewallRule
     }
+    $runtimeTest = Join-Path $work.FullName 'runtime-cache.exe'
+    & cl.exe /nologo /std:c++20 /EHsc /MT /O1 "/I$repo/src/loader" "$repo/toolchain/test_gh_steam_runtime_cache.cpp" "/Fe$runtimeTest" /link bcrypt.lib winhttp.lib
+    & $runtimeTest (Join-Path $work.FullName 'runtime-fixture') (Join-Path $Stage 'addons/steam/steam_api64.dll')
     if ($TransferZlibArchive) {
         & python "$PSScriptRoot/test-steam-transfer.py" --build-msvc $TransferZlibArchive
     }
