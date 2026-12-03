@@ -99,6 +99,7 @@ static bool LuiDiagnosticsAvailable() noexcept
 #include "gh_ui_dashboard.h"
 #include "gh_nexia_config.h"
 #include "gh_download_redraw.h"
+#include "gh_download_progress.h"
 #include "gh_background_download.h"
 #include "../../corpus/downloader/cm_install_marker.h"
 #include "gh_download_speeds.h"
@@ -503,7 +504,7 @@ static std::wstring LuiInstallFolder(const LauncherItem& it)
 // Only Greenhouse-managed trees: D:\DevelopmentFiles\gh_games\<folder>\ or
 // LocalState\game\<folder>\. Never USB roots, never the parent scratch itself.
 static bool LuiTransferOwns(uint32_t app);
-static int LuiTransferPercent(uint32_t app, bool& queued);
+static double LuiTransferPercent(uint32_t app, bool& queued);
 static uint32_t LuiGuestTransferApp(const LauncherItem& it);
 static bool LuiCanUninstall(const LauncherItem& it)
 {
@@ -926,7 +927,7 @@ static void LuiPickFillRow(void* ctx, int index, GhUiRow& out)
     }
     out.muted = (it.kind == LauncherItem::kAcquire);   // owned, not here yet
     bool queued = false;
-    const int percent = LuiTransferPercent(it.app, queued);
+    const double percent = LuiTransferPercent(it.app, queued);
     if (percent >= 0) {
         out.setLibraryTransfer(percent, queued);
     } else if (it.incomplete) {
@@ -1349,6 +1350,7 @@ struct LauncherDlProg {
     uint64_t progressCallbacks = 0, progressPresents = 0;
     bool steamAcquire = false, hasTransferMetrics = false, hasDiskReadMetrics = false;
     ghdownload::SpeedMeter speeds;
+    ghdownload::ProgressDisplay display;
     ULONGLONG metricsAt = 0;
 };
 static LauncherDlProg g_dlProg;
@@ -1369,15 +1371,22 @@ static bool LuiWaitForTransferMetadata(std::unique_lock<std::timed_mutex>& lease
     const wchar_t* status = L"Steam is preparing download files. Your game will start shortly.   B  Back");
 static thread_local std::unique_lock<std::timed_mutex>* g_luiWorkerMetadata = nullptr;
 
-static int LuiTransferPercent(uint32_t app, bool& queued)
+static ghdownload::ProgressFrame LuiDisplayTransfer(const std::shared_ptr<LuiTransferJob>& job, uint64_t now)
+{
+    return job->Present([&](ghdownload::Result state, LauncherDlProg& p) {
+        return p.display.Draw(state, job->stop.load(), p.percent, p.fdone, p.ftot, now, g_ghUiMotionEnabled);
+    });
+}
+
+static double LuiTransferPercent(uint32_t app, bool& queued)
 {
     queued = false;
     const auto job = g_luiTransfer.Find(app);
     if (!job || job->signedOut.load()) return -1;
-    const auto [result, progress] = job->Read();
-    queued = result == ghdownload::Result::Queued;
+    const auto frame = LuiDisplayTransfer(job, GetTickCount64());
+    queued = frame.state == ghdownload::Result::Queued;
     if (queued) return 0;
-    return result == ghdownload::Result::Running ? std::clamp(progress.percent, 0, 99) : -1;
+    return frame.state == ghdownload::Result::Running ? frame.percent : -1;
 }
 static uint32_t LuiGuestTransferApp(const LauncherItem& it)
 {
@@ -1416,7 +1425,7 @@ static std::wstring LuiTransferStatus(const std::wstring& fallback)
     const auto& name = progress.name;
     if (result == ghdownload::Result::Queued) return name + L"  ·  Queued";
     if (result == ghdownload::Result::Running)
-        return name + L"  " + std::to_wstring(progress.percent) + L"%";
+        return name + L"  " + std::to_wstring(static_cast<int>(LuiDisplayTransfer(job, GetTickCount64()).percent)) + L"%";
     if (result == ghdownload::Result::Installed) return name + L" installed";
     return name + (result == ghdownload::Result::Stopped ? L" stopped" : L" download failed");
 }
@@ -1446,7 +1455,7 @@ static LuiRemoteDl LuiRemoteTransfer()
             d.active = d.cancellable = true;
             d.app = job->app; d.name = ghrepo::Narrow(p.name);
             d.op = "install"; d.phase = ghrepo::Narrow(p.phase);
-            d.pct = p.percent; d.done = p.bytes; d.total = p.total;
+            d.pct = std::clamp(p.percent, 0, 99); d.done = p.bytes; d.total = p.total;
             d.rate = p.rate; d.eta = p.eta;
             return d;
         }
@@ -1500,7 +1509,7 @@ static ghdownload::Speeds LuiTransferRates(const LauncherDlProg& d)
     return d.speeds.RatesAfterQuiet(d.metricsAt && now >= d.metricsAt ? now - d.metricsAt : 0);
 }
 
-static void LuiDrawProgress(const LauncherDlProg& d = g_dlProg)
+static void LuiDrawProgress(const LauncherDlProg& d = g_dlProg, const ghdownload::ProgressFrame* shown = nullptr)
 {
     GhUiProgressVM vm;
     vm.transferMetricsLayout = d.steamAcquire;
@@ -1516,21 +1525,28 @@ static void LuiDrawProgress(const LauncherDlProg& d = g_dlProg)
              : std::wstring(d.verify ? L"Verifying " : L"Downloading ") + d.name).c_str());
     vm.chrome.footer.setElided(d.hint.c_str());
 
-    vm.heading.setElided(d.phase.c_str());
-    vm.frac = GhClampF(d.percent / 100.f, 0.f, 1.f);
+    vm.heading.setElided(d.steamAcquire && d.phase == L"done" &&
+                         (!shown || shown->state == ghdownload::Result::Running)
+                         ? L"Finishing" : d.phase.c_str());
+    // Legacy foreground providers render only from callbacks. Show each
+    // observed count immediately there, without scheduling extra repaints.
+    const double percent = shown ? shown->percent : std::clamp(d.percent, 0, d.steamAcquire ? 99 : 100);
+    const int whole = static_cast<int>(percent);
+    vm.frac = static_cast<float>(percent / 100.0);
 
     wchar_t buf[64];
     if (d.hasTransferMetrics)
-        swprintf(buf, 64, L"%d%%   %.1f MB written", d.percent, d.speeds.Latest().diskWriteBytes / 1e6);
+        swprintf(buf, 64, L"%d%%   %.1f MB written", whole, d.speeds.Latest().diskWriteBytes / 1e6);
     else
-        swprintf(buf, 64, L"%d%%   %.1f MB", d.percent, d.bytes / (1024.0 * 1024.0));
+        swprintf(buf, 64, L"%d%%   %.1f MB", whole, d.bytes / (1024.0 * 1024.0));
     vm.amount.set(buf);
     // Each piece in its own field: `rate` and `eta` are 32-character tags, so the
     // file count, speed and time left joined into `rate` were cut to "files 166 /
     // 228 \u00B7 4.6 MB/s..." and the time left never showed (R5). The file count is
     // the stage detail under the heading; every layout draws that.
-    if (d.ftot > 0) {
-        swprintf(buf, 64, L"files %d / %d", d.fdone, d.ftot);
+    const int total = shown ? shown->total : (std::max)(d.ftot, 0);
+    if (total > 0) {
+        swprintf(buf, 64, L"files %d / %d", shown ? shown->files : std::clamp(d.fdone, 0, total), total);
         vm.detail.set(buf);
     }
     if (d.hasTransferMetrics) {
@@ -2797,7 +2813,8 @@ static void LuiShowTransfer(uint32_t app)
             if (result == ghdownload::Result::Stopped) p.phase = L"Stopped · resume from the library";
             else p.head = L"Download failed · " + p.name;
         }
-        LuiDrawProgress(p);
+        const auto shown = LuiDisplayTransfer(job, GetTickCount64());
+        LuiDrawProgress(p, &shown);
         LuiPresent();
         Sleep(16);
     }
@@ -7471,7 +7488,7 @@ static void OverlayDownloadTick(int step, bool start, bool cancel, bool open)
         auto& tile = frame->games[slot];
         tile.app = game.app;
         bool queued = false;
-        int pct = LuiTransferPercent(game.app, queued);
+        const int pct = static_cast<int>(LuiTransferPercent(game.app, queued));
         tile.label = pct >= 0 ? game.name + (queued ? L"   ·  Queued" : L"   ·  " + std::to_wstring(pct) + L"%")
                               : (game.resume ? L"Resume   " + game.name : game.name);
         if (previous) for (const auto& cached : previous->games) {

@@ -29,7 +29,7 @@ struct GhTitleVideo {
 // This tray remains in the safe area when the article scrolls or a trailer plays.
 struct GhTitleTransfer {
     std::wstring phase, amount, download, read, write;
-    int percent = 0;
+    float percent = 0;
 };
 
 inline void GhDrawTitleTransfer(D2D1_RECT_F& view, const GhTitleTransfer& transfer)

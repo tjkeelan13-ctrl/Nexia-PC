@@ -55,6 +55,12 @@ struct Job {
         std::lock_guard lock(mutex);
         return {result, progress};
     }
+    // Only a visible view updates presentation state. Read the counters and
+    // terminal result under the same lock as the worker's completion signal.
+    template<class F> auto Present(F renderSnapshot) {
+        std::lock_guard lock(mutex);
+        return renderSnapshot(result, progress);
+    }
     std::function<void()> onSettled;
     bool Running() const {
         std::lock_guard lock(mutex);

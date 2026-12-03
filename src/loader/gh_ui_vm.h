@@ -320,19 +320,19 @@ struct GhUiRow {
     // includes gh_theme.h, so this costs nothing in layering.
     const GhTheme* preview = nullptr;
 
-    void setLibraryTransfer(int percent, bool queued)
+    void setLibraryTransfer(double percent, bool queued)
     {
         transferring = true;
-        progress = queued ? -1.f : static_cast<float>(percent) / 100.f;
+        progress = queued ? -1.f : static_cast<float>(percent / 100.0);
         if (queued) {
             tray.set(L"Queued");
             right.set(L"Queued");
         } else {
             wchar_t value[8];
-            swprintf(value, 8, L"%d%%", percent);
+            swprintf(value, 8, L"%d%%", static_cast<int>(percent));
             tray.set(value);
             wchar_t status[32];
-            swprintf(status, 32, L"Installing  ·  %d%%", percent);
+            swprintf(status, 32, L"Installing  ·  %d%%", static_cast<int>(percent));
             right.set(status);
         }
     }
