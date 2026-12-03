@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { webcrypto } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +8,7 @@ import test from 'node:test';
 import worker, { validReport } from './worker.mjs';
 
 // Run the Worker's prepared SQL against SQLite so expiry and capped inserts use real database semantics.
+globalThis.crypto ??= webcrypto; // Node 18, matching the Worker Web Crypto API.
 const sqlite = `import json,sqlite3,sys
 path=sys.argv[1]
 queries=json.load(sys.stdin)
@@ -14,7 +16,9 @@ with sqlite3.connect(path) as db:
  results=[]
  for sql,args in queries:
   cursor=db.execute(sql,args)
-  results.append({'rows':cursor.fetchall(),'meta':{'changes':cursor.rowcount}})
+  rows=cursor.fetchall()
+  names=[column[0] for column in (cursor.description or [])]
+  results.append({'rows':rows,'results':[dict(zip(names,row)) for row in rows],'meta':{'changes':cursor.rowcount}})
 print(json.dumps(results))`;
 
 test('public ingestion, private reads, bounded schema, capacity and 72-hour expiry', async () => {
@@ -25,8 +29,10 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
       assert.equal(p.status, 0, p.stderr);
       return JSON.parse(p.stdout);
     }
-    const sql = readFileSync(new URL('./drizzle/0000_reports.sql', import.meta.url), 'utf8');
-    run(sql.split('--> statement-breakpoint').map(s => [s.trim(), []]));
+    for (const migration of ['0000_reports', '0001_inbox_receipts']) {
+      const sql = readFileSync(new URL('./drizzle/' + migration + '.sql', import.meta.url), 'utf8');
+      run(sql.split('--> statement-breakpoint').map(s => [s.trim(), []]));
+    }
     const DB = {
       prepare(query) { return {bind(...args) { return {query,args,run:() => run([[query,args]])[0]}; }}; },
       batch(items) { return run(items.map(i => [i.query, i.args])); },
@@ -63,17 +69,65 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
       assert.equal(await call('v1/crashes','POST',invalid),400);
     }
     assert.equal(await call('v1/crashes','POST',{...r,log:'x'.repeat(1600)}),400);
+    const id = '3f3e7324-420c-4a76-816a-59f5b64567fa';
+    const send = (body, idValue = id) => worker.fetch(new Request('https://example.invalid/v1/crashes', {
+      method:'POST', headers:{'Content-Type':'application/json','X-Nexia-Report-ID':idValue},
+      body:JSON.stringify(body)
+    }), {DB});
+    const logged = {...r, events:['steam_engine_begin','guest_read','entry_called','guest_exception']};
+    const first = await send(logged);
+    assert.equal(first.status,201);
+    assert.equal(first.headers.get('X-Nexia-Receipt'),id);
+    const duplicate = await send({...r,events:logged.events});
+    assert.equal(duplicate.status,200);
+    assert.equal(duplicate.headers.get('X-Nexia-Receipt'),id);
+    assert.equal(run([['SELECT events FROM reports WHERE receipt=?',[id]]])[0].rows[0][0],JSON.stringify(logged.events));
+    const conflict = await send({...logged,title:'other'});
+    assert.equal(conflict.status,409);
+    assert.equal(conflict.headers.get('X-Nexia-Receipt'),null);
+    for (const events of [[],Array(17).fill('guest_read'),['guest_read ','test-token'],['user@example.com'], [''], 'guest_read']) {
+      assert.equal((await send({...r,events})).status,400);
+    }
+    assert.equal((await send(r,id.toUpperCase())).status,400);
+    assert.equal(await call('v1/crashes/'+id,'GET'),404);
+    run([['DELETE FROM reports WHERE receipt=?',[id]]]);
+    const checkpoint = {schema:'nexia.launch-checkpoint/1',run:'953a12297d2d34341e866c01c55c93ee',
+      packageVersion:'0.0.0.0',title:'other',phase:'starting',architecture:'unknown',event:'open'};
+    const check = update => call('v1/checkpoints','POST',{...checkpoint,...update});
+    assert.equal(await call('v1/checkpoints','GET'),405);
+    assert.equal(await check({secret:'hidden'}),400);
+    assert.equal(await check({run:'not-a-run'}),400);
+    assert.equal(await check({}),204);
+    const initial = run([['SELECT received_at,run_hash FROM launch_checkpoints',[]]])[0].rows[0];
+    assert.notEqual(initial[1],checkpoint.run);
+    assert.equal(initial[1].length,64);
+    assert.equal(await check({phase:'guest_execution',architecture:'x64'}),204);
+    assert.equal(await check({phase:'frame_presented',architecture:'x64'}),204);
+    assert.equal(await check({phase:'guest_execution',architecture:'x64'}),204);
+    assert.deepEqual(run([['SELECT received_at,closed,phase,architecture FROM launch_checkpoints',[]]])[0].rows,
+      [[initial[0],0,'frame_presented','x64']]);
+    assert.equal(await check({event:'close'}),204);
+    assert.equal(await check({phase:'frame_presented',architecture:'x64'}),204);
+    assert.deepEqual(run([['SELECT closed,package_version,title,phase,architecture FROM launch_checkpoints',[]]])[0].rows,
+      [[1,null,null,null,null]]);
+    run([['UPDATE launch_checkpoints SET received_at=?',[Math.floor(Date.now()/1000)-72*3600]]]);
     assert.equal(await call('v1/crashes','POST',r),201);
     const now=Math.floor(Date.now()/1000);
     run([['UPDATE reports SET received_at=?',[now-72*3600+60]]]);
     assert.equal(await call('v1/expire','POST'),204);
     const count=()=>run([['SELECT COUNT(*) FROM reports',[]]])[0].rows[0][0];
     assert.equal(count(),1);
+    assert.equal(run([['SELECT COUNT(*) FROM launch_checkpoints',[]]])[0].rows[0][0],0);
     run([['UPDATE reports SET received_at=?',[now-72*3600]]]);
     assert.equal(await call('v1/expire','POST'),204);
     assert.equal(count(),0);
     run([[`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2048) INSERT INTO reports (received_at,package_version,title,outcome,phase,architecture,reason,missing_api) SELECT ?, '0.0.0.0','other','interrupted','starting','unknown','none',0 FROM n`,[now]]]);
     assert.equal(await call('v1/crashes','POST',r),429);
+    assert.equal(count(),2048);
+    assert.equal((await send(logged)).status,429);
+    run([['DELETE FROM reports WHERE id=(SELECT MIN(id) FROM reports)',[]]]);
+    assert.equal((await send(logged)).status,201);
+    assert.equal((await send(logged)).status,200); // repeated ACK even at capacity
     assert.equal(count(),2048);
   } finally { rmSync(dir,{recursive:true,force:true}); }
 });
