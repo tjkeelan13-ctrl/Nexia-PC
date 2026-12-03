@@ -12,6 +12,8 @@ With automatic sharing off, you can capture a single reproduction. Open **Settin
 
 ## Upstream crash reporting
 
+On the game failure screen, **X → Upstream log** sends a scrubbed log to the original Greenhouse service. **Upstream log sent** means its server returned HTTP 201. **Upstream log unconfirmed** shows the reported error. Only the upstream maintainers can look up a previous upstream submission. For a confirmation you can share with Nexia maintainers, use **Y** and look for the private inbox receipt.
+
 What this covers: what the launcher does when a game crashes or fails to start (the crash
 observer, the crash screen, the modded-crash screen drawn by a restarted host and its "Start
 without mods" offer), and the opt-in crash report: what it contains, how the whitelist scrubber

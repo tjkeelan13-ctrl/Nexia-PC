@@ -154,6 +154,8 @@ The private inbox later received a 0.1.2.18 native x86 Half-Life report with exi
 
 After the 0.1.2.18 release, the player reported that Half-Life started on Series X and ran smoothly. Overwriting controller or keyboard bindings in the game still caused a crash. The player also confirmed trailer playback on game pages. They supplied no measured FPS or exact installed package number for this follow-up. Garry’s Mod is joining the next hardware test cycle.
 
+A private 0.1.2.21 report recorded a presented frame and a native x86 exit with code 3. The report does not record which menu was open or whether Nexia itself closed. The controls overwrite remains a separate player-reported trigger.
+
 [HL-004](KNOWN_ISSUES.md#hl-004--half-life-session-ended)
 
 ## Geometry Dash launch report
@@ -169,7 +171,9 @@ On 0.1.2.13 two opt-in sessions recorded matching x64 read access violations dur
 
 On 0.1.2.14 Nexia closed after the player pressed Play. The inbox received one x64 read access violation (`0xC0000005`) at an instruction inside the launcher and one interrupted x64 session. Both reached guest execution. The reports lack a function name and independent evidence of why the launcher process ended.
 
-The private inbox received another Geometry Dash report from 0.1.2.18. The x64 guest entered its executable before a read access violation inside the launcher. The record does not identify a specific function or the cause of the separate Steam setup retry. At review time the inbox had no terminal report from 0.1.2.21.
+The private inbox received another Geometry Dash report from 0.1.2.18. The x64 guest reached executable entry before a read access violation inside the launcher. This record contains no function name.
+
+On 0.1.2.21, the x64 launch reached the call to the game's entry point and recorded a read access violation (`0xC0000005`). Site 371 in that exact signed package maps to Nexia's exception observer, `CrashObserverVehInner`. The report identifies the function handling the exception. The original game failure and the precise instruction are unknown. No presented frame was recorded. [Observer in the tested release](https://github.com/tjkeelan13-ctrl/Nexia-PC/blob/v0.1.2.21/src/loader/guest_loader.cpp#L49654)
 
 [NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
 
