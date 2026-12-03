@@ -4424,12 +4424,13 @@ static WORD LuiPadPressed(WORD& prev)
 }
 
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-// The UI owns preference changes. Workers only read the active consent and
-// carry a copy of the typed report. A new opt-in invalidates older workers.
+// A new opt-in invalidates older workers. The lock protects the single
+// pending file and its send ticket. No network call holds the lock.
 static std::atomic<uint64_t> g_luiCrashConsent{};
-static std::atomic<unsigned> g_luiCrashReportsInFlight{};
-static constexpr unsigned kLuiCrashReportWorkerLimit = 2;
+static std::mutex g_luiCrashPendingMutex;
+static ghcollect::DeliverySlot g_luiCrashPending;
 static constexpr auto kLuiCrashConsentFile = L"NexiaCrashSharing.txt";
+static constexpr auto kLuiCrashPendingFile = L"NexiaCrashPending.bin";
 
 static uint64_t LuiCrashCollectionClock() noexcept
 {
@@ -4443,32 +4444,53 @@ static bool LuiCrashCollectionAllowed(uint64_t consent) noexcept
     return consent == g_luiCrashConsent.load() && ghcollect::ConsentActive(consent, LuiCrashCollectionClock());
 }
 
+static bool LuiRemoveCrashPending(const std::wstring& path)
+{
+    const auto remove = [](const std::wstring& file) {
+        return DeleteFileW(file.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND;
+    };
+    const bool pendingRemoved = remove(path) || ghrepo::WriteFileAtomic(path, {});
+    return remove(path + L".tmp") && pendingRemoved;
+}
+
 static void LuiCrashCollectionStart() noexcept
 {
     try {
         std::vector<uint8_t> data;
+        const uint64_t now = LuiCrashCollectionClock();
         if (ghrepo::ReadFileAll(std::wstring(kLocalState) + kLuiCrashConsentFile, data, 64) && !data.empty()) {
             const auto consent = ghcollect::ParseConsent({reinterpret_cast<const char*>(data.data()), data.size()});
-            if (ghcollect::ConsentActive(consent, LuiCrashCollectionClock()))
-                g_luiCrashConsent.store(consent);
+            if (ghcollect::ConsentActive(consent, now)) g_luiCrashConsent.store(consent);
         }
+        const auto path = std::wstring(kLocalState) + kLuiCrashPendingFile;
+        if (ghrepo::ReadFileAll(path, data, ghcollect::kPendingBytes)) {
+            auto pending = ghcollect::DecodePending(data, g_luiCrashConsent.load(), now / ghcollect::kFileTimeTicksPerSecond);
+            if (pending) g_luiCrashPending.Replace(pending);
+            else LuiRemoveCrashPending(path);
+        } else {
+            LuiRemoveCrashPending(path);
+        }
+        GhSetSessionSharingArmed(LuiCrashCollectionAllowed(g_luiCrashConsent.load()));
     } catch (...) {}
-    GhSetSessionSharingArmed(LuiCrashCollectionAllowed(g_luiCrashConsent.load()));
 }
-
-struct LuiCrashReportJob {
-    ghsession::Result report;
-    uint64_t consent;
-};
 
 static DWORD WINAPI LuiCrashReportWorker(void* context)
 {
-    const std::unique_ptr<LuiCrashReportJob> job(static_cast<LuiCrashReportJob*>(context));
+    const std::unique_ptr<ghcollect::DeliverySlot::Attempt> job(static_cast<ghcollect::DeliverySlot::Attempt*>(context));
+    bool accepted = false;
     try {
-        auto body = ghsession::ToJson(job->report);
-        ghcollect::Post(body, LuiCrashCollectionAllowed, job->consent);
+        const auto& pending = job->pending;
+        const auto now = LuiCrashCollectionClock() / ghcollect::kFileTimeTicksPerSecond;
+        if (pending.Eligible(g_luiCrashConsent.load(), now)) {
+            auto body = ghsession::ToJson(pending.report);
+            accepted = ghcollect::Post(body, LuiCrashCollectionAllowed, pending.consent);
+        }
     } catch (...) {}
-    g_luiCrashReportsInFlight.fetch_sub(1);
+    try {
+        const std::lock_guard lock(g_luiCrashPendingMutex);
+        if (g_luiCrashPending.End(job->ticket, accepted))
+            LuiRemoveCrashPending(std::wstring(kLocalState) + kLuiCrashPendingFile);
+    } catch (...) {}
     return 0;
 }
 
@@ -4476,24 +4498,39 @@ static void LuiCrashCollectionAfterSession() noexcept
 {
     const auto consent = g_luiCrashConsent.load();
     if (!LuiCrashCollectionAllowed(consent)) return;
-    const auto last = GhLastSessionOutcome();
-    if (!last || !last->shareArmed || !ghcollect::Reportable(last->outcome)) return;
-    if (g_luiCrashReportsInFlight.fetch_add(1) >= kLuiCrashReportWorkerLimit) {
-        g_luiCrashReportsInFlight.fetch_sub(1);
-        return;
-    }
     try {
-        if (const auto claimed = GhClaimLastSessionForSharing()) {
-            auto job = std::make_unique<LuiCrashReportJob>(LuiCrashReportJob{*claimed, consent});
+        const auto last = GhLastSessionOutcome();
+        const auto now = LuiCrashCollectionClock() / ghcollect::kFileTimeTicksPerSecond;
+        const auto path = std::wstring(kLocalState) + kLuiCrashPendingFile;
+        const std::lock_guard lock(g_luiCrashPendingMutex);
+        if (g_luiCrashPending.PendingExpired(consent, now)) {
+            g_luiCrashPending.Replace(std::nullopt);
+            LuiRemoveCrashPending(path);
+        }
+        if (last) {
+            const ghcollect::Pending candidate{consent, *last};
+            if (candidate.Eligible(consent, now)) {
+                // Save first, so a restart can recover this report after
+                // claiming removes eligibility from the source checkpoint.
+                if (!g_luiCrashPending.HasNewerOrSame(candidate)) {
+                    if (!ghrepo::WriteFileAtomic(path, ghcollect::EncodePending(candidate))) return;
+                    g_luiCrashPending.Replace(candidate);
+                }
+                if (!GhClaimLastSessionForSharing()) return;
+            }
+        }
+        auto job = std::make_unique<ghcollect::DeliverySlot::Attempt>();
+        if (const auto attempt = g_luiCrashPending.Begin(consent, now)) {
+            *job = *attempt;
             const auto raw = job.release();
             if (const HANDLE worker = CreateThread(nullptr, 0, &LuiCrashReportWorker, raw, 0, nullptr)) {
                 CloseHandle(worker);
                 return;
             }
             delete raw;
+            g_luiCrashPending.End(attempt->ticket, false);
         }
     } catch (...) {}
-    g_luiCrashReportsInFlight.fetch_sub(1);
 }
 
 static bool LuiSaveCrashConsent(bool enable) noexcept
@@ -4507,8 +4544,12 @@ static bool LuiSaveCrashConsent(bool enable) noexcept
     try {
         const auto path = std::wstring(kLocalState) + kLuiCrashConsentFile;
         if (!enable) {
-            if (DeleteFileW(path.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND) return true;
-            return ghrepo::WriteFileAtomic(path, "off\n");
+            const std::lock_guard lock(g_luiCrashPendingMutex);
+            g_luiCrashPending.Replace(std::nullopt);
+            const bool pendingRemoved = LuiRemoveCrashPending(std::wstring(kLocalState) + kLuiCrashPendingFile);
+            const bool saved = DeleteFileW(path.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND ||
+                               ghrepo::WriteFileAtomic(path, "off\n");
+            return saved && pendingRemoved;
         }
         const uint64_t consent = LuiCrashCollectionClock();
         if (!consent || !ghrepo::WriteFileAtomic(path, "nexia.crash-sharing/1\n" + std::to_string(consent) + '\n'))
@@ -4542,7 +4583,7 @@ static void LuiCrashCollectionSettings(std::atomic<ULONGLONG>* crashHeartbeat)
                     : enabled ? L"Sharing is on until you turn it off."
                               : L"Share crash reports with Nexia PC?");
         vm.note.set(failed ? L"The change may need to be saved again before restarting."
-                    : L"Shares build, known test title, launch phase and error codes after a failure or restart. Reports expire in 3 days. Logs and account details stay on the console.");
+                    : L"Shares build, known test title, launch phase and error codes. One unsent report retries on restart. Reports expire in 3 days. Logs and account details stay here.");
         vm.addChoice(enabled ? L"A  Stop sharing" : L"A  Enable sharing");
         vm.addChoice(L"B  Back");
         g_lui.dc->BeginDraw();
