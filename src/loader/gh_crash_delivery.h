@@ -28,6 +28,9 @@ class CrashOutbox {
     static constexpr size_t maxReports = 8;
     std::vector<DeliveryRecord> rows;
     std::optional<DeliveryRecord> observed; // only in memory until authorized
+    // A deliberate send may need an older queued request to finish before it
+    // can be journaled. Pin this exact incident, never a later observed report.
+    std::optional<DeliveryRecord> waitingForSpace;
     std::string inFlight;
     bool storageError = false;
 
@@ -70,6 +73,11 @@ public:
         for (const auto& row : rows)
             if (row.id == current->id) return {row.attempted ? DeliveryState::Retry : DeliveryState::Queued, {}};
         return {DeliveryState::Ready, {}};
+    }
+
+    template<class NewId> void RecoverMissingId(const NewId& generate)
+    {
+        if (observed && !ValidReportId(observed->id)) observed->id = generate();
     }
 
     // Serialize immutable request bodies and the matching receipt before transmission.
@@ -127,12 +135,26 @@ public:
         return true;
     }
 
+    void RetryAuthorized()
+    {
+        for (auto& row : rows)
+            if (!row.accepted && row.id != inFlight) row.attempted = false;
+    }
+
     template<class Save> bool Queue(uint64_t consent, uint64_t now, bool manual, const Save& save)
     {
         const auto* selected = Current();
         if (!selected || !ghsession::Recent(selected->report, now)) return false;
         if (auto* row = Find(selected->id)) {
-            if (manual && !row->accepted && row->id != inFlight) row->attempted = false;
+            if (manual && !row->accepted) {
+                if (row->automaticConsent) {
+                    const auto previous = row->automaticConsent;
+                    row->automaticConsent = 0;
+                    if (!save(Encode())) { row->automaticConsent = previous; storageError = true; return false; }
+                }
+                if (row->id != inFlight) row->attempted = false;
+            }
+            storageError = false;
             return true;
         }
         if (!manual && !Pending{consent, selected->report}.Eligible(consent, now)) return false;
@@ -143,13 +165,22 @@ public:
         std::erase_if(rows, [&](const auto& row){ return !ghsession::Recent(row.report, now) && row.id != inFlight; });
         if (rows.size() == maxReports) {
             const auto old = std::find_if(rows.begin(), rows.end(), [](const auto& row){ return row.accepted; });
-            if (old == rows.end()) { storageError = true; return false; }
+            if (old == rows.end()) {
+                if (manual && (!waitingForSpace || waitingForSpace->id == item.id)) {
+                    item.automaticConsent = 0;
+                    item.accepted = item.attempted = false;
+                    waitingForSpace = item;
+                }
+                storageError = true;
+                return false;
+            }
             rows.erase(old);
         }
         item.automaticConsent = manual ? 0 : consent;
         item.accepted = item.attempted = false;
         rows.push_back(std::move(item));
         if (!save(Encode())) { rows.swap(prior); storageError = true; return false; }
+        if (waitingForSpace && waitingForSpace->id == selected->id) waitingForSpace.reset();
         storageError = false;
         return true;
     }
@@ -176,6 +207,20 @@ public:
             row->accepted = true;
             // An interrupted/missed receipt write leaves the identical request ID on disk.
             // Its replay cannot insert a duplicate at the inbox.
+            if (waitingForSpace) {
+                auto before = rows;
+                // Rows are full here; this request has an actual receipt and can
+                // give up its slot. Submission of the deferred request still
+                // requires a durable queue write before the worker can take it.
+                std::erase_if(rows, [&](const auto& old){ return old.id == id; });
+                rows.push_back(*waitingForSpace);
+                if (save(Encode())) {
+                    if (observed && observed->id == waitingForSpace->id) storageError = false;
+                    waitingForSpace.reset();
+                    return;
+                }
+                rows.swap(before);
+            }
             save(Encode());
         }
     }

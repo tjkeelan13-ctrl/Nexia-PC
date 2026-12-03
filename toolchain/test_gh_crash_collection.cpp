@@ -144,6 +144,44 @@ int main()
     assert(confirmed.View(now + 72 * 3600).state == DeliveryState::Expired);
     CrashOutbox expired;
     assert(expired.Restore(bytes(disk), consent, now + 72 * 3600) && !expired.Begin(consent, now));
+    CrashOutbox deliberate;
+    deliberate.Observe(report, trace, {}, false); // failed entropy can recover on deliberate retry
+    assert(!deliberate.Queue(0, now, true, write));
+    deliberate.RecoverMissingId([&]{ return id; });
+    assert(deliberate.Queue(consent, now, false, write));
+    assert(!deliberate.Queue(consent, now, true, noDisk)); // failed consent change retains the prior policy
+    assert(deliberate.Queue(consent, now, true, write));
+    assert(deliberate.RevokeAutomatic(write)); // this report has independent one-shot consent
+    assert(deliberate.Begin(0, now) && !deliberate.SendingAutomatic());
+
+    CrashOutbox full;
+    auto item = report;
+    std::string serial = id;
+    for (unsigned n = 0; n < 8; ++n) {
+        serial.back() = char('0' + n);
+        full.Observe(item, trace, serial, false);
+        assert(full.Queue(0, now, true, write));
+        const auto offline = full.Begin(0, now);
+        assert(offline && offline->id == serial);
+        full.End(serial, 0, {}, write);
+    }
+    const std::string ninth = "beef0001-1234-4444-8888-999900000009";
+    full.Observe(item, trace, ninth, false);
+    full.RetryAuthorized();
+    assert(!full.Queue(0, now, true, write) && full.View(now).state == DeliveryState::StorageError);
+    const auto oldest = full.Begin(0, now);
+    assert(oldest);
+    full.End(oldest->id, 201, oldest->id, write);
+    assert(full.View(now).state == DeliveryState::Queued);
+    CrashOutbox reloadedFull;
+    assert(reloadedFull.Restore(bytes(disk), 0, now));
+    unsigned delivered = 0;
+    while (const auto nextQueued = reloadedFull.Begin(0, now)) {
+        assert(nextQueued->id != oldest->id);
+        if (++delivered == 8) assert(nextQueued->id == ninth);
+        reloadedFull.End(nextQueued->id, 201, nextQueued->id, write);
+    }
+    assert(delivered == 8);
     auto damaged = disk; damaged[10] ^= 1;
     assert(!expired.Restore(bytes(damaged), consent, now));
     assert(!expired.Restore(bytes(disk).first(7), consent, now));
