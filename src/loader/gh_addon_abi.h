@@ -216,6 +216,11 @@ typedef struct GhAddonApi {
      * and Workshop. Only that acquire thread calls progress and cancelRequested. */
     uint64_t backgroundGameDownloads;
     uint64_t simultaneousGameDownloads;  // independent per-app policy and concurrent acquire callbacks
+    /* Snapshots current-account membership without fetching item payloads. */
+    int (*workshopSubscriptions)(uint32_t app, void* ctx, void (*emit)(void*, uint64_t));
+    /* One CM logon, per-ID results; stop returns nonzero to leave untouched IDs alone. */
+    int (*workshopBatch)(uint32_t app, const uint64_t* ids, uint32_t count, int subscribe,
+                         void* ctx, int (*stop)(void*), void (*result)(void*, uint64_t, int));
 } GhAddonApi;
 
 enum { GH_WS_SORT_POPULAR = 0, GH_WS_SORT_NEWEST = 1, GH_WS_SORT_TRENDING = 3, GH_WS_SORT_SUBSCRIBED = 9 };
@@ -229,6 +234,8 @@ typedef struct GhWorkshopItem {
     uint32_t subscriptions;           /* current subscriber count */
     const wchar_t* title;
     const wchar_t* desc;              /* short description, may be NULL */
+    const char* const* pictures;       /* HTTPS preview URLs, borrowed until emit returns */
+    uint32_t pictureCount;
 } GhWorkshopItem;
 
 /* True when the add-on's struct carries field f. */

@@ -296,7 +296,7 @@ inline int PruneDisk()
 // and converted here rather than on the UI thread because this is the
 // expensive half.
 inline bool DecodeToPixels(const std::vector<uint8_t>& jpeg, int targetW,
-                           std::vector<uint8_t>& out, uint32_t& ow, uint32_t& oh)
+                           std::vector<uint8_t>& out, uint32_t& ow, uint32_t& oh, uint64_t maxPixels = UINT64_MAX)
 {
     out.clear(); ow = oh = 0;
     if (jpeg.size() < 64) return false;
@@ -318,7 +318,7 @@ inline bool DecodeToPixels(const std::vector<uint8_t>& jpeg, int targetW,
     if (FAILED(dec->GetFrame(0, frame.put())) || !frame) return false;
 
     UINT sw = 0, sh = 0;
-    if (FAILED(frame->GetSize(&sw, &sh)) || !sw || !sh) return false;
+    if (FAILED(frame->GetSize(&sw, &sh)) || !sw || !sh || uint64_t(sw)*sh > maxPixels) return false;
 
     // Scale first, convert second: scaling 8-bit YCbCr is cheaper than scaling
     // the 32-bit result, and WIC's scaler takes the decoder's own format.

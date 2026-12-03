@@ -46,6 +46,7 @@
 #include "gh_ui_page_settings.h"
 #include "gh_ui_store.h"
 #include "gh_ui_page_report.h"
+#include "gh_ui_workshop_detail.h"
 #include "gh_ui_themegrid.h"   // the Themes page's wall of live previews
 #include "gh_ui_page_onboard.h"
 
@@ -1137,7 +1138,7 @@ static const char* kPages[] = {
     "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-games", "dashboard-system", "dashboard-library", "settings", "settings-dropdown", "settings-diagnostics", "title", "title-owned", "title-wall",
     "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "title-install", "title-install-trailer", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
-    "entry", "crash", "report", "report-fail", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
+    "workshop-item", "entry", "crash", "report", "report-fail", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
     "onboard1", "onboard4",
     "guide", "guide-input", "guide-profiles", "guide-downloads", "guide-leave",
 };
@@ -1367,6 +1368,14 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     if (page == "verify")    { GhUiPageModal(MakeVerifyFixture()); return true; }
     if (page == "entry")     { GhUiPageModal(MakeEntryFixture()); return true; }
     if (page == "crash")     { PaintCrashFixture(); return true; }
+    if (page == "workshop-item") {
+        float scroll = 0;
+        auto* picture = GhUiArt(17, GH_ART_HERO); // supplied by the synthetic host provider
+        GhUiWorkshopDetail({L"Coastal Rail Yard",L"Subscribed  ·  Disabled on launch  ·  125 MB",
+            L"Explore the yard and follow the railway through the coast. This synthetic Workshop item exercises the same media and text layout as the console.",
+            L"Artwork unavailable",picture,3,1,true,false},scroll);
+        return true;
+    }
     if (page == "report")      { GhUiPageModal(MakeReportFixture()); return true; }
     if (page == "report-fail") { GhUiPageModal(MakeReportFailFixture()); return true; }
     if (page == "inbox-sharing") {

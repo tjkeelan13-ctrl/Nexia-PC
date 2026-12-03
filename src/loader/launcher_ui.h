@@ -49,6 +49,7 @@
 // GhUiPage*, not through the g_lui brushes below; the two coexist while the
 // pages are ported one at a time.
 #include "gh_theme.h"
+#include "gh_workshop.h"
 #include "gh_ui.h"
 #include "gh_ui_guide.h"
 // What Greenhouse is known to do with a title (greenhouse.compat/1). One reviewed
@@ -2204,18 +2205,64 @@ template <int K> static bool LuiAddonAcquire(const LauncherItem& it, int mode)
 // that has workshopSync brings the account's subscribed items onto the console and
 // rewrites LocalState\gh_workshop_<app>.txt, which the shim's ISteamUGC answers from.
 // A failed or offline sync still launches (the items already on disk stay usable).
-static void LuiWorkshopSync(const LauncherItem& it)
+static std::wstring LuiWorkshopPolicyPath(uint32_t app)
 {
-    if (!it.app) return;
+    return std::wstring(kLocalState) + L"NexiaWorkshop_" + std::to_wstring(app) + L".cfg";
+}
+static bool LuiReadWorkshopPolicy(uint32_t app, ghws::Policy& out)
+{
+    const auto path = LuiWorkshopPolicyPath(app);
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    std::vector<uint8_t> data;
+    return ghrepo::ReadFileAll(path,data,128*1024) && !data.empty() &&
+           ghws::ParsePolicy({reinterpret_cast<const char*>(data.data()),data.size()},out);
+}
+// An installed upstream provider can delegate Workshop to the packaged version
+// only when both identify the same signed-in account.
+static const GhAddonApi& LuiWorkshopApi(const LuiAddon& source)
+{
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (!source.bundled && (source.pkg=="steam" || source.pkg=="steam-runtime") &&
+        !GH_ADDON_HAS(&source.api,workshopBatch) && GH_ADDON_HAS(&source.api,account)) {
+        if (const auto* api=LuiPackagedTransfer(); api && GH_ADDON_HAS(api,workshopBatch) && GH_ADDON_HAS(api,account)) {
+            wchar_t a[128]{}, b[128]{};
+            const auto n=source.api.account(a,128);
+            if (n && n<128 && api->account(b,128)==n && std::wmemcmp(a,b,n)==0) return *api;
+        }
+    }
+#endif
+    return source.api;
+}
+static bool LuiWorkshopSync(const LauncherItem& it)
+{
+    if (!it.app) return true;
     bool want = false;
     for (const GhTitle& t : GhTitles()) if (t.steamAppId == it.app && t.workshop) { want = true; break; }
-    if (!want) return;
+    if (!want) return true;
+    ghws::Policy policy;
+    if (!LuiReadWorkshopPolicy(it.app,policy)) return false;
+    const auto stem = std::wstring(kLocalState) + L"gh_workshop_";
+    const auto suffix = std::to_wstring(it.app) + L".txt";
+    const auto active = stem + L"active_" + suffix;
+    auto publish = [&] {
+        if (policy.paused) return ghrepo::WriteFileAtomic(active,ghws::ActiveInventory({},policy));
+        if (policy.disabled.empty()) return DeleteFileW(active.c_str()) || GetLastError()==ERROR_FILE_NOT_FOUND;
+        const auto state = stem + suffix;
+        std::vector<uint8_t> bytes;
+        if (!ghrepo::ReadFileAll(state,bytes,16u<<20)) {
+            if (GetFileAttributesW(state.c_str()) != INVALID_FILE_ATTRIBUTES || GetLastError()!=ERROR_FILE_NOT_FOUND) return false;
+        }
+        std::string_view view;
+        if (!bytes.empty()) view={reinterpret_cast<const char*>(bytes.data()),bytes.size()};
+        return ghrepo::WriteFileAtomic(active,ghws::ActiveInventory(view,policy));
+    };
+    if (policy.paused) return publish(); // no Steam logon or downloads in a clean test launch
     for (int k = 0; k < g_luiAddonN; ++k) {
         LuiAddon& a = g_luiAddons[k];
         if (!GH_ADDON_HAS(&a.api, workshopSync) || !a.api.workshopSync) continue;
         std::unique_lock session(g_luiSteamMetadataMutex, std::defer_lock);
         if (!strcmp(a.api.id, "steam") && !LuiWaitForTransferMetadata(session,
-            L"Waiting for Steam to update Workshop items.   B  Skip")) return;
+            L"Waiting for Steam to update Workshop items.   B  Skip")) return publish();
         g_dlProg = LauncherDlProg{};
         g_dlProg.name = it.display;
         g_dlProg.head = L"Updating Workshop items for " + it.display;
@@ -2224,15 +2271,16 @@ static void LuiWorkshopSync(const LauncherItem& it)
         g_luiAddonAcquiring = true;
         g_luiAddonCancellable = true; g_luiAddonCancel = false; g_luiCancelPrev = 0xFFFF;
         const DWORD t0 = GetTickCount();
-        const int rc = a.api.workshopSync(it.app);
+        const int rc = LuiWorkshopApi(a).workshopSync(it.app);
         g_luiAddonCancellable = false;
         g_luiAddonAcquiring = false;
         g_dlProg.hint.clear();
         Diag("LAUNCHER workshop sync app=" + std::to_string(it.app) + " via " + a.pkg + " rc=" + std::to_string(rc) +
              " in " + std::to_string(GetTickCount() - t0) + " ms");
-        return;
+        return publish();
     }
     Diag("LAUNCHER workshop: no add-on syncs app=" + std::to_string(it.app));
+    return publish();
 }
 template <int K> static bool LuiAddonCanVerify(const LauncherItem& it)
 {
@@ -3545,312 +3593,7 @@ static const GhTitle* LuiWorkshopTitle(const LauncherItem& it)
     return t && t->workshop && LuiWorkshopAddon() ? t : nullptr;
 }
 
-static void LauncherWorkshop(const GhTitle& title)
-{
-    if (!LuiInit()) return;
-    LuiAddon* ad = LuiWorkshopAddon();
-    if (!ad) return;
-    struct Item { uint64_t id = 0, bytes = 0; uint32_t flags = 0, subs = 0, updated = 0; std::wstring title, desc; };
-    struct Job {
-        std::atomic<bool> done{true};
-        int rc = 0; uint32_t total = 0;
-        std::vector<Item> items;
-    };
-    const uint32_t app = title.steamAppId;
-    const std::wstring tname = ghrepo::Widen(title.name.empty() ? title.id : title.name);
-    enum { kSubscribed, kPopular, kTrending, kNewest, kSearch, kTabs };
-    static const wchar_t* kTabName[kTabs] = {L"Subscribed", L"Popular", L"Trending", L"Newest", L"Search"};
-    static const uint32_t kTabSort[kTabs] = {GH_WS_SORT_SUBSCRIBED, GH_WS_SORT_POPULAR, GH_WS_SORT_TRENDING,
-                                            GH_WS_SORT_NEWEST, GH_WS_SORT_POPULAR};
-    int tab = kSubscribed;
-    std::vector<Item> list[kTabs];
-    uint32_t page[kTabs] = {}, total[kTabs] = {};
-    int sel[kTabs] = {};
-    std::wstring status = L"Loading…", busy, ask, query;
-    bool bad = false, typing = false;
-    bool dirty = false;                            // subscriptions changed: sync before the next launch
-    std::shared_ptr<Job> job;
-    int jobTab = -1;
-    std::function<void()> onAsk;
-    WORD prev = 0xFFFF;
-    DWORD lastNav = 0;
-    const std::wstring pickQuery = g_pickQuery;
-
-    auto load = [&](int t, bool more) {
-        if (job && !job->done) return;
-        if (t == kSearch && query.empty()) { list[t].clear(); total[t] = 0; status = L"Y to search the Workshop"; bad = false; return; }
-        if (!more) { list[t].clear(); page[t] = 0; sel[t] = 0; total[t] = 0; }
-        job = std::make_shared<Job>();
-        job->done = false;
-        jobTab = t;
-        const uint32_t pg = page[t] + 1, sort = kTabSort[t];
-        const std::wstring q = t == kSearch ? query : L"";
-        GhAddonApi api = ad->api;
-        busy = more ? L"Loading more…" : L"Loading " + std::wstring(kTabName[t]) + L"…";
-        std::thread([job = job, api, app, sort, pg, q] {
-            std::unique_lock session(g_luiSteamMetadataMutex, std::defer_lock);
-            if (!strcmp(api.id, "steam") && !ghdownload::WaitForSession(session, [] {
-                Sleep(50); return !LuiSteamLoginStalled();
-            })) { job->rc = -1; job->done = true; return; }
-            job->rc = api.workshopQuery(app, sort, pg, q.c_str(), job.get(), [](void* c, const GhWorkshopItem* w) {
-                Item it;
-                it.id = w->id; it.bytes = w->bytes; it.flags = w->flags; it.subs = w->subscriptions; it.updated = w->updated;
-                if (w->title) it.title = w->title;
-                if (w->desc) it.desc = w->desc;
-                ((Job*)c)->items.push_back(std::move(it));
-            }, &job->total);
-            job->done = true;
-        }).detach();
-    };
-    auto subscribe = [&](const Item& it, bool to) {
-        busy = (to ? L"Subscribing to " : L"Unsubscribing from ") + it.title + L"…";
-        auto j = std::make_shared<Job>();
-        j->done = false;
-        job = j; jobTab = -2;
-        GhAddonApi api = ad->api;
-        const uint64_t id = it.id;
-        std::thread([j, api, app, id, to] {
-            std::unique_lock session(g_luiSteamMetadataMutex, std::defer_lock);
-            if (!strcmp(api.id, "steam") && !ghdownload::WaitForSession(session, [] {
-                Sleep(50); return !LuiSteamLoginStalled();
-            })) { j->rc = -1; j->done = true; return; }
-            j->rc = api.workshopSubscribe(app, id, to ? 1 : 0);
-            j->done = true;
-        }).detach();
-        Diag(std::string("WORKSHOP UI ") + (to ? "subscribe " : "unsubscribe ") + std::to_string((unsigned long long)id));
-        // The flag on every copy of the item, so all tabs agree once it lands.
-        onAsk = [&, id, to, name = it.title] {
-            if (job->rc) { bad = true; status = L"Steam refused that (" + std::to_wstring(job->rc) + L")"; return; }
-            bad = false; dirty = true;
-            status = (to ? L"Subscribed to " : L"Unsubscribed from ") + name + L"  ·  X syncs it now, or it syncs at launch";
-            for (auto& l : list) for (auto& x : l) if (x.id == id) x.flags = to ? (x.flags | GH_WS_SUBSCRIBED) : (x.flags & ~(uint32_t)GH_WS_SUBSCRIBED);
-        };
-    };
-    auto sync = [&] {
-        std::unique_lock session(g_luiSteamMetadataMutex, std::defer_lock);
-        if (!strcmp(ad->api.id, "steam") && !LuiWaitForTransferMetadata(session,
-            L"Waiting for Steam to update Workshop items.   B  Back")) return;
-        g_dlProg = LauncherDlProg{};
-        g_dlProg.name = tname;
-        g_dlProg.head = L"Updating Workshop items for " + tname;
-        g_luiAddonAcqTid = GetCurrentThreadId();
-        g_luiAddonAcquiring = true;
-        const DWORD t0 = GetTickCount();
-        const int rc = ad->api.workshopSync(app);
-        g_luiAddonAcquiring = false;
-        Diag("WORKSHOP UI sync app=" + std::to_string(app) + " rc=" + std::to_string(rc) + " in " + std::to_string(GetTickCount() - t0) + " ms");
-        bad = rc != 0;
-        status = rc == 0 ? L"Subscribed items are on this console" : rc > 0 ? std::to_wstring(rc) + L" items could not be downloaded"
-               : L"Could not sync — check the console is online and still signed in";
-        if (rc == 0) dirty = false;
-        load(kSubscribed, false);
-    };
-    // The row provider. A captureless lambda is a GhUiRowFn, and it can still
-    // name this function's own Item type, which a file-scope helper could not.
-    struct WsCtx { const std::vector<Item>* l; };
-    WsCtx wctx{ nullptr };
-    const GhUiRowFn wsFill = [](void* c, int i, GhUiRow& out) {
-        const WsCtx* x = (const WsCtx*)c;
-        if (!x || !x->l || i < 0 || i >= (int)x->l->size()) return;
-        const Item& it = (*x->l)[i];
-        out.title.setElided(it.title.c_str());
-        std::wstring sub = LuiModsMB(it.bytes) + L"  ·  " + LuiModsThousands(it.subs) + L" subscribers";
-        if (it.flags & GH_WS_INSTALLED)       sub = L"✓ on console  ·  " + sub;
-        else if (it.flags & GH_WS_SUBSCRIBED) sub = L"subscribed  ·  " + sub;
-        out.right.setElided(sub.c_str());
-    };
-
-    auto draw = [&] {
-        const std::vector<Item>& l = list[tab];
-        const int n = (int)l.size(), cur = sel[tab];
-
-        g_lui.dc->BeginDraw();
-
-        // An unsubscribe prompt and a load both take the screen; everything
-        // under them was already hidden behind an opaque panel.
-        if (!ask.empty()) {
-            GhUiModalVM mv;
-            mv.overPage = false;
-            mv.danger   = true;
-            mv.heading.set(L"UNSUBSCRIBE");
-            mv.detail.setElided(ask.c_str());
-            mv.addChoice(L"A  Yes, unsubscribe");
-            mv.addChoice(L"B  Cancel");
-            GhUiPageModal(mv);
-            g_lui.dc->EndDraw();
-            LuiPresent();
-            return;
-        }
-        if (!busy.empty()) {
-            GhUiMessageVM sv;
-            sv.chrome.title.setElided((L"WORKSHOP  ·  " + tname).c_str());
-            sv.centered = true;
-            sv.body.setElided(busy.c_str());
-            sv.bodyRole = GH_ROLE_TEXT_ON_BG;
-            GhUiPageMessage(sv);
-            g_lui.dc->EndDraw();
-            LuiPresent();
-            return;
-        }
-
-        wctx.l = &l;
-        GhUiListVM vm;
-        vm.chrome.title.setElided((L"WORKSHOP  ·  " + tname).c_str());
-        vm.chrome.statusDot  = true;
-        vm.chrome.statusRole = bad ? GH_ROLE_WARN : GH_ROLE_ACCENT;
-        vm.chrome.status.setElided(status.c_str());
-        for (int t = 0; t < kTabs; ++t) {
-            std::wstring s = kTabName[t];
-            if (t == kSubscribed && page[t]) s += L" (" + std::to_wstring(total[t]) + L")";
-            vm.chrome.addTab(s.c_str());
-        }
-        vm.chrome.tab = tab;
-
-        if (tab == kSearch) {
-            vm.chrome.search = true;
-            vm.chrome.searchActive = typing;
-            vm.chrome.searchLine.setElided((typing ? g_pickQuery : query).c_str());
-        } else if (tab == kSubscribed) {
-            vm.chrome.subline.set(L"Your account's subscriptions  ·  they download to this "
-                                  L"console before the game starts");
-        } else {
-            vm.chrome.subline.set((std::to_wstring(total[tab]) + L" items").c_str());
-        }
-
-        vm.count = n;
-        vm.sel   = cur;
-        vm.fill  = wsFill;
-        vm.ctx   = &wctx;
-        vm.emptyText.set(tab == kSubscribed ? L"No subscriptions yet"
-                                            : L"Nothing here");
-        if (tab == kSubscribed) vm.emptySub.set(L"Find something in Popular or Search.");
-        if (cur >= 0 && cur < n) vm.detail.setElided(l[cur].desc.c_str());
-
-        const bool subd = cur >= 0 && cur < n && (l[cur].flags & GH_WS_SUBSCRIBED);
-        vm.chrome.addHint(GH_GLYPH_A, subd ? L"Unsubscribe" : L"Subscribe");
-        vm.chrome.addHint(GH_GLYPH_LB, L"");
-        vm.chrome.addHint(GH_GLYPH_RB, L"Tabs");
-        vm.chrome.addHint(GH_GLYPH_X, L"Sync now");
-        if (tab == kSearch) vm.chrome.addHint(GH_GLYPH_Y, L"Search");
-        vm.chrome.addHint(GH_GLYPH_B, L"Back");
-
-        GhUiPageList(vm);
-        g_lui.dc->EndDraw();
-        LuiPresent();
-    };
-
-    Diag("WORKSHOP UI open " + title.id + " app=" + std::to_string(app));
-    load(kSubscribed, false);
-    std::function<void()> afterSub;
-    for (;;) {
-        if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-        PollGamepadOnUi();
-        PollSyntheticPad();
-        WORD b, ly_hi = 0, ly_lo = 0;
-        { std::lock_guard<std::mutex> lk(g_padMutex);
-          b = g_padState.wButtons;
-          if (g_padState.sThumbLY >  16000) ly_hi = 1;
-          if (g_padState.sThumbLY < -16000) ly_lo = 1; }
-        const DWORD now = GetTickCount();
-        const bool navGate = (now - lastNav) > 160;
-        WORD synth = b;
-        if (ly_hi && navGate) synth |= XINPUT_GAMEPAD_DPAD_UP;
-        if (ly_lo && navGate) synth |= XINPUT_GAMEPAD_DPAD_DOWN;
-        const WORD pressed = synth & ~prev;
-        prev = b;
-
-        if (typing) {
-            {
-                std::lock_guard<std::mutex> lk(g_pickKbMu);
-                if (g_pickOskOpen && g_pickQueryChanged) { g_pickKbBack = 0; g_pickKbChars.clear(); }
-                g_pickQueryChanged = false;
-                if (g_pickKbClear) { g_pickQuery.clear(); g_pickKbClear = false; }
-                for (; g_pickKbBack > 0; --g_pickKbBack) if (!g_pickQuery.empty()) g_pickQuery.pop_back();
-                if (!g_pickKbChars.empty()) { g_pickQuery += g_pickKbChars; g_pickKbChars.clear(); }
-            }
-            if (pressed & XINPUT_GAMEPAD_B) { PickerOskHide(); typing = false; }
-            else if ((pressed & XINPUT_GAMEPAD_START) || !g_pickOskOpen) {
-                typing = false;
-                PickerOskHide();
-                query = g_pickQuery;
-                while (!query.empty() && query.back() == L' ') query.pop_back();
-                while (!query.empty() && query.front() == L' ') query.erase(query.begin());
-                Diag("WORKSHOP UI search '" + LuiNarrow(query) + "'");
-                load(kSearch, false);
-            }
-            draw(); Sleep(16); continue;
-        }
-        if (!busy.empty()) {
-            if (job && job->done) {
-                busy.clear();
-                if (jobTab >= 0) {
-                    const int t = jobTab;
-                    if (job->rc) { bad = true; status = job->rc == -10 ? L"Sign in to Steam first (Updates page)" : L"The Workshop could not be reached (" + std::to_wstring(job->rc) + L")"; }
-                    else {
-                        bad = false;
-                        ++page[t]; total[t] = job->total;
-                        for (auto& it : job->items) list[t].push_back(std::move(it));
-                        status = t == kSubscribed ? std::to_wstring(total[t]) + L" subscribed" + (dirty ? L"  ·  not synced yet" : L"")
-                               : std::to_wstring(list[t].size()) + L" of " + std::to_wstring(total[t]) + L" shown";
-                    }
-                    Diag("WORKSHOP UI loaded tab=" + std::to_string(t) + " page=" + std::to_string(page[t]) + " rc=" + std::to_string(job->rc) +
-                         " n=" + std::to_string(list[t].size()) + "/" + std::to_string(total[t]));
-                } else if (auto f = std::move(onAsk)) { onAsk = nullptr; f(); }
-            }
-            draw(); Sleep(16); continue;
-        }
-        if (!ask.empty()) {
-            if (pressed & XINPUT_GAMEPAD_A) { ask.clear(); if (auto f = std::move(afterSub)) { afterSub = nullptr; f(); } }
-            else if (pressed & XINPUT_GAMEPAD_B) { ask.clear(); afterSub = nullptr; }
-            draw(); Sleep(16); continue;
-        }
-
-        std::vector<Item>& l = list[tab];
-        const int n = (int)l.size();
-        int& s = sel[tab];
-        auto jump = [&](int d) {
-            int ns = s + d;
-            if (ns > n - 1) {
-                ns = n - 1;
-                if (n > 0 && s == n - 1 && (uint32_t)n < total[tab]) load(tab, true);   // the next page
-            }
-            if (ns < 0) ns = 0;
-            if (ns != s) { s = ns; lastNav = now; }
-        };
-        if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) jump(-1);
-        if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate)) jump(+1);
-        if (pressed & XINPUT_GAMEPAD_DPAD_LEFT) jump(-5);
-        if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) jump(+5);
-        if (pressed & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER)) {
-            tab = (tab + ((pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) ? kTabs - 1 : 1)) % kTabs;
-            if (!page[tab] && (tab != kSearch || !query.empty())) load(tab, false);
-            else if (tab == kSearch && query.empty()) { status = L"Y to search the Workshop"; bad = false; }
-        }
-        if (pressed & XINPUT_GAMEPAD_B) {
-            Diag("WORKSHOP UI closed " + title.id + (dirty ? " (unsynced changes: the launch syncs)" : ""));
-            g_pickQuery = pickQuery;
-            g_pickSelStart = g_pickSelEnd = (int)g_pickQuery.size();
-            return;
-        }
-        if ((pressed & XINPUT_GAMEPAD_Y) && tab == kSearch) {
-            typing = true;
-            g_pickQuery = query;
-            g_pickQueryChanged = false;
-            { std::lock_guard<std::mutex> lk(g_pickKbMu); g_pickKbChars.clear(); g_pickKbBack = 0; g_pickKbClear = false; }
-            PickerOskShow();
-        }
-        if (pressed & XINPUT_GAMEPAD_X) sync();
-        if ((pressed & XINPUT_GAMEPAD_A) && s >= 0 && s < n) {
-            const Item it = l[s];
-            if (it.flags & GH_WS_SUBSCRIBED) {
-                ask = it.title;
-                afterSub = [&, it] { subscribe(it, false); };
-            } else subscribe(it, true);
-        }
-        draw();
-        Sleep(16);
-    }
-}
+#include "gh_workshop_page.h"
 
 static void LauncherMods(const GhTitle& title)
 {
@@ -10461,7 +10204,10 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                     continue;
                 }
             }
-            LuiWorkshopSync(it);
+            if (!LuiWorkshopSync(it)) {
+                notice(L"Could not apply the Workshop launch settings. Check available storage and retry.");
+                continue;
+            }
             g_launcherSelectedApp = it.app;
             g_launcherSelectedName = it.display;
 #ifdef GH_PACKAGED_STEAM_LIBRARY

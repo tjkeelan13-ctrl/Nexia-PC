@@ -16,6 +16,7 @@ suites=(
   toolchain/test_gh_crash_report_controls.sh
   toolchain/test_gh_nexia_layout.sh
   toolchain/test_gh_ui_motion.sh
+  toolchain/test_gh_workshop.sh
   toolchain/test_gh_store_details.sh
   toolchain/test_gh_presentation.sh
   toolchain/test_gh_split_compositor.sh
