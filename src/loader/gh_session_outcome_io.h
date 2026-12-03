@@ -114,6 +114,9 @@ static void GhStartSessionOutcome()
     g_sessionFailure.store(ghsession::Reason::None, std::memory_order_relaxed);
     g_sessionExceptionCode.store(0, std::memory_order_relaxed);
     g_sessionInProgress = {};
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    g_sessionInProgress.traceGeneration = g_crashTrace.Begin();
+#endif
     g_sessionInProgress.packageVersion = GhOwnPackageVersion();
     g_sessionInProgress.title = ghsession::KnownTitle(g_launcherSelectedApp);
     g_sessionInProgress.recordedAtSeconds = GhSessionTimeSeconds();
@@ -136,6 +139,9 @@ static ghsession::Result GhPublishSessionOutcome()
 {
     std::lock_guard<std::mutex> lock(g_sessionOutcomeMutex);
     g_sessionActive = false;
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    g_crashTrace.Finish();
+#endif
     g_sessionInProgress.reason = g_sessionFailure.load(std::memory_order_relaxed);
     g_sessionInProgress.exceptionCode = g_sessionExceptionCode.load(std::memory_order_relaxed);
     g_sessionInProgress.missingApi = g_sessionMissingApi.load(std::memory_order_relaxed);
