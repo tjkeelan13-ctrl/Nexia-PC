@@ -80,7 +80,7 @@ The same source builds twice.
 
 Each Steam game launch re-reads the installed package record, verifies the vendor runtime pins and checks the engine DLL against its recorded SHA-256. This also applies when launching from Home or retrying a game. A required runtime opens a controller prompt with **A Open Steam package** and **B Back**. Select the Steam row to install or repair. Successful installation returns to Play for another verification. A game without a declared runtime requirement also offers **X Play without runtime**. Local custom games have their own launch path.
 
-The launcher loads the verified engine on the first applicable Play. Process-wide DLLs can outlive a guest. When an install changes an already loaded runtime, the prompt offers to restart Nexia PC and retry the selected game. Development builds can also use a shim under `LocalState\ovl\`.
+The launcher loads the verified engine on the first applicable Play. Process-wide DLLs can outlive a guest. When an install changes an already loaded runtime, the prompt offers to restart Nexia PC and retry the selected game. A timed-out game-runtime sign-in offers a restart and retry. Games without a hard runtime requirement can continue offline. If the existing login finishes while the dialog is open, Play resumes. Development builds can also use a shim under `LocalState\ovl\`.
 
 Exports that are not hand-written are aliased in `steam_api64.def` to one stub that returns zero, so a
 game importing a function we have not implemented still loads.

@@ -5252,7 +5252,7 @@ static bool LauncherPackages(bool forSteamPlay = false)
 
 // A guest can enter from Home, the library, a saved launch marker, or recovery.
 // All routes reach this check immediately before handing the game to the loader.
-static bool LuiSteamBeforePlay(const std::wstring& guest, std::wstring& loginStatus)
+static bool LuiSteamBeforePlay(const std::wstring& guest)
 {
     if (g_customRun) return true;
     const GhTitle* title = GhTitleForGuest(guest);
@@ -5263,6 +5263,7 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, std::wstring& loginSta
     using ghsteamlib::RuntimeRoute;
     static std::wstring activeShim, activeDir;
     static unsigned activeAccountGeneration = 0;
+    static bool loginFailed = false;
     for (;;) {
         if (!LuiInit()) return false;
         LuiDrawStatus(L"Checking Steam runtime…"); LuiPresent();
@@ -5288,20 +5289,26 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, std::wstring& loginSta
                 changed = !n || n >= 32768 || _wcsicmp(previous, shim.c_str());
             }
         }
-        const auto route = ghsteamlib::CheckPlay(steam, required, !runtime.shim.empty(), changed);
+        if (loginFailed && g_ghLoginSteamID && g_ghLoginSteamID()) loginFailed = false;
+        const auto route = ghsteamlib::CheckPlay(steam, required, !runtime.shim.empty(), changed, loginFailed);
         if (route != RuntimeRoute::Play) {
             GhUiModalVM vm;
             vm.overPage = false;
-            vm.heading.set(L"Steam game runtime");
-            vm.body.set(route == RuntimeRoute::Restart ? L"Restart Nexia PC to apply the current Steam runtime and account."
+            const bool loginUnavailable = route == RuntimeRoute::LoginUnavailable;
+            const bool restart = route == RuntimeRoute::Restart || loginUnavailable;
+            const bool offline = ghsteamlib::CanPlayOffline(route, required);
+            vm.heading.set(loginUnavailable ? L"Steam sign-in" : L"Steam game runtime");
+            vm.body.set(loginUnavailable ? L"The game runtime could not sign in to Steam."
+                        : route == RuntimeRoute::Restart ? L"Restart Nexia PC to apply the current Steam runtime and account."
                         : runtime.installed ? L"The installed Steam runtime needs repair."
                         : required ? L"This game needs the Steam runtime."
                                    : L"The Steam runtime is unavailable. This game may support offline play.");
-            vm.note.set(route == RuntimeRoute::Restart ? L"Restarting closes this session and interrupts active downloads."
+            vm.note.set(restart ? L"Restarting closes this session and interrupts active downloads."
                         : runtime.installed ? L"Choose Repair runtime on the Steam package."
                                             : L"Open Steam in Packages to install the runtime.");
-            vm.addChoice(route == RuntimeRoute::Restart ? L"A  Restart Nexia PC" : L"A  Open Steam package");
-            if (route == RuntimeRoute::OfferInstall) vm.addChoice(L"X  Play without runtime");
+            vm.addChoice(loginUnavailable ? L"A  Restart and retry sign-in" :
+                         restart ? L"A  Restart Nexia PC" : L"A  Open Steam package");
+            if (offline) vm.addChoice(loginUnavailable ? L"X  Play offline" : L"X  Play without runtime");
             vm.addChoice(L"B  Back");
             WORD prev = 0xffff;
             bool recheck = false;
@@ -5309,8 +5316,12 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, std::wstring& loginSta
                 g_lui.dc->BeginDraw(); GhUiPageModal(vm); g_lui.dc->EndDraw(); LuiPresent();
                 const WORD key = LuiPadPressed(prev);
                 if (key & XINPUT_GAMEPAD_B) return false;
+                if (loginUnavailable && g_ghLoginSteamID && g_ghLoginSteamID()) {
+                    loginFailed = false;
+                    break;
+                }
                 if (key & XINPUT_GAMEPAD_A) {
-                    if (route == RuntimeRoute::Restart) {
+                    if (restart) {
                         if (GhLaunchMarkerWrite(guest, GhTitleAppFor(guest))) {
                             try {
                                 CoreApplication::RequestRestartAsync(L"");
@@ -5330,7 +5341,7 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, std::wstring& loginSta
                     recheck = true;
                     break;
                 }
-                if ((key & XINPUT_GAMEPAD_X) && route == RuntimeRoute::OfferInstall) break;
+                if ((key & XINPUT_GAMEPAD_X) && offline) break;
                 Sleep(16);
             }
             if (recheck) continue;
@@ -5372,11 +5383,15 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, std::wstring& loginSta
             g_ghLoginSteamID = (uint64_t(*)())GetProcAddress(mod, "GhLoginSteamID");
             g_ghLoginDone = (bool(*)())GetProcAddress(mod, "GhLoginDone");
             auto startLogin = (void(*)())GetProcAddress(mod, "GhStartQrLoginAsync");
+            // The upstream engine's worker starts once per process. Repeating
+            // the export here cannot start a second attempt after a timeout.
+            loginFailed = true;
             if (startLogin && g_ghLoginSteamID) {
                 DeleteFileW((std::wstring(kLocalState) + L"gh_qr_url.txt").c_str());
                 startLogin();
-                if (!LauncherEngineWait(90)) loginStatus += L" · Steam offline";
+                loginFailed = !LauncherEngineWait(90);
             }
+            if (loginFailed) continue;
         }
         return true;
     }

@@ -55629,7 +55629,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             }
             // A title-specific host restart above re-enters with the same game
             // and app id. Start its engine once, in the process that will play.
-            if (!LuiSteamBeforePlay(picked, loginStatus)) {
+            if (!LuiSteamBeforePlay(picked)) {
                 LuiShaderBakeStart();
                 continue;
             }
