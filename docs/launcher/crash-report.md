@@ -6,7 +6,7 @@ Open **Settings → Diagnostics → Crash reports → Send crash report**, or pr
 
 New installations enable automatic failure reports. You can turn them off under **Sharing settings**. An upgrade retains an explicit choice. Older installations without a saved choice keep reporting off.
 
-Reports include the game’s recorded outcome, the loader phase, error codes and up to 16 observed loader events. The full local ZIP stays on the console. Nexia maintainers can inspect the received report through the connected private workspace. [Inbox fields and retention](../../services/crash-intake/README.md)
+Reports include the game’s recorded outcome, the loader phase, error codes and up to 16 observed loader events. Half-Life, Geometry Dash and Garry’s Mod have dedicated title labels in reports and launch checkpoints. Other games appear as `other`. The full local ZIP stays on the console. Nexia maintainers can inspect the received report through the connected private workspace. [Inbox fields and retention](../../services/crash-intake/README.md)
 
 For a game that closes Nexia entirely, open **Settings → Diagnostics → Crash reports → Sharing settings → Capture next launch** before pressing Play. Waiting for the checkpoint confirmation lets the inbox record the launch before handing control to the game. If the launcher disappears, the inbox can retain the last stage it received. A checkpoint alone cannot identify the cause or show that a crash occurred.
 

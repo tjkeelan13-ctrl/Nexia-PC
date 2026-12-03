@@ -17,7 +17,8 @@ enum class Outcome : uint8_t {
 };
 enum class Phase : uint8_t { Starting, ResolvingExecutable, ReadingExecutable, MappingImage, GuestExecution, FramePresented };
 enum class Architecture : uint8_t { Unknown, X86Interpreter, X86Native, X64 };
-enum class Title : uint8_t { Other, HalfLife, GeometryDash };
+// Values are stored in the local checkpoint. Append newly supported titles.
+enum class Title : uint8_t { Other, HalfLife, GeometryDash, GarrysMod };
 enum class Reason : uint8_t {
     None, TitleInitialization, UnreadableExecutable, InvalidExecutable, UnsupportedImage,
     ImageAllocation, ImageMapping, RuntimeFailure, GuestException, MissingExitEvidence,
@@ -48,7 +49,7 @@ inline constexpr auto ArchitectureNames = std::to_array<std::string_view>({
     "unknown", "x86_interpreter", "x86_native", "x64",
 });
 inline constexpr auto TitleNames = std::to_array<std::string_view>({
-    "other", "half-life", "geometry-dash",
+    "other", "half-life", "geometry-dash", "garrys-mod",
 });
 inline constexpr auto ReasonNames = std::to_array<std::string_view>({
     "none", "title_initialization", "unreadable_executable", "invalid_executable", "unsupported_image",
@@ -74,6 +75,7 @@ inline Title KnownTitle(uint32_t appId)
     switch (appId) {
         case 70: return Title::HalfLife;
         case 322170: return Title::GeometryDash;
+        case 4000: return Title::GarrysMod;
         default: return Title::Other;
     }
 }

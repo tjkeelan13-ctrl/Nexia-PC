@@ -129,6 +129,7 @@ int main()
     assert(!LuiBeginLaunchCapture() && ghcollect::bodies.size() == 2); // never track the next play
 
     assert(LuiLaunchCaptureArm(true));
+    g_launcherSelectedApp = 4000;
     ghcollect::reply = 200;
     assert(LuiBeginLaunchCapture());
     waitForIdle();
@@ -139,6 +140,7 @@ int main()
     assert(LuiLaunchCaptureStatus() == Status::Confirmed);
     assert(!LuiRetryCapture() && LuiLaunchCaptureStatus() == Status::Confirmed);
     assert(ghcollect::bodies[2] == ghcollect::bodies[3] && ghcollect::bodies[2] != open);
+    assert(ghcollect::bodies[2].find(R"("title":"garrys-mod")") != std::string::npos);
 
     // Cancel while a phase waits for its network request. The sender skips that
     // open, then erases server-side data with the original run's close capability.

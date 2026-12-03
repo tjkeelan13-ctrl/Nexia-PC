@@ -44,7 +44,8 @@ int main()
     started.missingApi = true;
     started.shareArmed = true;
     assert(started.title == Title::HalfLife && KnownTitle(322170) == Title::GeometryDash);
-    assert(KnownTitle(4000) == Title::Other);
+    assert(KnownTitle(4000) == Title::GarrysMod);
+    assert(KnownTitle(0) == Title::Other && KnownTitle(4001) == Title::Other);
 
     auto clean = Finish(started, false, false, true, 0);
     assert(clean.outcome == Outcome::CleanExit && clean.hasExitCode && !clean.exitCode && clean.missingApi);
@@ -97,6 +98,10 @@ int main()
         observed.exceptionCode = 0xc000001du;
         assert(Finish(observed, false, true, false, 0).reason == Reason::GuestException);
     }
+    auto gmodCrash = crash;
+    gmodCrash.title = KnownTitle(4000);
+    assert(Restore(Bytes(Checkpoint(gmodCrash)), recovered) && recovered.title == Title::GarrysMod);
+    assert(ToJson(recovered).find(R"("title":"garrys-mod")") != std::string::npos);
     auto consumed = crash;
     consumed.shareArmed = false;
     assert(Restore(Bytes(Checkpoint(consumed)), recovered) && !recovered.shareArmed);
