@@ -94,8 +94,10 @@ public:
         if (direction) Switch(hub_==GhMetroHub::Home ? GhMetroHub::System : GhMetroHub::Home,
                               direction>0 ? 1 : -1);
     }
-    void SelectTile(const GhMetroTile& tile) { CellHere()={tile.x,tile.y}; tabs_=false; }
-    void SelectCell(int x, int y) { CellHere()={x,y}; tabs_=false; }
+    void SelectTile(const GhMetroTile& tile, int column=0, int row=0) {
+        CellHere()={tile.x+std::clamp(column,0,tile.w-1), tile.y+std::clamp(row,0,tile.h-1)};
+        tabs_=false;
+    }
     GhDashboardAction Apply(uint8_t actions) {
         if (actions & ghinput::Back) {
             if (hub_ == GhMetroHub::Home) return GhDashboardAction::Library;
@@ -211,8 +213,7 @@ inline GhDashboardAction GhMetroClick(GhMetroMenu& menu, const GhMetroFrame& fra
         const auto r=frame.Tile(tile);
         const float cw=(r.r-r.l+frame.gap)/tile.w, ch=(r.b-r.t+frame.gap)/tile.h;
         // Follow a click in the lower half of a large tile from that row on the next D-pad move.
-        menu.SelectCell(tile.x+std::clamp(int((x-r.l)/cw),0,tile.w-1),
-                        tile.y+std::clamp(int((y-r.t)/ch),0,tile.h-1));
+        menu.SelectTile(tile,int((x-r.l)/cw),int((y-r.t)/ch));
         return tile.action;
     }
     return GhDashboardAction::None;
