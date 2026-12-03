@@ -158,31 +158,44 @@ inline void GhUiPageQr(const GhUiQrVM& vm)
 // Keep the transfer counters inside the space reserved by the active theme's
 // chrome. Measure the summary against that entire width. Narrow layouts can
 // stack it before drawing the separate disk counters.
-inline void GhUiTransferProgress(const GhUiProgressVM& vm, D2D1_RECT_F body, bool centered = false)
+inline void GhUiTransferProgress(const GhUiProgressVM& vm, D2D1_RECT_F body, bool centered = false,
+                                 bool fitPanel = false)
 {
-    const float width = GhUiW(body);
-    const float height = GhUiH(body);
-    if (width <= 0.f || height <= 0.f) return;
+    const float s = g_ghUi.textScale;
+    const float padX = fitPanel ? 24.f * s : 0.f;
+    const float padY = fitPanel ? 18.f * s : 0.f;
+    const float width = GhUiW(body) - 2.f * padX;
+    if (width <= 0.f || GhUiH(body) <= 2.f * padY) return;
 
     const wchar_t* summaryFields[] = {vm.amount.c_str(), vm.rate.c_str(), vm.eta.c_str()};
-    std::wstring summary;
-    int fields = 0;
+    std::wstring summaries[3];
+    int summaryRows = 0;
     for (const wchar_t* field : summaryFields) {
         if (!*field) continue;
-        if (fields++) summary += L"   \u00B7   ";
-        summary += field;
+        if (summaryRows) {
+            auto joined = summaries[summaryRows - 1] + L"   \u00B7   " + field;
+            if (GhUiMeasure(joined.c_str(), GH_TYPE_SMALL) + 4.f * s <= width) {
+                summaries[summaryRows - 1] = std::move(joined);
+                continue;
+            }
+        }
+        summaries[summaryRows++] = field;
     }
-
-    const float s = g_ghUi.textScale;
-    const bool stacked = fields > 1 && GhUiMeasure(summary.c_str(), GH_TYPE_SMALL) + 4.f * s > width;
     const float smallHeight = GhUiLineHeight(GH_TYPE_SMALL);
     const float metricHeight = GhUiLineHeight(GH_TYPE_LOG);
     const float headingHeight = vm.heading.empty() ? 0.f : GhUiLineHeight(GH_TYPE_ITEM);
     const float detailHeight = vm.detail.empty() ? 0.f : smallHeight;
     const float barHeight = 14.f * s;
-    const int summaryRows = stacked ? fields : (fields != 0 ? 1 : 0);
     const float content = headingHeight + detailHeight + barHeight +
                           summaryRows * smallHeight + vm.lineCount * metricHeight;
+    if (fitPanel) {
+        body.bottom = (std::min)(body.bottom, body.top + content + 3.f * 14.f * s + 2.f * padY);
+        GhUiPanel(body);
+        GhUiSteelFins(D2D1::RectF(body.right - width * .22f, body.top, body.right,
+                                  body.top + padY), s);
+        body = GhUiInset(body, padX, padY);
+    }
+    const float height = GhUiH(body);
     const float spare = GhClampF(height - content, 0.f, height);
     const float gap = GhClampF(spare / 4.f, 0.f, 14.f * s);
     body.top += (spare - 3.f * gap) * 0.35f;
@@ -202,12 +215,8 @@ inline void GhUiTransferProgress(const GhUiProgressVM& vm, D2D1_RECT_F body, boo
     if (GhUiH(bar) > 0.f)
         GhUiProgressBar(bar, vm.frac, vm.frac >= 0.f ? 0.f : GhUiAnimPhase());
     take(gap);
-    if (stacked) {
-        for (const wchar_t* field : summaryFields)
-            row(field, GH_TYPE_SMALL, smallHeight, GH_ROLE_TEXT_ON_BG);
-    } else {
-        row(summary.c_str(), GH_TYPE_SMALL, smallHeight, GH_ROLE_TEXT_ON_BG);
-    }
+    for (int i = 0; i < summaryRows; ++i)
+        row(summaries[i].c_str(), GH_TYPE_SMALL, smallHeight, GH_ROLE_TEXT_ON_BG);
     take(gap);
     for (int i = 0; i < vm.lineCount; ++i)
         row(vm.lines[i].c_str(), GH_TYPE_LOG, metricHeight, GH_ROLE_TEXT_DIM_ON_BG);

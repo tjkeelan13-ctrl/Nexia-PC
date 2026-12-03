@@ -30,7 +30,7 @@ inline WallMetrics Wall(float width, float height, float textScale, int preferre
     m.coverH = (std::min)(wide * aspect, cap);
     m.coverW = m.coverH / aspect;
     m.rows = (std::max)(1, (int)((height + m.gap) / (m.coverH + m.gap)));
-    m.stepX = m.columns > 1 ? (width - m.coverW) / (float)(m.columns - 1) : 0.f;
+    m.stepX = m.coverW + m.gap;
     return m;
 }
 

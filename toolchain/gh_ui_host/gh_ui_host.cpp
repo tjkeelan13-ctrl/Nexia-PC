@@ -1129,7 +1129,7 @@ static void PaintTokenSheet(const GhTheme& t)
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
     "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-library", "title", "title-owned", "title-wall",
-    "empty", "packages", "mods", "workshop",
+    "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "entry", "crash", "report", "report-fail", "themes", "themes-big",
     "onboard1", "onboard4",
@@ -1196,6 +1196,32 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     if (page == "title")       { GhUiPageModal(MakeTitleFixture()); return true; }
     if (page == "title-owned") { GhUiPageModal(MakeTitleOwnedFixture()); return true; }
     if (page == "title-wall")  { GhUiPageModal(MakeTitleWallFixture()); return true; }
+    if (page == "installed-empty" || page == "installed-transfers") {
+        const bool transfers = page == "installed-transfers";
+        GhUiListVM vm = MakePickerFixture(1);
+        vm.chrome.tab = 1;
+        vm.chrome.tabRight[0].set(transfers ? L"5" : L"2");
+        vm.chrome.tabRight[1].set(transfers ? L"3" : L"0");
+        vm.chrome.tabRight[2].set(L"2");
+        vm.chrome.title.set(GhDashboardLabelsFor(1, 1).title);
+        vm.chrome.subline.set(GhDashboardLabelsFor(1, 1).breadcrumb);
+        vm.chrome.hintCount = 0;
+        vm.chrome.addHint(GH_GLYPH_ARROWS, L"Move");
+        if (transfers) vm.chrome.addHint(GH_GLYPH_A, L"Progress");
+        vm.chrome.addHint(GH_GLYPH_Y, L"Search");
+        vm.chrome.addHint(GH_GLYPH_START, L"Packages");
+        vm.chrome.counter.set(transfers ? L"2 / 3" : L"");
+        vm.count = transfers ? 3 : 0;
+        vm.sel = transfers ? 1 : -1;
+        vm.emptyText.set(L"");
+        vm.emptySub.set(L"");
+        vm.fill = [](void*, int i, GhUiRow& row) {
+            PickFillRow(nullptr, i, row);
+            if (i > 0) row.setLibraryTransfer(i == 1 ? 38 : 0, i == 2);
+        };
+        GhUiPageGrid(vm);
+        return true;
+    }
     if (page == "empty") {
         // The same page with nothing in it. An empty list is a state the device
         // reaches on a first run, before sign-in, and it is drawn by the layout

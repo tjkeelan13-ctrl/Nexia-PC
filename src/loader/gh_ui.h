@@ -510,6 +510,25 @@ inline int GhUiScrollTop(int sel, int count, int visible)
 // ---------------------------------------------------------------------------
 // Fills and shapes
 // ---------------------------------------------------------------------------
+// Keep this chassis detail outside the text column so the focus blade
+// remains the strongest edge.
+inline void GhUiSteelFins(const D2D1_RECT_F& area, float scale)
+{
+    auto* edge = GhUiBrush(GH_ROLE_EDGE);
+    if (!edge) return;
+    const float opacity = edge->GetOpacity();
+    g_ghUi.dc->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
+    for (int i = 0; i < 8; ++i) {
+        const float x = area.right - (i * 22.f + 8.f) * scale;
+        const float cut = (area.bottom - area.top) * .55f;
+        edge->SetOpacity(opacity * (i % 3 == 0 ? .28f : .12f));
+        g_ghUi.dc->DrawLine(D2D1::Point2F(x + cut, area.top), D2D1::Point2F(x, area.bottom),
+                           edge, (i % 3 == 0 ? 9.f : 2.f) * scale);
+    }
+    edge->SetOpacity(opacity);
+    g_ghUi.dc->PopAxisAlignedClip();
+}
+
 inline void GhUiFill(const D2D1_RECT_F& r, int role, float radius)
 {
     ID2D1Brush* b = GhUiBrush(role);
@@ -831,10 +850,14 @@ inline float GhUiParagraph(const wchar_t* s, int type, const D2D1_RECT_F& r, int
     tl->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     DWRITE_TEXT_METRICS m{};
     tl->GetMetrics(&m);
-    if (drawIt && g_ghUi.dc)
-        if (ID2D1Brush* b = GhUiBrush(role))
+    if (drawIt && g_ghUi.dc && r.bottom > r.top && r.right > r.left) {
+        if (ID2D1Brush* b = GhUiBrush(role)) {
+            g_ghUi.dc->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED);
             g_ghUi.dc->DrawTextLayout(D2D1::Point2F(r.left, r.top), tl.get(), b,
                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            g_ghUi.dc->PopAxisAlignedClip();
+        }
+    }
     return m.height;
 }
 
