@@ -54,6 +54,12 @@ static void checkSteamPackagesAndPlay() {
     assert(CheckPlay(true, false, true, false) == RuntimeRoute::Play);
     assert(CheckPlay(true, true, true, true) == RuntimeRoute::Restart);
     assert(CheckPlay(true, false, false, true) == RuntimeRoute::Restart);
+    assert(CheckPlay(true, true, true, false, true) == RuntimeRoute::LoginUnavailable);
+    assert(CheckPlay(true, true, true, true, true) == RuntimeRoute::Restart);
+    assert(!CanPlayOffline(RuntimeRoute::LoginUnavailable, true));
+    assert(CanPlayOffline(RuntimeRoute::LoginUnavailable, false));
+    assert(CanPlayOffline(RuntimeRoute::OfferInstall, false));
+    assert(!CanPlayOffline(RuntimeRoute::Restart, false));
 }
 
 static void checkProviderSelection() {

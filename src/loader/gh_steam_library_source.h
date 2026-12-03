@@ -40,14 +40,20 @@ int MergePackageRows(std::vector<Row>& rows, bool library, int signOutSlot)
     return static_cast<int>(row - rows.begin());
 }
 
-enum class RuntimeRoute { Play, OfferInstall, RequireInstall, Restart };
+enum class RuntimeRoute { Play, OfferInstall, RequireInstall, Restart, LoginUnavailable };
 
-inline RuntimeRoute CheckPlay(bool steamGame, bool required, bool verified, bool mappedDifferent)
+inline RuntimeRoute CheckPlay(bool steamGame, bool required, bool verified, bool mappedDifferent,
+                              bool loginFailed = false)
 {
     if (!steamGame && !required) return RuntimeRoute::Play;
     if (mappedDifferent) return RuntimeRoute::Restart;
-    if (verified) return RuntimeRoute::Play;
+    if (verified) return loginFailed ? RuntimeRoute::LoginUnavailable : RuntimeRoute::Play;
     return required ? RuntimeRoute::RequireInstall : RuntimeRoute::OfferInstall;
+}
+
+inline bool CanPlayOffline(RuntimeRoute route, bool required)
+{
+    return route == RuntimeRoute::OfferInstall || (route == RuntimeRoute::LoginUnavailable && !required);
 }
 
 // The Steam provider enumerates its signed-in account's owned app IDs. An
