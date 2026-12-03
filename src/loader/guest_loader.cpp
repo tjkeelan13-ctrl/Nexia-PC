@@ -1076,6 +1076,16 @@ static void EnsureInstallDir()
     g_installDir = p;
 }
 
+#ifdef GH_LAUNCHER
+static std::wstring GhSteamWorkingDataPath(std::wstring_view path, std::wstring_view cwd);
+// Both callers have normalized separators. Strip device aliases for this
+// lookup only, leaving the ordinary VFS fallback unchanged.
+static std::wstring GhMapSteamWorkingData(std::wstring_view path)
+{
+    if (path.starts_with(L"\\\\?\\") || path.starts_with(L"\\??\\")) path.remove_prefix(4);
+    return GhSteamWorkingDataPath(path, g_vCwd);
+}
+#endif
 static std::wstring MapToReal(const wchar_t* guestPath)
 {
     EnsureInstallDir();
@@ -1087,6 +1097,9 @@ static std::wstring MapToReal(const wchar_t* guestPath)
         // some files with FORWARD slashes (E:/LethalCompany/.../boot.config); without
         // this they miss the g_guestDir/g_installDir prefix match below and get wrongly
         // redirected into the empty VFS mirror.
+#ifdef GH_LAUNCHER
+        if (auto state = GhMapSteamWorkingData(p); !state.empty()) return state;
+#endif
         if (StartsWithNoCase(p, kLocalState))
             return p;                                        // already writable LocalState
         if (!g_installDir.empty() && StartsWithNoCase(p, g_installDir)){
@@ -2051,6 +2064,11 @@ static BOOL WINAPI Bed_CreateHardLinkW(LPCWSTR link, LPCWSTR target, LPSECURITY_
 // W and Ex forms cannot disagree about where a directory lives.
 static std::wstring MapFindPattern(LPCWSTR pattern){
     std::wstring p(pattern ? pattern : L""); for(auto&c:p) if(c==L'/')c=L'\\';
+#ifdef GH_LAUNCHER
+    // A literal search for the redirected directory itself must resolve
+    // before the parent and leaf split used by ordinary directory listings.
+    if (auto state = GhMapSteamWorkingData(p); !state.empty()) return state;
+#endif
     size_t s = p.find_last_of(L'\\');
     std::wstring dir = (s==std::wstring::npos)? g_vCwd : p.substr(0,s);
     std::wstring pat = (s==std::wstring::npos)? p : p.substr(s+1);
