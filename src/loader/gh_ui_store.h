@@ -26,19 +26,55 @@ struct GhTitleVideo {
     void (*draw)(void*, const D2D1_RECT_F&) = nullptr;
 };
 
+// This tray remains in the safe area when the article scrolls or a trailer plays.
+struct GhTitleTransfer {
+    std::wstring phase, amount, download, read, write;
+    int percent = 0;
+};
+
+inline void GhDrawTitleTransfer(D2D1_RECT_F& view, const GhTitleTransfer& transfer)
+{
+    const float s = g_ghUi.textScale, pad = 12.f * s;
+    const float line = GhUiLineHeight(GH_TYPE_SMALL);
+    const float h = 2 * line + 3 * pad + 5 * s;
+    const auto tray = D2D1::RectF(view.left, view.bottom - h, view.right, view.bottom);
+    view.bottom = tray.top - 6 * s;
+    GhUiFill(tray, GH_ROLE_PANEL_ALT, 0);
+    const float left = tray.left + pad, right = tray.right - pad;
+    const float top = tray.top + pad, mid = left + (right-left) * .45f;
+    GhUiTextDraw(transfer.phase.c_str(), GH_TYPE_SMALL, D2D1::RectF(left,top,mid,top+line), GH_ROLE_TEXT);
+    GhUiTextDraw(transfer.amount.c_str(), GH_TYPE_SMALL, D2D1::RectF(mid,top,right,top+line),
+                 GH_ROLE_TEXT_DIM,DWRITE_TEXT_ALIGNMENT_TRAILING);
+    const auto track = D2D1::RectF(left,top+line+pad*.5f,right,top+line+pad*.5f+5*s);
+    GhUiFill(track, GH_ROLE_EDGE, 0);
+    if (transfer.percent > 0)
+        GhUiFill(D2D1::RectF(left,track.top,left + (right-left) * transfer.percent / 100.f,track.bottom),GH_ROLE_ACCENT,0);
+    const float col = (right-left) / 3.f, y = track.bottom + pad*.5f;
+    auto metric = [&](const wchar_t* label, const std::wstring& value, int i) {
+        const auto text = std::wstring(label) + L"  " + value;
+        GhUiTextDraw(text.c_str(), GH_TYPE_SMALL, D2D1::RectF(left+col*i,y,left+col*(i+1)-pad*.5f,y+line),GH_ROLE_TEXT);
+    };
+    metric(col < 350 * s ? L"Net" : L"Download", transfer.download, 0);
+    metric(L"Read", transfer.read, 1);
+    metric(L"Write", transfer.write, 2);
+}
+
 inline void GhUiGamePage(const GhUiModalVM& vm, GhTitleListing& listing,
-                         ghtitle::Scroll& scroll, const GhTitleVideo& video = {}, bool animate = false)
+                         ghtitle::Scroll& scroll, const GhTitleVideo& video = {}, bool animate = false,
+                         const GhTitleTransfer* transfer = nullptr)
 {
     const float s = g_ghUi.textScale;
     const float gap = 16.f * s, pad = 24.f * s;
     GhUiBackground(vm.heading.c_str());
     auto view = ghlayout_nexia::Frame();
     ghlayout_nexia::Footer(view, vm.hints, vm.hintCount);
+    if (transfer) GhDrawTitleTransfer(view, *transfer);
     if (GhUiW(view) < 1.f || GhUiH(view) < 1.f) return;
 
     const float width = GhUiW(view), viewport = GhUiH(view);
-    const float heroH = (std::max)(GhUiLineHeight(GH_TYPE_TITLE) * 1.9f,
+    float heroH = (std::max)(GhUiLineHeight(GH_TYPE_TITLE) * 1.9f,
                                    (std::min)(width / 3.15f, viewport * .46f));
+    if (transfer) heroH = (std::min)(heroH, viewport * .42f);
     const float left = view.left + pad, right = view.right - pad;
     const float innerW = (std::max)(1.f, right - left);
     const float headingH = GhUiLineHeight(GH_TYPE_ITEM);

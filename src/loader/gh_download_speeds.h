@@ -2,6 +2,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cwchar>
+#include <string>
 
 namespace ghdownload {
 
@@ -13,6 +15,28 @@ struct Speeds {
     bool ready = false;
     double downloadMbps = 0, readMBps = 0, writeMBps = 0;
 };
+
+// A fresh depot transfer verifies chunks in memory and can legitimately perform
+// no payload reads. Keep brief or tiny verify/resume reads visible in their own units.
+inline std::wstring DiskRate(double mbPerSecond)
+{
+    if (mbPerSecond <= 0) return L"Idle";
+    wchar_t text[40]{};
+    if (mbPerSecond < .001) std::swprintf(text, 40, L"%.0f B/s", mbPerSecond * 1e6);
+    else if (mbPerSecond < 1) std::swprintf(text, 40, L"%.1f kB/s", mbPerSecond * 1e3);
+    else std::swprintf(text, 40, L"%.1f MB/s", mbPerSecond);
+    return text;
+}
+
+inline std::wstring Amount(uint64_t bytes)
+{
+    wchar_t text[40]{};
+    if (bytes < 1000) std::swprintf(text, 40, L"%u B", static_cast<unsigned>(bytes));
+    else if (bytes < 1000000) std::swprintf(text, 40, L"%.1f kB", bytes / 1e3);
+    else if (bytes < 1000000000) std::swprintf(text, 40, L"%.1f MB", bytes / 1e6);
+    else std::swprintf(text, 40, L"%.2f GB", bytes / 1e9);
+    return text;
+}
 
 class SpeedMeter {
 public:
@@ -43,6 +67,17 @@ public:
                    (now.diskReadBytes - base.diskReadBytes) / divisor,
                    (now.diskWriteBytes - base.diskWriteBytes) / divisor};
         samples_[count_++] = now;
+    }
+
+    Speeds RatesAfterQuiet(uint64_t quietMs) const
+    {
+        if (!count_ || quietMs < sampleMs) return speeds_;
+        if (quietMs >= windowMs) return {true, 0, 0, 0};
+        auto meter = *this;
+        auto totals = latest_;
+        totals.elapsedMs += quietMs;
+        meter.Update(totals);
+        return meter.Rates();
     }
 
     const Counters& Latest() const { return latest_; }

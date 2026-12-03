@@ -43,10 +43,12 @@ int main() {
     std::string_view account;
     uint32_t app;
     const auto ticket = hash + "\n4294967295";
-    assert(ParseTicket(ticket, account, app) && account == hash && app == UINT32_MAX);
+    bool verify = false;
+    assert(ParseTicket(ticket + "\nverify", account, app, verify) && verify && account == hash && app == UINT32_MAX);
+    assert(ParseTicket(ticket, account, app, verify) && !verify && account == hash && app == UINT32_MAX);
     for (const char* invalid : {"", "0", "0001", "4294967296", "-9", "4\n", "7/1", " 1"})
-        assert(!ParseTicket(hash + "\n" + invalid, account, app));
-    assert(!ParseTicket(std::string(64, 'z') + "\n7", account, app));
+        assert(!ParseTicket(hash + "\n" + invalid, account, app, verify));
+    assert(!ParseTicket(std::string(64, 'z') + "\n7", account, app, verify));
 
     BackgroundDownload<int> transfer;
     std::promise<void> readyA, readyB, readyC, releaseA, releaseB, releaseC;

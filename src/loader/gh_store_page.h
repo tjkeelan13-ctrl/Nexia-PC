@@ -21,6 +21,69 @@ struct LuiTitleView {
     std::unique_ptr<ghstore::Movie> movie;
     std::shared_ptr<std::atomic<int>> browser;
 
+    std::shared_ptr<LuiTransferJob> transfer;
+    GhTitleTransfer tray;
+    ULONGLONG nextTransferRefresh = 0;
+    std::wstring transferAction, transferNote;
+    bool canStop = false;
+
+    bool Attach(const LauncherItem& it, uint32_t sourceApp) {
+        Refresh(it);
+        auto job = g_luiTransfer.Find(sourceApp);
+        if (!job || job->signedOut.load()) return false;
+        transfer = std::move(job);
+        nextTransferRefresh = 0;
+        return true;
+    }
+    void UpdateTransfer(GhUiModalVM& vm) {
+        const auto now = GetTickCount64();
+        if (now >= nextTransferRefresh) {
+            const auto [state, p] = transfer->Read();
+            using ghdownload::Result;
+            const bool active = state == Result::Queued || state == Result::Running;
+            const bool stopping = active && transfer->stop.load();
+            canStop = active && !stopping;
+            transferAction = active ? L"Continue in background" : L"Back to library";
+            switch (state) {
+                case Result::Queued: tray.phase = L"Queued"; break;
+                case Result::Running: tray.phase = p.phase.empty() ? L"Installing" : p.phase; break;
+                case Result::Installed: tray.phase = p.verify ? L"Files verified" : L"Installed"; break;
+                case Result::Stopped: tray.phase = L"Stopped"; break;
+                case Result::Failed: tray.phase = p.verify ? L"Verification failed" : L"Install failed"; break;
+            }
+            if (stopping) tray.phase = L"Stopping…";
+            if (state == Result::Failed || state == Result::Stopped)
+                transferAction = p.verify ? L"Retry verification" : L"Resume install";
+            tray.percent = state == Result::Installed ? 100 : std::clamp(p.percent, 0, 99);
+            tray.amount = std::to_wstring(tray.percent) + L"%";
+            if (p.ftot > 0) tray.amount += L"  ·  " + std::to_wstring(p.fdone) + L"/" + std::to_wstring(p.ftot) + L" files";
+            const auto rates = active ? LuiTransferRates(p) : ghdownload::Speeds{true,0,0,0};
+            const wchar_t* sample = p.hasTransferMetrics ? L"Measuring…" : L"Unavailable";
+            wchar_t network[48]{};
+            if (p.hasTransferMetrics && rates.ready)
+                swprintf(network, std::size(network), L"%.1f Mbps", rates.downloadMbps);
+            tray.download = *network ? network : sample;
+            tray.read = !p.hasDiskReadMetrics ? L"Unavailable" : rates.ready ? ghdownload::DiskRate(rates.readMBps) : sample;
+            tray.write = p.hasTransferMetrics && rates.ready ? ghdownload::DiskRate(rates.writeMBps) : sample;
+            transferNote.clear();
+            if (state == Result::Failed) transferNote = p.phase;
+            else if (p.hasTransferMetrics) {
+                const auto& totals = p.speeds.Latest();
+                transferNote = ghdownload::Amount(totals.networkBytes) + L" downloaded";
+                if (p.hasDiskReadMetrics) transferNote += L"  ·  " + ghdownload::Amount(totals.diskReadBytes) + L" read";
+                transferNote += L"  ·  " + ghdownload::Amount(totals.diskWriteBytes) + L" written";
+                if (active && p.eta >= 0) transferNote += L"  ·  " + LuiEtaText(p.eta);
+            }
+            nextTransferRefresh = now + 125;
+        }
+        vm.hasChip = false;
+        vm.choiceCount = vm.hintCount = 0;
+        vm.addChoice(transferAction.c_str());
+        vm.note.setElided(transferNote.c_str());
+        vm.addHint(GH_GLYPH_UPDOWN, L"Scroll");
+        if (canStop) vm.addHint(GH_GLYPH_X, L"Stop");
+        vm.addHint(GH_GLYPH_B, L"Back");
+    }
     void Refresh(const LauncherItem& it) {
         const bool store = strcmp(it.source, "custom") && ghstore::Owned(it.app);
         if (app != it.app || owned != store) {
@@ -98,6 +161,7 @@ struct LuiTitleView {
                 }
             }
         }
-        GhUiGamePage(vm, listing, scroll, video, true);
+        if (transfer) UpdateTransfer(vm);
+        GhUiGamePage(vm, listing, scroll, video, true, transfer ? &tray : nullptr);
     }
 };

@@ -7,6 +7,12 @@ static void Check(double value, double expected) { assert(std::abs(value - expec
 
 int main()
 {
+    assert(ghdownload::DiskRate(0) == L"Idle");
+    assert(ghdownload::DiskRate(.000184) == L"184 B/s");
+    assert(ghdownload::DiskRate(.0142) == L"14.2 kB/s");
+    assert(ghdownload::DiskRate(13.4) == L"13.4 MB/s");
+    assert(ghdownload::Amount(418) == L"418 B");
+    assert(ghdownload::Amount(3891230) == L"3.9 MB");
     ghdownload::SpeedMeter meter;
     ghdownload::Counters totals{100, 8000000, 5000000, 1000000};
     meter.Update(totals);
@@ -25,6 +31,9 @@ int main()
     Check(meter.Rates().downloadMbps, 8);
     Check(meter.Rates().readMBps, 2);
     Check(meter.Rates().writeMBps, 3);
+    Check(meter.RatesAfterQuiet(500).readMBps, 1);
+    Check(meter.RatesAfterQuiet(2000).readMBps, 0);
+    Check(meter.Rates().readMBps, 2); // Drawing a quiet interval leaves the provider samples untouched.
 
     // Lots of small input ticks still leave just a two-second rolling history.
     for (int i = 0; i < 800; ++i) {

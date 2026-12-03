@@ -15,7 +15,10 @@
 namespace ghdownload {
 enum class Result { Queued, Running, Installed, Stopped, Failed };
 
-inline bool ParseTicket(std::string_view text, std::string_view& account, uint32_t& app) {
+inline bool ParseTicket(std::string_view text, std::string_view& account, uint32_t& app, bool& verify) {
+    constexpr std::string_view suffix = "\nverify";
+    verify = text.ends_with(suffix);
+    if (verify) text.remove_suffix(suffix.size());
     if (text.size() < 66 || text.size() > 75 || text[64] != '\n') return false;
     account = text.substr(0, 64);
     if (account.find_first_not_of("0123456789abcdef") != account.npos || text[65] == '0') return false;
