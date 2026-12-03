@@ -382,7 +382,12 @@ static void PickFillRow(void*, int i, GhUiRow& out)
     // and does not draw a bar it would have to invent.
 }
 
-static GhUiListVM MakePickerFixture(unsigned dashboardVariant = 0)
+static unsigned FixtureDashboardVariant()
+{
+    return std::strcmp(GhThemeCurrent().layout, "nexia-console") == 0 ? 1u : 0u;
+}
+
+static GhUiListVM MakePickerFixture(unsigned dashboardVariant = FixtureDashboardVariant())
 {
     GhUiListVM vm;
     const GhDashboardLabels labels = GhDashboardLabelsFor(dashboardVariant, 0);
@@ -747,7 +752,7 @@ static GhUiProgressVM MakeProgressFixture()
 {
     GhUiProgressVM vm;
     vm.transferMetricsLayout = true;
-    vm.chrome.title.set(L"GREENHOUSE");
+    vm.chrome.title.set(GhDashboardLabelsFor(FixtureDashboardVariant(), 0).title);
     vm.chrome.statusDot  = true;
     vm.chrome.statusRole = GH_ROLE_ACCENT;
     vm.chrome.status.set(L"Downloading Half-Life 2");
@@ -783,7 +788,7 @@ static GhUiProgressVM MakeProgressBusyFixture()
 static GhUiQrVM MakeLoginFixture(const uint8_t* mods, int n)
 {
     GhUiQrVM vm;
-    vm.chrome.title.set(L"GREENHOUSE");
+    vm.chrome.title.set(GhDashboardLabelsFor(FixtureDashboardVariant(), 0).title);
     // Controls are hints, never a baked string: the glyph is a token so a theme
     // with keycaps draws caps and one without draws bare letters.
     vm.chrome.addHint(GH_GLYPH_A, L"Refresh the code");
@@ -801,7 +806,7 @@ static GhUiQrVM MakeLoginFixture(const uint8_t* mods, int n)
 static GhUiQrVM MakeQrNoCodeFixture()
 {
     GhUiQrVM vm;
-    vm.chrome.title.set(L"GREENHOUSE");
+    vm.chrome.title.set(GhDashboardLabelsFor(FixtureDashboardVariant(), 0).title);
     vm.chrome.addHint(GH_GLYPH_A, L"Turn off");
     vm.chrome.addHint(GH_GLYPH_B, L"Back");
     vm.heading.set(L"Manage from a browser");
@@ -814,7 +819,7 @@ static GhUiQrVM MakeQrNoCodeFixture()
 static GhUiMessageVM MakeStatusFixture()
 {
     GhUiMessageVM vm;
-    vm.chrome.title.set(L"GREENHOUSE");
+    vm.chrome.title.set(GhDashboardLabelsFor(FixtureDashboardVariant(), 0).title);
     vm.centered = true;
     vm.body.set(L"Asking Steam for your library\u2026");
     vm.bodyRole = GH_ROLE_TEXT_ON_BG;
