@@ -8,6 +8,7 @@
 - Closing a game page restores the selected title, library drawer, search query and grid position. Removing a game selects a nearby tile. Held buttons and old pointer positions no longer immediately move focus on return.
 - Automatic private reports now include launch checkpoints. Manual **Arm next launch** is disabled while automatic reporting is enabled. A sent Nexia report shows a matching inbox receipt. A separately confirmed upstream submission identifies its own destination.
 - Runtime setup repairs read-only partial files and damaged cached libraries when possible. A failed installation shows the stage that failed and can be retried without an unnecessary Steam process restart. [Steam startup and recovery](docs/steam/sign-in.md)
+- The launcher skips unreadable stack and register data when describing a crash. A Geometry Dash report from 0.1.2.21 pointed to the exception observer. The game's startup failure still needs a Series X retest. [Hardware findings](COMPATIBILITY.md#geometry-dash-launch-report)
 
 
 - The bundled Steam provider now builds identically under different checkout paths. CI independently rebuilds and compares the DLL before signing each experimental MSIX. The game-page, controller and Workshop changes shipped in the [0.1.2.19 release](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/v0.1.2.19).
