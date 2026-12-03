@@ -312,6 +312,38 @@ int main(int argc, char** argv)
         }
         CHECK(ghrepo::LoadState(c.stateDir).pkgs.empty());
     }
+    else if (mode == "steamrepair") {
+        ghrepo::Index idx;
+        if (!ghrepo::FetchIndex(c, idx, why)) { printf("index failed: %s\n", why.c_str()); return 1; }
+        constexpr const char* id = "steam-runtime";
+        CHECK(ghrepo::Install(c, idx, id, why));
+        const auto before = ghrepo::LoadState(c.stateDir);
+        const auto* first = ghrepo::FindInstalled(before, id);
+        if (!first || first->files.empty()) return 1;
+        const auto firstFile = first->files[0] + L"\\test.bin";
+        // Keep a file open with no sharing, as a mapped engine would. A
+        // same-version repair can publish a new tree without deleting this file.
+        HANDLE held = CreateFileW(firstFile.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(held != INVALID_HANDLE_VALUE);
+        CHECK(ghrepo::Install(c, idx, id, why));
+        const auto after = ghrepo::LoadState(c.stateDir);
+        const auto* next = ghrepo::FindInstalled(after, id);
+        if (!next || next->files.empty()) return 1;
+        CHECK(after.pkgs.size() == 1 && first->files[0] != next->files[0]);
+        CHECK(Exists(firstFile) && Exists(next->files[0] + L"\\test.bin"));
+        if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+        ghrepo::CleanOrphans(c);
+        CHECK(!Exists(firstFile) && Exists(next->files[0] + L"\\test.bin"));
+        // A failed state-file replacement retains the previous live tree.
+        HANDLE stateLock = CreateFileW((c.stateDir + L"installed.json").c_str(), GENERIC_READ,
+                                       FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(stateLock != INVALID_HANDLE_VALUE);
+        CHECK(!ghrepo::Install(c, idx, id, why));
+        if (stateLock != INVALID_HANDLE_VALUE) CloseHandle(stateLock);
+        const auto restored = ghrepo::LoadState(c.stateDir);
+        const auto* kept = ghrepo::FindInstalled(restored, id);
+        CHECK(kept && kept->files == next->files && Exists(next->files[0] + L"\\test.bin"));
+    }
     else if (mode == "rollback"){
         ghrepo::Index idx;
         CHECK(!ghrepo::FetchIndex(c, idx, why)); printf("  %s\n", why.c_str());

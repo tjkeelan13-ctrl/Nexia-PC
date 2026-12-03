@@ -1,12 +1,54 @@
 #pragma once
 #include "gh_addon_abi.h"
 #include "gh_nexia_config.h"
+#include <algorithm>
 #include <cstring>
+#include <vector>
 #include <cwchar>
 
 namespace ghsteamlib {
 
 inline constexpr wchar_t kAddonDirectory[] = L"addons\\steam\\";
+
+inline constexpr char kSteamPackage[] = "steam-runtime";
+
+// Historic repository IDs and the MSIX provider are different sources of the
+// same library capability. Only the canonical signed package installs a runtime.
+inline bool IsSteamPackage(std::string_view type, std::string_view id)
+{
+    return type == "addon" && (id == kSteamPackage || id == "steam" || id == "steam-library");
+}
+
+// Keep the canonical record's versions and install actions. The account
+// actions belong to the loaded library, which may be built into the MSIX.
+template <typename Row>
+int MergePackageRows(std::vector<Row>& rows, bool library, int signOutSlot)
+{
+    if (!library && std::none_of(rows.begin(), rows.end(),
+        [](const Row& row) { return IsSteamPackage(row.type, row.id); })) return -1;
+    rows.erase(std::remove_if(rows.begin(), rows.end(), [](const Row& row) {
+        return IsSteamPackage(row.type, row.id) && row.id != kSteamPackage;
+    }), rows.end());
+    auto row = std::find_if(rows.begin(), rows.end(), [](const Row& r) {
+        return r.type == "addon" && r.id == kSteamPackage;
+    });
+    if (row == rows.end()) {
+        rows.emplace_back(); row = rows.end() - 1;
+        row->type = "addon"; row->id = kSteamPackage;
+    }
+    row->name = "Steam"; row->steam = true; row->library = library; row->addon = signOutSlot;
+    return static_cast<int>(row - rows.begin());
+}
+
+enum class RuntimeRoute { Play, OfferInstall, RequireInstall, Restart };
+
+inline RuntimeRoute CheckPlay(bool steamGame, bool required, bool verified, bool mappedDifferent)
+{
+    if (!steamGame && !required) return RuntimeRoute::Play;
+    if (mappedDifferent) return RuntimeRoute::Restart;
+    if (verified) return RuntimeRoute::Play;
+    return required ? RuntimeRoute::RequireInstall : RuntimeRoute::OfferInstall;
+}
 
 // The Steam provider enumerates its signed-in account's owned app IDs. An
 // informational tile or another add-on's acquisition offer supplies no such evidence.

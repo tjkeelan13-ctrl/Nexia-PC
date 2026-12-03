@@ -1681,6 +1681,7 @@ static constexpr int kLuiAddonSlots = kLuiMaxInstalledAddons;
 #endif
 static LuiAddon g_luiAddons[kLuiAddonSlots];
 static int g_luiAddonN = 0;
+static unsigned g_luiSteamAccountGeneration = 0;   // launcher-thread sign-out invalidates mapped sessions
 
 static void LuiAddonLog(const char* s) { if (s) Diag(std::string(s)); }
 
@@ -2126,44 +2127,40 @@ static const struct { const wchar_t* name; const char* sha256; const char* sha25
     { L"steam.exe",         "1d2fbcc0402dc5a1f64b2e1d924e6e38e1dd76197c0246ddf89094fb86fda915", nullptr, true  },
 };
 
-// The folder holding a verified copy of all three, or empty. Hashed once per
-// process (~26 MB); tier0/vstdlib are steamclient64's static imports, which the
-// OS loader resolves from steamclient64's own folder, so all three are checked
-// together or none is used.
+// The mapper can ask for several dependencies during a game. Its directory is
+// published only after the current Play attempt has verified the complete set.
+static std::mutex g_luiRuntimeDirMu;
+static std::wstring g_luiRuntimeDir;
+static constexpr uint64_t kLuiMaxSteamModule = 64ull << 20;   // largest pinned file is under 32 MiB
+
 static std::wstring GhSteamRuntimeDir()
 {
-    static std::once_flag once; static std::wstring dir;
-    std::call_once(once, [] {
-        ghrepo::State st = ghrepo::LoadState(std::wstring(kLocalState) + L"gh_packages\\");
-        for (const ghrepo::Installed& p : st.pkgs) {
-            if (p.id != "steam-runtime" || p.files.empty()) continue;
-            std::wstring d = p.files[0]; if (d.empty() || d.back() != L'\\') d += L'\\';
-            int nok = 0;
-            for (const auto& pin : kSteamRuntimePin) {
-                std::vector<uint8_t> b;
-                std::string h = ReadWholeFile(d + pin.name, b, true) && !b.empty()
-                              ? ghrepo::Sha256Hex(b.data(), b.size()) : std::string("missing");
-                if (pin.opt && h == "missing") {   // an older add-on build: not an error
-                    Diag("STEAMRT " + p.version + " carries no " + ghrepo::Narrow(pin.name) + " (optional)");
-                    continue;
-                }
-                if (h != pin.sha256 && !(pin.sha256Alt && h == pin.sha256Alt)) {
-                    Diag("STEAMRT " + p.version + " REFUSED " + ghrepo::Narrow(pin.name) + " sha256=" +
-                         h.substr(0, 16) + " is not the pinned " + std::string(pin.sha256).substr(0, 16) +
-                         (pin.sha256Alt ? " (nor " + std::string(pin.sha256Alt).substr(0, 16) + ")" : ""));
-                    return;
-                }
-                if (pin.sha256Alt && h == pin.sha256Alt)
-                    Diag("STEAMRT " + ghrepo::Narrow(pin.name) + " is Valve's own file, unpatched -- it will be self-mapped");
-                ++nok;
-            }
-            dir = d;
-            Diag("STEAMRT " + p.version + " verified (" + std::to_string(nok) + " files) at " + ghrepo::Narrow(d));
-            return;
+    std::lock_guard<std::mutex> lock(g_luiRuntimeDirMu);
+    return g_luiRuntimeDir;
+}
+
+static std::wstring LuiVerifiedSteamDir(const ghrepo::Installed& p)
+{
+    if (p.files.empty() || p.files[0].empty()) return {};
+    std::wstring d = p.files[0]; if (d.back() != L'\\') d += L'\\';
+
+    for (const auto& pin : kSteamRuntimePin) {
+        const auto file = d + pin.name;
+        if (pin.opt && GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES &&
+            GetLastError() == ERROR_FILE_NOT_FOUND) continue;
+        std::vector<uint8_t> b;
+        std::string h = ghrepo::ReadFileAll(file, b, kLuiMaxSteamModule) && !b.empty()
+                      ? ghrepo::Sha256Hex(b.data(), b.size()) : std::string("missing");
+        if (h != pin.sha256 && !(pin.sha256Alt && h == pin.sha256Alt)) {
+            Diag("STEAMRT " + p.version + " REFUSED " + ghrepo::Narrow(pin.name) + " sha256=" +
+                 h.substr(0, 16) + " is not the pinned " + std::string(pin.sha256).substr(0, 16) +
+                 (pin.sha256Alt ? " (nor " + std::string(pin.sha256Alt).substr(0, 16) + ")" : ""));
+            return {};
         }
-        Diag("STEAMRT not installed -- the engine loads from the package, if it carries one");
-    });
-    return dir;
+        if (pin.sha256Alt && h == pin.sha256Alt)
+            Diag("STEAMRT " + ghrepo::Narrow(pin.name) + " is Valve's own file, unpatched -- it will be self-mapped");
+    }
+    return d;
 }
 
 // §44: records of the installed pack add-ons (the shader corpus), read last by the
@@ -2180,7 +2177,7 @@ static bool GhReadPackBlob(const std::wstring& wname, std::vector<uint8_t>& out,
         ghrepo::State st = ghrepo::LoadState(std::wstring(kLocalState) + L"gh_packages\\");
         for (const ghrepo::Installed& p : st.pkgs) {
             if (p.type != "addon" || p.files.empty()) continue;
-            std::wstring d = p.files[0]; if (d.empty() || d.back() != L'\\') d += L'\\';
+            std::wstring d = p.files[0]; if (d.back() != L'\\') d += L'\\';
             WIN32_FIND_DATAW fd;
             HANDLE f = FindFirstFileExW((d + L"*.ghpak").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
             if (f == INVALID_HANDLE_VALUE) continue;
@@ -2252,7 +2249,7 @@ static bool GhReadBundledBlob(const std::wstring& wname, std::vector<uint8_t>& o
 // SteamStub-wrapped game checks for with GetFileAttributes before it will start.
 static std::wstring GhSteamExePath()
 {
-    const std::wstring d = GhSteamRuntimeDir();        // hashes everything present, once
+    const std::wstring d = GhSteamRuntimeDir();
     if (d.empty()) return std::wstring();
     const std::wstring p = d + L"steam.exe";
     return GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES ? std::wstring() : p;
@@ -2446,35 +2443,43 @@ static bool LuiServiceProvided(const std::string& service)
     return false;
 }
 
-// #261: a file of the add-on that provides `service` (the Steam add-on's engine-
-// enabled steam_api64.dll), checked against the sha256 installed.json recorded at
-// install, as addon.dll is. Empty when there is none, it does not match, or the
-// record predates per-file hashes (loader 0.0.679.0): the caller keeps the
-// package's inert copy and the engine stays down.
-static std::wstring LuiServiceFile(const std::string& service, const wchar_t* file)
+// Resolve the signed install record on *each* Play. The full package may have
+// been installed or removed while the bundled library DLL was already resident.
+struct LuiSteamRuntime {
+    std::wstring dir, shim;
+    bool installed = false;
+};
+
+static LuiSteamRuntime LuiCheckSteamRuntime()
 {
-    size_t n = 0; LuiSources(n);
-    for (int k = 0; k < g_luiAddonN; ++k) {
-        const LuiAddon& a = g_luiAddons[k];
-        if (!a.api.service || service != a.api.service) continue;
-        const std::string name = ghrepo::Narrow(file);
-        ghrepo::State st = ghrepo::LoadState(LuiRepoConfig().stateDir);
-        const ghrepo::Installed* p = ghrepo::FindInstalled(st, a.pkg);
-        const std::string want = p ? ghrepo::InstalledSha(*p, name) : std::string();
-        if (want.empty()) { Diag("ADDON " + a.pkg + " has no recorded " + name + " -- not used"); return std::wstring(); }
-        std::vector<uint8_t> b;
-        const std::wstring path = a.dir + file;
-        const std::string h = ReadWholeFile(path, b, true) && !b.empty()
-                            ? ghrepo::Sha256Hex(b.data(), b.size()) : std::string("missing");
-        if (h != want) {
-            Diag("ADDON " + a.pkg + " " + name + " REFUSED sha256=" + h.substr(0, 16) +
-                 " is not the installed " + want.substr(0, 16));
-            return std::wstring();
+    const auto st = ghrepo::LoadState(LuiRepoConfig().stateDir);
+    const auto* runtime = ghrepo::FindInstalled(st, ghsteamlib::kSteamPackage);
+    if (!runtime || runtime->type != "addon") return {};
+    auto dir = LuiVerifiedSteamDir(*runtime);
+    if (dir.empty()) return {{}, {}, true};
+    const auto* engine = runtime;
+    // Older setups paired a data-only runtime with a registered engine provider.
+    if (ghrepo::InstalledSha(*engine, "steam_api64.dll").empty()) {
+        for (int i = 0; i < g_luiAddonN; ++i) {
+            const auto& a = g_luiAddons[i];
+            if (!a.api.service || strcmp(a.api.service, "steam-runtime")) continue;
+            engine = ghrepo::FindInstalled(st, a.pkg);
+            break;
         }
-        Diag("ADDON " + a.pkg + " " + name + " verified sha256=" + h.substr(0, 16));
-        return path;
     }
-    return std::wstring();
+    if (!engine || engine->files.empty() || engine->files[0].empty()) return {{}, {}, true};
+    const auto want = ghrepo::InstalledSha(*engine, "steam_api64.dll");
+    if (want.empty()) return {{}, {}, true};
+    std::wstring shim = engine->files[0];
+    if (shim.back() != L'\\') shim += L'\\';
+    shim += L"steam_api64.dll";
+    std::vector<uint8_t> bytes;
+    if (!ghrepo::ReadFileAll(shim, bytes, kLuiMaxSteamModule) || bytes.empty() ||
+        ghrepo::Sha256Hex(bytes.data(), bytes.size()) != want) {
+        Diag("STEAMRT Play refused engine file with missing bytes or mismatched hash");
+        return {{}, {}, true};
+    }
+    return {std::move(dir), std::move(shim), true};
 }
 
 static std::wstring LuiServiceLabel(const std::string& service)
@@ -2517,7 +2522,7 @@ static std::vector<LauncherItem> LuiEnumerate()
         const GhTitle* t = LuiTitleFor(it);
         if (!t) continue;
         for (const std::string& svc : t->services) {
-            if (LuiServiceProvided(svc)) continue;
+            if (svc == ghsteamlib::kSteamPackage || LuiServiceProvided(svc)) continue;
             it.blocked = L"needs the " + LuiServiceLabel(svc) + L" add-on";
             it.sub = L"needs " + LuiServiceLabel(svc) + L" add-on";
             Diag("LAUNCHER blocked '" + LuiNarrow(it.display) + "' title=" + t->id +
@@ -2594,7 +2599,7 @@ static uint64_t LauncherEngineWait(int timeoutSec)
         PollGamepadOnUi();
         PollSyntheticPad();
         if (uint64_t sid = g_ghLoginSteamID()) {
-            Diag("LAUNCHER steam engine signed in sid=" + std::to_string(sid) + " after " +
+            Diag("LAUNCHER steam engine signed in after " +
                  std::to_string(GetTickCount() - start) + " ms");
             return sid;
         }
@@ -4265,7 +4270,8 @@ static void LuiShaderBakeStop()
 
 struct LuiPkgRow {
     std::string id, type, name, inst, repo; uint64_t instV = 0, repoV = 0;
-    bool bundled = false;    // built into the launcher, excluded from package mutations
+    bool steam = false;      // one product row for the library and signed runtime
+    bool library = false;    // library provider available in this process
     int addon = -1;          // g_luiAddons index of this package's loaded add-on when it can sign out
     std::wstring account;    // the account its saved sign-in belongs to (empty = none saved)
 };
@@ -4307,11 +4313,13 @@ static void LuiPkgFillRow(void* ctx, int index, GhUiRow& out)
     // "not in repository" named our data structure. What the row means to the
     // person reading it is that this one is on the console but is not on offer
     // any more -- so it stays installed, and there is nothing to update to.
-    if (r.bundled)                 st = L"included with launcher";
+    if (r.steam && r.inst.empty())
+        st = r.repo.empty() ? L"runtime unavailable" : L"install game runtime";
     else if (r.repo.empty())       st = L"installed " + ghrepo::Widen(r.inst) + L" · no longer offered";
     else if (r.inst.empty())       st = L"available " + ghrepo::Widen(r.repo);
     else if (r.repoV > r.instV)    st = L"update " + ghrepo::Widen(r.inst) + L" → " + ghrepo::Widen(r.repo);
     else                           st = L"installed " + ghrepo::Widen(r.inst);
+    if (r.steam && r.library) st = L"library ready · " + st;
     if (!r.account.empty()) st = L"signed in · " + r.account + L"   " + st;
     out.right.setElided(st.c_str());
 }
@@ -4355,9 +4363,12 @@ static void LuiDrawPackages(const std::vector<LuiPkgRow>& rows, int sel, const s
     vm.emptyText.set(L"Nothing to install");
     vm.emptySub.set(L"Nothing is installed on this console, and there is nothing on offer yet.");
 
-    if (!(sel >= 0 && sel < total && rows[sel].bundled)) {
-        vm.chrome.addHint(GH_GLYPH_A, L"Install / update");
-        vm.chrome.addHint(GH_GLYPH_X, L"Remove");
+    if (sel >= 0 && sel < total) {
+        const auto& row = rows[sel];
+        if (!row.repo.empty())
+            vm.chrome.addHint(GH_GLYPH_A, !row.steam ? L"Install / update" : row.inst.empty()
+                              ? L"Install runtime" : row.repoV == row.instV ? L"Repair runtime" : L"Update runtime");
+        if (!row.inst.empty()) vm.chrome.addHint(GH_GLYPH_X, row.steam ? L"Remove runtime" : L"Remove");
     }
     vm.chrome.addHint(GH_GLYPH_Y, L"Refresh");
     if (ask.empty())
@@ -4733,9 +4744,9 @@ static bool LuiShaderBakeGate(const std::wstring& guest)
 }
 
 // The Packages page. Returns when the user presses B.
-static void LauncherPackages()
+static bool LauncherPackages(bool forSteamPlay = false)
 {
-    if (!LuiInit()) return;
+    if (!LuiInit()) return false;
     struct Job {
         std::atomic<bool> done{true};
         volatile LONG cancel = 0; volatile LONG64 pd = 0, pt = 0;
@@ -4769,14 +4780,17 @@ static void LauncherPackages()
             LuiPkgRow r; r.id = p.id; r.type = p.type; r.inst = p.version; r.instV = p.ver;
             rows.push_back(r);
         }
-        for (int k = 0; k < g_luiAddonN; ++k) {
-            if (!g_luiAddons[k].bundled) continue;
-            LuiPkgRow r;
-            r.bundled = true; r.name = "Steam library"; r.addon = k;
-            rows.push_back(r);
-        }
-        for (auto& r : rows) {   // #262: who is signed in, for the row and the Sign out button
-            if (!r.bundled) r.addon = r.inst.empty() ? -1 : LuiAddonSignOutFor(r.id);
+        // A single product row owns both the signed runtime's install/update
+        // actions and the active account's sign-out action, even when offline.
+        int steamSource = -1;
+        for (int k = 0; k < g_luiAddonN; ++k)
+            if (!strcmp(g_luiAddons[k].api.id, "steam")) steamSource = k;
+        const int accountSlot = steamSource >= 0 && GH_ADDON_HAS(&g_luiAddons[steamSource].api, account) &&
+                                GH_ADDON_HAS(&g_luiAddons[steamSource].api, signOut) ? steamSource : -1;
+        const int steamRow = ghsteamlib::MergePackageRows(rows, steamSource >= 0, accountSlot);
+        if (forSteamPlay && steamRow >= 0) sel = steamRow;
+        for (auto& r : rows) {
+            if (!r.steam) r.addon = r.inst.empty() ? -1 : LuiAddonSignOutFor(r.id);
             if (r.addon < 0) continue;
             wchar_t acct[128] = {};
             const uint32_t n = g_luiAddons[r.addon].api.account(acct, 128);
@@ -4866,8 +4880,9 @@ static void LauncherPackages()
                         status = (was == kInstall ? L"Installed " : L"Removed ") + ghrepo::Widen(shown) +
                                  // Add-ons are loaded once, at start-up: Steam's sign-in
                                  // code appears only after a restart, and nothing else said so.
-                                 ((title || (addon && was == kInstall)) ? L" \u00B7 applies the next time Greenhouse starts" : L"");
+                                 ((title || (addon && target != ghsteamlib::kSteamPackage && was == kInstall)) ? L" \u00B7 applies the next time Greenhouse starts" : L"");
                         if (haveIdx) g_repoUpdates = ghrepo::CountUpdates(ghrepo::LoadState(cfg.stateDir), idx);
+                        if (forSteamPlay && was == kInstall && target == ghsteamlib::kSteamPackage) return true;
                     }
                 }
                 buildRows();
@@ -4888,6 +4903,7 @@ static void LauncherPackages()
                 const int rc = k >= 0 ? g_luiAddons[k].api.signOut() : 0;
                 if (rc) {
                     g_luiAddons[k].signedIn = false;
+                    if (!strcmp(g_luiAddons[k].api.id, "steam")) ++g_luiSteamAccountGeneration;
                     g_remSignedIn = std::any_of(g_luiAddons, g_luiAddons + g_luiAddonN,
                                                 [](const LuiAddon& a) { return a.signedIn; });
                 }
@@ -4916,7 +4932,7 @@ static void LauncherPackages()
         const int n = (int)rows.size();
         if ((pressed & XINPUT_GAMEPAD_DPAD_UP) && sel > 0) --sel;
         if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) && sel < n - 1) ++sel;
-        if (pressed & XINPUT_GAMEPAD_B) { Diag("REPO page closed"); return; }
+        if (pressed & XINPUT_GAMEPAD_B) { Diag("REPO page closed"); return false; }
         if (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) {
             bool& enabled = LuiSteamFastDownloadsSetting();
             bad = !ghrepo::WriteFileAtomic(std::wstring(kLocalState) + kSteamFastDownloadsFile,
@@ -4946,6 +4962,138 @@ static void LauncherPackages()
         }
         LuiDrawPackages(rows, sel, status, bad, L"", -1, L"");
         LuiPresent(); Sleep(16);
+    }
+}
+
+// A guest can enter from Home, the library, a saved launch marker, or recovery.
+// All routes reach this check immediately before handing the game to the loader.
+static bool LuiSteamBeforePlay(const std::wstring& guest, std::wstring& loginStatus)
+{
+    if (g_customRun) return true;
+    const GhTitle* title = GhTitleForGuest(guest);
+    const bool required = title && std::find(title->services.begin(), title->services.end(),
+                                             ghsteamlib::kSteamPackage) != title->services.end();
+    const bool steam = GhTitleAppFor(guest) || (title && title->steamAppId);
+    if (!steam && !required) return true;
+    using ghsteamlib::RuntimeRoute;
+    static std::wstring activeShim, activeDir;
+    static unsigned activeAccountGeneration = 0;
+    for (;;) {
+        if (!LuiInit()) return false;
+        LuiDrawStatus(L"Checking Steam runtime…"); LuiPresent();
+        LuiSteamRuntime runtime;
+        {
+            std::lock_guard<std::mutex> lock(g_repoInstallMu);
+            runtime = LuiCheckSteamRuntime();
+        }
+        std::wstring shim = runtime.shim.empty() ? g_launcherPkgGuest + L"steam_api64.dll" : runtime.shim;
+#if !defined(GH_RELEASE) && !defined(GH_PACKAGED_STEAM_LIBRARY)
+        const std::wstring overlay = std::wstring(kLocalState) + L"ovl\\steam_api64.dll";
+        if (GetFileAttributesW(overlay.c_str()) != INVALID_FILE_ATTRIBUTES) shim = overlay;
+#endif
+        // Module identity is process-wide. An update or removal cannot replace
+        // an already mapped engine safely. Re-enter through the same Play gate.
+        bool changed = !activeShim.empty() &&
+                       (_wcsicmp(activeShim.c_str(), shim.c_str()) || activeDir != runtime.dir ||
+                        activeAccountGeneration != g_luiSteamAccountGeneration);
+        if (activeShim.empty()) {
+            if (HMODULE mapped = GetModuleHandleW(L"steam_api64.dll")) {
+                wchar_t previous[32768];
+                const DWORD n = GetModuleFileNameW(mapped, previous, 32768);
+                changed = !n || n >= 32768 || _wcsicmp(previous, shim.c_str());
+            }
+        }
+        const auto route = ghsteamlib::CheckPlay(steam, required, !runtime.shim.empty(), changed);
+        if (route != RuntimeRoute::Play) {
+            GhUiModalVM vm;
+            vm.overPage = false;
+            vm.heading.set(L"Steam game runtime");
+            vm.body.set(route == RuntimeRoute::Restart ? L"Restart Nexia PC to apply the current Steam runtime and account."
+                        : runtime.installed ? L"The installed Steam runtime needs repair."
+                        : required ? L"This game needs the Steam runtime."
+                                   : L"The Steam runtime is unavailable. This game may support offline play.");
+            vm.note.set(route == RuntimeRoute::Restart ? L"Restarting closes this session and interrupts active downloads."
+                        : runtime.installed ? L"Choose Repair runtime on the Steam package."
+                                            : L"Open Steam in Packages to install the runtime.");
+            vm.addChoice(route == RuntimeRoute::Restart ? L"A  Restart Nexia PC" : L"A  Open Steam package");
+            if (route == RuntimeRoute::OfferInstall) vm.addChoice(L"X  Play without runtime");
+            vm.addChoice(L"B  Back");
+            WORD prev = 0xffff;
+            bool recheck = false;
+            for (;;) {
+                g_lui.dc->BeginDraw(); GhUiPageModal(vm); g_lui.dc->EndDraw(); LuiPresent();
+                const WORD key = LuiPadPressed(prev);
+                if (key & XINPUT_GAMEPAD_B) return false;
+                if (key & XINPUT_GAMEPAD_A) {
+                    if (route == RuntimeRoute::Restart) {
+                        if (GhLaunchMarkerWrite(guest, GhTitleAppFor(guest))) {
+                            try {
+                                CoreApplication::RequestRestartAsync(L"");
+                                const auto start = GetTickCount64();
+                                while (GetTickCount64() - start < 8000) {
+                                    if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+                                    Sleep(30);
+                                }
+                            } catch (...) {}
+                            DeleteFileW(GhLaunchMarkerPath().c_str());
+                        }
+                        vm.note.set(L"Close and reopen Nexia PC, then select Play.");
+                        prev = 0xffff;
+                        continue;
+                    }
+                    if (!LauncherPackages(true)) return false;
+                    recheck = true;
+                    break;
+                }
+                if ((key & XINPUT_GAMEPAD_X) && route == RuntimeRoute::OfferInstall) break;
+                Sleep(16);
+            }
+            if (recheck) continue;
+        }
+        if (!activeShim.empty()) return true;
+#ifdef GH_PLAY_TRANSFER_METADATA_GATE
+        if (!runtime.shim.empty() && !LuiWaitForTransferMetadata()) return false;
+#endif
+        // Publish before loading so the engine's dependency lookups use this
+        // attempt's verified files. Failed loading leaves no runtime capability.
+        {
+            std::lock_guard<std::mutex> lock(g_luiRuntimeDirMu);
+            g_luiRuntimeDir = runtime.dir;
+        }
+        g_ghSteamRuntimeProvided = !runtime.shim.empty();
+        HMODULE mod = LoadLibraryExW(shim.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        if (!mod) {
+            const DWORD error = GetLastError();
+            g_ghSteamRuntimeProvided = false;
+            { std::lock_guard<std::mutex> lock(g_luiRuntimeDirMu); g_luiRuntimeDir.clear(); }
+            Diag("STEAMRT failed to load game shim err=" + std::to_string(error));
+            GhRecordDiagnostic(ghdiag::Cause::LaunchRefused);
+            GhUiModalVM vm;
+            vm.overPage = false;
+            vm.heading.set(L"Steam could not start");
+            vm.body.set(L"Reopen Nexia PC and check the Steam package.");
+            vm.addChoice(L"B  Back");
+            WORD prev = 0xffff;
+            do {
+                g_lui.dc->BeginDraw(); GhUiPageModal(vm); g_lui.dc->EndDraw(); LuiPresent(); Sleep(16);
+            } while (!(LuiPadPressed(prev) & XINPUT_GAMEPAD_B));
+            return false;
+        }
+        activeShim = shim; activeDir = runtime.dir; activeAccountGeneration = g_luiSteamAccountGeneration;
+        PatchModuleForGuest(mod, "steam_api64.dll");
+        GhResolveOverlayExports(mod);
+        if (g_ghSteamRuntimeProvided && !GhEngineOff() &&
+            GetFileAttributesW((std::wstring(kLocalState) + L"gh_cred.txt").c_str()) != INVALID_FILE_ATTRIBUTES) {
+            g_ghLoginSteamID = (uint64_t(*)())GetProcAddress(mod, "GhLoginSteamID");
+            g_ghLoginDone = (bool(*)())GetProcAddress(mod, "GhLoginDone");
+            auto startLogin = (void(*)())GetProcAddress(mod, "GhStartQrLoginAsync");
+            if (startLogin && g_ghLoginSteamID) {
+                DeleteFileW((std::wstring(kLocalState) + L"gh_qr_url.txt").c_str());
+                startLogin();
+                if (!LauncherEngineWait(90)) loginStatus += L" · Steam offline";
+            }
+        }
+        return true;
     }
 }
 

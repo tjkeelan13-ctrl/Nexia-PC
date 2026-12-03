@@ -26,6 +26,36 @@ static GhAddonApi makeProvider() {
     return api;
 }
 
+static void checkSteamPackagesAndPlay() {
+    using namespace ghsteamlib;
+    struct Row {
+        std::string id{}, type{}, name{}, inst{}, repo{};
+        bool steam{}, library{};
+        int addon = -1;
+    };
+    std::vector<Row> rows;
+    assert(MergePackageRows(rows, false, -1) == -1 && rows.empty());
+    assert(MergePackageRows(rows, true, 2) == 0);
+    assert(rows.size() == 1 && rows[0].name == "Steam" && rows[0].addon == 2);
+    assert(rows[0].id == "steam-runtime" && rows[0].library && rows[0].inst.empty());
+    rows = {{"other", "addon", "Other"}, {"steam", "addon"}, {"steam-runtime", "addon", "Runtime", "1", "2"},
+            {"steam-library", "addon"}, {"steam", "theme", "Keep"}};
+    assert(MergePackageRows(rows, true, 1) == 1 && rows.size() == 3);
+    const auto& unified = rows[1];
+    assert(unified.steam && unified.library && unified.addon == 1 && unified.name == "Steam");
+    assert(unified.inst == "1" && unified.repo == "2");
+    assert(rows[2].name == "Keep" && !rows[2].steam);
+    assert(MergePackageRows(rows, false, -1) == 1 && !rows[1].library && rows[1].addon == -1);
+    assert(CheckPlay(false, false, false, false) == RuntimeRoute::Play);
+    assert(CheckPlay(true, false, false, false) == RuntimeRoute::OfferInstall);
+    assert(CheckPlay(true, true, false, false) == RuntimeRoute::RequireInstall);
+    assert(CheckPlay(false, true, false, false) == RuntimeRoute::RequireInstall);
+    assert(CheckPlay(true, true, true, false) == RuntimeRoute::Play);
+    assert(CheckPlay(true, false, true, false) == RuntimeRoute::Play);
+    assert(CheckPlay(true, true, true, true) == RuntimeRoute::Restart);
+    assert(CheckPlay(true, false, false, true) == RuntimeRoute::Restart);
+}
+
 static void checkProviderSelection() {
     using namespace ghsteamlib;
     const auto provider = makeProvider();
@@ -179,6 +209,7 @@ static int pressB(const wchar_t* title, const uint8_t* modules, int size,
 
 int wmain(int argc, wchar_t** argv) {
     checkLibraryMembership();
+    checkSteamPackagesAndPlay();
     checkProviderSelection();
     checkGameTransfers();
     checkSavedLoginResults();
@@ -233,6 +264,7 @@ int wmain(int argc, wchar_t** argv) {
 #else
 int main() {
     checkLibraryMembership();
+    checkSteamPackagesAndPlay();
     checkProviderSelection();
     checkGameTransfers();
     checkSavedLoginResults();
