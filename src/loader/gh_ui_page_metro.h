@@ -212,20 +212,6 @@ inline void Page(const GhDashboardPageContext& vm)
     Hint(x, bar, fs, L"B", vm.metro->Hub() == GhMetroHub::Home ? L"Library" : L"Home", 0x8E3F3E, 110.f);
     Hint(x, bar, fs, L"LB/RB", L"Switch hub", 0x395B70, 165.f);
 }
-inline GhDashboardAction Click(GhMetroMenu& menu,float x,float y)
-{
-    const auto f = Frame();
-    for (int i=0;i<3;++i) if (f.tabs[i].Contains(x,y)) {
-        menu.SelectHub(static_cast<GhMetroHub>(i),false);
-        return GhDashboardAction::None;
-    }
-    const auto board=menu.Board();
-    for (int i=0;i<board.count;++i) if (f.Tile(board.tiles[i]).Contains(x,y)) {
-        menu.SelectTile(board.tiles[i]);
-        return menu.Focus();
-    }
-    return GhDashboardAction::None;
-}
 } // namespace ghmetro
 
 inline void GhMetroPage(const GhDashboardPageContext& vm) { ghmetro::Page(vm); }

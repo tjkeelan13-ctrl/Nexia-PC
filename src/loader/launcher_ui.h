@@ -9865,7 +9865,8 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             metroShoulders = pad.connected ? shoulders : 0xFFFF;
             GhDashboardAction action;
             if (mosaic && g_ghUiClickSerial != clickBeforeEvents) {
-                action = ghmetro::Click(metro, g_ghUiClickX*g_ghUi.canvasW, g_ghUiClickY*g_ghUi.canvasH);
+                action = GhMetroClick(metro, ghmetro::Frame(), g_ghUiClickX * g_ghUi.canvasW,
+                                      g_ghUiClickY * g_ghUi.canvasH);
             } else if (mosaic && (tabPress == XINPUT_GAMEPAD_LEFT_SHOULDER || tabPress == XINPUT_GAMEPAD_RIGHT_SHOULDER)) {
                 metro.StepHub(tabPress == XINPUT_GAMEPAD_LEFT_SHOULDER ? -1 : 1);
                 action = GhDashboardAction::None;
