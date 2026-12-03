@@ -1,0 +1,24 @@
+<Page x:Class="Nexia.DiscordResearch.MainPage"
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#102337">
+  <Grid Margin="48,28" XYFocusKeyboardNavigation="Enabled">
+    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+    <TextBlock Text="Nexia PC Browser Lab" FontSize="28" FontWeight="SemiBold" />
+    <Grid Grid.Row="1">
+      <StackPanel x:Name="Hub" VerticalAlignment="Center" HorizontalAlignment="Center" Width="500" Spacing="12">
+        <TextBlock Text="Choose a foreground test" FontSize="30" Margin="0,0,0,8" />
+        <Button x:Name="Discord" Content="Open Discord" Click="OpenDiscord" HorizontalAlignment="Stretch" />
+        <Button x:Name="Headset" Content="Headset check" Click="OpenHeadset" HorizontalAlignment="Stretch" />
+        <Button x:Name="Video" Content="Video and screen sharing check" Click="OpenVideo" HorizontalAlignment="Stretch" />
+        <Button x:Name="ClearSignIn" Content="Clear Discord sign-in on this console" Click="ConfirmClear" HorizontalAlignment="Stretch" />
+        <Button Content="Exit lab" Click="ExitLab" HorizontalAlignment="Stretch" />
+      </StackPanel>
+      <Grid x:Name="BrowserPanel" Visibility="Collapsed">
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+        <Button x:Name="Back" Content="B  ·  Return to tests" Click="BackToHub" Margin="0,4,0,8" />
+        <Grid x:Name="Surface" Grid.Row="1" />
+      </Grid>
+    </Grid>
+    <TextBlock x:Name="Notice" Grid.Row="2" Margin="0,8,0,0" FontSize="15" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+  </Grid>
+</Page>

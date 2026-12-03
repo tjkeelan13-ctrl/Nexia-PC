@@ -1,0 +1,2 @@
+# Keep the signed browser fixtures byte-identical on Windows and Linux.
+*.html text eol=lf
