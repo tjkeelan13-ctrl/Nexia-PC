@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Headset check · Nexia PC research</title>
+<style>
+  :root { color-scheme: dark; font: clamp(18px, 1.85vw, 26px)/1.45 "Segoe UI", sans-serif; color: #eaf4ff; background: #101c2b; }
+  body { max-width: 32rem; margin: 0 auto; padding: min(4vh, 2rem) 6vw; }
+  h1 { font-size: 2.15rem; margin: 0; } h2 { font-size: 1.1rem; margin: 1.25rem 0 .3rem; }
+  p { margin: .45rem 0; } .secondary, dt { color: #c1cede; }
+  .controls { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1.1rem 0 .6rem; }
+  button { font: inherit; padding: .42rem 1rem; border: 1px solid #69a8d6; border-radius: .25rem; background: #164975; color: white; }
+  button[aria-disabled="true"] { background: #283443; color: #b7c2cf; border-color: #687889; }
+  button:focus-visible { outline: 3px solid #9de5ff; outline-offset: 3px; }
+  meter { width: 100%; height: 1.05rem; accent-color: #72d6c4; }
+  dl { display: grid; grid-template-columns: 1fr auto; margin: 0; }
+  dt, dd { margin: 0; padding: .25rem 0; border-bottom: 1px solid #394958; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Headset check</h1>
+  <p>Select Start, then speak into the default microphone. Audio stays in memory until you stop or leave.</p>
+  <div class="controls">
+    <button id="start" autofocus>Start</button><button id="stop" aria-disabled="true">Stop</button>
+  </div>
+  <p class="secondary">Tab or D-pad to choose. Enter or A to select. B or Escape to stop.</p>
+  <h2><label for="level">Microphone level</label></h2>
+  <meter id="level" min="0" max="100" value="0"></meter>
+  <p id="status" role="status">Ready.</p>
+  <h2>Browser capabilities</h2>
+  <dl><dt>WebRTC peer connection</dt><dd id="rtc"></dd><dt>Opus receive capability</dt><dd id="opus"></dd></dl>
+</main>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const startButton = el('start'), stopButton = el('stop'), level = el('level'), status = el('status');
+const Audio = window.AudioContext || window.webkitAudioContext;
+const micIssue = !window.isSecureContext ? 'Microphone access needs a secure origin such as localhost or a trusted HTTPS host.' :
+  !navigator.mediaDevices?.getUserMedia || !Audio ? 'Microphone capture or Web Audio is unavailable in this host.' : '';
+let session = null, timer = 0, previousPads = new Map();
+
+el('rtc').textContent = typeof window.RTCPeerConnection === 'function' ? 'Available' : 'Unavailable';
+let codecs;
+try { codecs = window.RTCRtpReceiver?.getCapabilities?.('audio')?.codecs; } catch {}
+el('opus').textContent = Array.isArray(codecs) ?
+  (codecs.some(c => String(c.mimeType).toLowerCase() === 'audio/opus') ? 'Advertised' : 'Absent') : 'Unreported';
+
+function buttons() {
+  // Keep focus on the selected action when the host delivers both a native
+  // activation and a Gamepad A press. Start and Stop are each idempotent.
+  startButton.setAttribute('aria-disabled', String(Boolean(session || micIssue)));
+  stopButton.setAttribute('aria-disabled', String(!session));
+}
+function stop(msg = 'Stopped.') {
+  const old = session;
+  if (!old) return;
+  session = null;
+  old.stream?.getTracks().forEach(t => t.stop());
+  old.source?.disconnect();
+  if (old.audio && old.audio.state !== 'closed') old.audio.close().catch(() => {});
+  level.value = 0;
+  status.textContent = msg;
+  buttons();
+}
+async function start() {
+  if (session || micIssue) return;
+  const current = session = {};
+  buttons();
+  status.textContent = 'Waiting for microphone access…';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio: true, video: false});
+    if (current !== session) { stream.getTracks().forEach(t => t.stop()); return; }
+    current.stream = stream;
+    const track = stream.getAudioTracks()[0];
+    if (!track || track.readyState === 'ended') { stop('Microphone disconnected.'); return; }
+    track.addEventListener('ended', () => { if (current === session) stop('Microphone disconnected.'); }, {once: true});
+    current.audio = new Audio();
+    current.source = current.audio.createMediaStreamSource(stream);
+    current.analyser = current.audio.createAnalyser();
+    current.analyser.fftSize = 1024;
+    current.samples = new Uint8Array(current.analyser.fftSize);
+    current.source.connect(current.analyser);
+    await current.audio.resume();
+    if (current === session) status.textContent = 'Listening to the default microphone.';
+  } catch (e) {
+    if (current === session) stop(e?.name === 'NotAllowedError' ? 'Microphone permission denied.' :
+      e?.name === 'NotFoundError' ? 'No microphone available.' : 'Audio capture could not start.');
+  }
+}
+
+function tick() {
+  const s = session;
+  if (s?.analyser && s.audio.state === 'running') {
+    s.analyser.getByteTimeDomainData(s.samples);
+    let sum = 0;
+    for (const sample of s.samples) sum += ((sample - 128) / 128) ** 2;
+    // Map RMS in the -60 dBFS .. 0 dBFS range to the visible meter.
+    level.value = Math.max(0, Math.min(100, 100 + (100 / 60) * 10 * Math.log10(sum / s.samples.length || 1e-6)));
+  }
+  let pads;
+  try { pads = navigator.getGamepads?.(); } catch { return; }
+  const next = new Map(), pressed = new Set();
+  for (let slot = 0; slot < (pads?.length || 0); slot++) {
+    const pad = pads[slot];
+    if (!pad?.connected || pad.mapping !== 'standard') continue;
+    const before = previousPads.get(slot), down = new Set();
+    for (const i of [0, 1, 14, 15]) {
+      if (!pad.buttons[i]?.pressed) continue;
+      down.add(i);
+      if (before && !before.has(i)) pressed.add(i);
+    }
+    // The initial snapshot seeds this slot. A held button on opening or
+    // reconnecting only becomes an action after release and a fresh press.
+    next.set(slot, down);
+  }
+  previousPads = next;
+  if (pressed.has(14)) startButton.focus();
+  if (pressed.has(15)) stopButton.focus();
+  if (pressed.has(1)) stop();
+  else if (pressed.has(0)) (document.activeElement === stopButton ? stopButton : startButton).click();
+}
+startButton.onclick = start;
+stopButton.onclick = () => stop();
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') stop();
+  else if (e.key === 'ArrowLeft') startButton.focus();
+  else if (e.key === 'ArrowRight') stopButton.focus();
+  else return;
+  e.preventDefault();
+});
+for (const event of ['gamepadconnected','gamepaddisconnected'])
+  window.addEventListener(event, e => previousPads.delete(e.gamepad.index));
+function pause() { clearInterval(timer); timer = 0; previousPads.clear(); stop(); }
+function wake() { if (!document.hidden && !timer) timer = setInterval(tick, 80); }
+document.addEventListener('visibilitychange', () => document.hidden ? pause() : wake());
+window.addEventListener('pagehide', pause);
+window.addEventListener('pageshow', wake);
+if (micIssue) status.textContent = micIssue;
+buttons();
+wake();
+</script>
+</body>
+</html>

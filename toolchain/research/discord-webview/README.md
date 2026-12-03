@@ -1,0 +1,35 @@
+# Local WebView2 headset check
+
+Open `index.html` in the experimental host before opening a service. It checks whether the browser exposes WebRTC and advertises an Opus audio receiver, without creating a peer connection. Start requests microphone access and shows a local RMS level. Stop, leaving the page or hiding the host stops the tracks and closes the audio graph. The analyser has no output connection. The page makes no service requests, records no audio, and uses no storage.
+
+For desktop testing from the repository root:
+
+```sh
+python3 -m http.server 8765 --bind 127.0.0.1 --directory toolchain/research/discord-webview
+```
+
+Open `http://127.0.0.1:8765/` **on that machine**. For a console WebView2 host, serve the same file from a trusted local origin in the host. Grant microphone access only after selecting Start. Allow permission, speak into a connected headset, check that the meter responds, then select Stop. A capability listing describes the local browser. A meter response verifies local capture on the device used.
+
+The standalone headless test requires Python Playwright and Chromium on the test machine. Run it from the repository root:
+
+```sh
+python3 toolchain/research/discord-webview/test_probe.py
+```
+
+It uses loopback origins, an artificial audio tone and a simulated standard gamepad. Set `CHROMIUM` to a browser executable if required. Set `PROBE_SCREENSHOT` to a PNG path to capture the 1280 × 720 listening state. No part of this fixture is packaged with Nexia.
+
+## Video reception and local screen preview
+
+Open `/video.html` on the same local host. **Start test** sends a moving, canvas-generated pattern between two WebRTC peers inside this browser. The receiver decodes and displays the video. Both peers use empty ICE server lists and exchange signaling in the page. This takes no camera permission.
+
+**Choose screen** opens the host’s display picker after a trusted click or keyboard activation. A controller can activate the focused button when the host maps A to a native activation. A polled gamepad press alone displays an explanation. Cancelling a pending preview discards any track the picker later returns. If the host supplies a video track, the second panel previews it locally. This track is never attached to either peer. **Stop preview**, **B**, **Escape** or leaving the page releases it. The two previews use no audio, account, service connection, recording or persistent storage.
+
+Run the video smoke test with the same Chromium and Python Playwright setup:
+
+```sh
+python3 toolchain/research/discord-webview/test_video.py
+```
+
+The receive test exercises WebRTC across two local peers and needs a browser that can establish a local ICE connection. The page reports a blocked local path if the host supplies no ICE candidates. The display test uses Chromium’s synthetic capture device. A real Xbox capture picker, a game surface and a call with another person each need separate verification.
+
+On a clean CI host, install the Python `playwright` test dependency and its matched Chromium using `python3 -m playwright install chromium` (use `--with-deps` on a minimal Linux runner). `CHROMIUM` can select a dedicated test executable instead of an installed system browser. A machine policy disabling local peer traffic can prevent this test from passing. Keep that policy in place and use an isolated test runner with a local network interface.

@@ -2,6 +2,8 @@
 
 Research covers the Greenhouse baseline and the three user-reported Series X runs. The repository findings below are source observations. Hardware checks describe what still needs testing on an identified build. [Compatibility reports](../COMPATIBILITY.md) · [Known issues](../KNOWN_ISSUES.md)
 
+The [Discord feasibility investigation](development/discord.md) covers an in-app chat screen, voice during gameplay and game activity sharing on Xbox.
+
 ## Steam Input and layout import
 
 | Path | Evidence | First check |

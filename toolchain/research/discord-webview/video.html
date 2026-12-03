@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; base-uri 'none'; form-action 'none'">
+<title>Video check · Nexia PC research</title>
+<style>
+ :root {color-scheme:dark; font:clamp(17px,1.6vw,24px)/1.4 "Segoe UI",sans-serif; color:#edf6ff; background:#101d2c}
+ body {max-width:57rem; margin:0 auto; padding:3.5vh 4vw}
+ h1 {font-size:2.2rem; line-height:1.1; margin:.1rem 0 .3rem} h2 {font-size:1.22rem; margin:0}
+ p {margin:.3rem 0 .65rem} .muted {color:#bfcede}
+ .panels {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.7rem; margin:1rem 0}
+ section {background:#172c40; padding:.82rem; border:1px solid #3e607b}
+ video {display:block; width:100%; aspect-ratio:16/9; object-fit:contain; background:#0a121d; margin:.6rem 0}
+ button {font:inherit; color:white; padding:.35rem .7rem; border:1px solid #73a6c5; background:#144c72; border-radius:.2rem}
+ button[aria-disabled="true"] {color:#b2c0cf; background:#293847; border-color:#536779}
+ button:focus-visible {outline:3px solid #a8e4ff; outline-offset:3px}
+ [role="status"] {margin:.55rem 0 0; color:#d3e6f3; min-height:2.8em}
+ @media(max-width:720px) {.panels {grid-template-columns:1fr} video {max-height:30vh}}
+</style>
+</head>
+<body><main>
+<h1>Video check</h1>
+<p class="muted">Receive a test pattern or preview a display selected in the system picker.</p>
+<div class="panels">
+ <section aria-labelledby="receive-title"><h2 id="receive-title">Receive video</h2>
+  <video id="remote" aria-label="Video received from a local test peer" muted autoplay playsinline></video>
+  <button id="receive-start" autofocus>Start test</button> <button id="receive-stop">Stop test</button>
+  <p role="status" id="receive-status">Ready. The test peer sends a moving pattern.</p>
+ </section>
+ <section aria-labelledby="display-title"><h2 id="display-title">Screen preview</h2>
+  <video id="preview" aria-label="Local display preview" muted autoplay playsinline></video>
+  <button id="display-start">Choose screen</button> <button id="display-stop">Stop preview</button>
+  <p role="status" id="display-status">Ready. The selected display stays on this device.</p>
+ </section>
+</div>
+<p class="muted">D-pad or arrows to choose. A or Enter to select. B or Escape stops both.</p>
+</main>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const remote = byId('remote'), preview = byId('preview');
+const recvStatus = byId('receive-status'), displayStatus = byId('display-status');
+const buttons = ['receive-start','receive-stop','display-start','display-stop'].map(byId);
+const canReceive = typeof RTCPeerConnection === 'function' && typeof HTMLCanvasElement.prototype.captureStream === 'function';
+const pickerIssue = !window.isSecureContext ? 'Screen selection needs a secure origin.' :
+    !navigator.mediaDevices?.getDisplayMedia ? 'The display picker is unavailable in this host.' : '';
+let receive = null, display = null;
+
+function refresh() {
+ const disabled = [!canReceive || !!receive, !receive, !!pickerIssue || !!display, !display];
+ buttons.forEach((b,i) => b.setAttribute('aria-disabled', String(disabled[i])));
+}
+function clearVideo(video) { video.pause(); video.srcObject = null; }
+function stopTracks(stream) { stream?.getTracks().forEach(track => track.stop()); }
+
+function stopReceive(message = 'Test stopped.') {
+ const r = receive;
+ if (!r) return;
+ receive = null;
+ clearInterval(r.draw);
+ clearTimeout(r.deadline);
+ remote.onplaying = null;
+ stopTracks(r.pattern);
+ stopTracks(remote.srcObject);
+ r.peers.forEach(peer => peer.close());
+ clearVideo(remote);
+ recvStatus.textContent = message;
+ refresh();
+}
+function stopDisplay(message = 'Preview stopped.') {
+ if (!display) return;
+ const old = display;
+ display = null;
+ stopTracks(old.stream);
+ clearVideo(preview);
+ displayStatus.textContent = message;
+ refresh();
+}
+
+// Buffer local candidates that arrive before the other peer has a description.
+// No SDP, ICE messages or video leave the two browser peers for a service.
+function localIce(r, sender, receiver) {
+ const pending = [];
+ let hasCandidate = false;
+ async function add(candidate) {
+   try { await receiver.addIceCandidate(candidate); }
+   catch { if (receive === r) stopReceive('Local video connection failed.'); }
+ }
+ sender.onicecandidate = ({candidate}) => {
+   if (receive !== r) return;
+   if (!candidate) {
+     if (!hasCandidate) stopReceive('This host provided no local WebRTC path. The peer test cannot connect.');
+     return;
+   }
+   if (!candidate.candidate) return;
+   hasCandidate = true;
+   if (receiver.remoteDescription) void add(candidate);
+   else pending.push(candidate);
+ };
+ return async () => { for (const c of pending.splice(0)) await add(c); };
+}
+
+async function startReceive() {
+ if (!canReceive || receive) return;
+ const r = receive = {peers: []};
+ refresh();
+ recvStatus.textContent = 'Connecting two local test peers…';
+ try {
+   r.deadline = setTimeout(() => {
+     if (receive === r) stopReceive('No decoded frames arrived from the local test peer.');
+   }, 12000);
+   const canvas = document.createElement('canvas');
+   canvas.width = 320; canvas.height = 180;
+   const ctx = canvas.getContext('2d');
+   let frame = 0;
+   function draw() {
+     ctx.fillStyle = '#12334d'; ctx.fillRect(0,0,320,180);
+     const bars = ['#80dfe2','#88baea','#9e9fef','#e88fae','#eaba78','#96caa5'];
+     bars.forEach((c,i) => { ctx.fillStyle=c; ctx.fillRect(12+50*i,16,46,88); });
+     ctx.fillStyle = '#294b62'; ctx.fillRect(12,116,296,48);
+     ctx.fillStyle = '#fff2aa'; ctx.fillRect(12+frame%264,122,32,36);
+     frame += 7;
+   }
+   draw(); r.pattern = canvas.captureStream(12);
+   r.draw = setInterval(draw, 1000/12);
+   const sender = new RTCPeerConnection({iceServers: []}); r.peers.push(sender);
+   const receiver = new RTCPeerConnection({iceServers: []}); r.peers.push(receiver);
+   const flushReceiver = localIce(r,sender,receiver), flushSender = localIce(r,receiver,sender);
+   receiver.ontrack = ({track}) => {
+     if (receive !== r) { track.stop(); return; }
+     remote.srcObject = new MediaStream([track]);
+     // 'playing' follows receipt/decoding and rendering, after signaling.
+     remote.onplaying = () => {
+       if (receive !== r) return;
+       clearTimeout(r.deadline);
+       recvStatus.textContent = 'Receiving the moving test pattern.';
+     };
+     remote.play().catch(() => { if (receive === r) stopReceive('This host could not play the received video.'); });
+   };
+   receiver.onconnectionstatechange = () => {
+     if (receive === r && receiver.connectionState === 'failed') stopReceive('Local video connection failed.');
+   };
+   sender.addTrack(r.pattern.getVideoTracks()[0], r.pattern);
+   await sender.setLocalDescription(await sender.createOffer());
+   await receiver.setRemoteDescription(sender.localDescription);
+   await flushReceiver();
+   await receiver.setLocalDescription(await receiver.createAnswer());
+   await sender.setRemoteDescription(receiver.localDescription);
+   await flushSender();
+ } catch { if (receive === r) stopReceive('This host could not establish the local video test.'); }
+}
+async function startDisplay(event) {
+ if (display || pickerIssue) return;
+ if (!event?.isTrusted || (navigator.userActivation && !navigator.userActivation.isActive)) {
+   displayStatus.textContent = 'The picker needs a trusted host activation. Use Enter or select Choose screen directly.';
+   return;
+ }
+ const d = display = {};
+ refresh();
+ displayStatus.textContent = 'Waiting for the system picker…';
+ try {
+   // Invoke the picker inside the trusted action before any asynchronous work.
+   const stream = await navigator.mediaDevices.getDisplayMedia({video:true, audio:false});
+   if (display !== d) { stopTracks(stream); return; }
+   d.stream = stream;
+   if (document.hidden) { stopDisplay('Preview stopped while the page was hidden.'); return; }
+   const track = stream.getVideoTracks()[0];
+   if (!track || track.readyState === 'ended') { stopDisplay('The selected display ended.'); return; }
+   track.addEventListener('ended', () => { if (display === d) stopDisplay('Screen selection ended.'); }, {once:true});
+   preview.srcObject = stream;
+   await preview.play();
+   if (display === d) displayStatus.textContent = 'Previewing locally. Select Stop preview to release the display.';
+ } catch (error) {
+   if (display === d) stopDisplay(error?.name === 'NotAllowedError' ? 'Selection cancelled or permission denied.' :
+     error?.name === 'InvalidStateError' ? 'The picker needs a trusted action in the active host window.' :
+     'This host could not provide a display to preview.');
+ }
+}
+buttons[0].onclick = startReceive;
+buttons[1].onclick = () => stopReceive();
+buttons[2].onclick = startDisplay;
+buttons[3].onclick = () => stopDisplay();
+
+function stopBoth() { stopReceive(); stopDisplay(); }
+function move(dx,dy) {
+ const i = Math.max(0,buttons.indexOf(document.activeElement));
+ buttons[(dy ? (dy<0 ? i%2 : 2+i%2) : Math.max(0,Math.min(3,i+dx)))].focus();
+}
+document.addEventListener('keydown', e => {
+ if (e.key === 'Escape' || e.key === 'GamepadB') stopBoth();
+ else if (e.key === 'ArrowLeft') move(-1,0);
+ else if (e.key === 'ArrowRight') move(1,0);
+ else if (e.key === 'ArrowUp') move(0,-1);
+ else if (e.key === 'ArrowDown') move(0,1);
+ else if (e.key === 'GamepadA') {
+   const button = buttons.includes(document.activeElement) ? document.activeElement : buttons[0];
+   if (!e.repeat) {
+     if (button === buttons[2]) startDisplay(e);
+     else button.click();
+   }
+ } else return;
+ e.preventDefault();
+});
+let timer = 0, previous = new Map();
+function poll() {
+ let pads;
+ try { pads = navigator.getGamepads?.(); } catch { return; }
+ const next = new Map(), edges = new Set();
+ for (let slot=0;slot<(pads?.length || 0);++slot) {
+   const p=pads[slot];
+   if (!p?.connected || p.mapping !== 'standard') continue;
+   const before=previous.get(slot), down=new Set();
+   for (const i of [0,1,12,13,14,15]) if (p.buttons[i]?.pressed) {
+     down.add(i); if (before && !before.has(i)) edges.add(i);
+   }
+   next.set(slot,down);
+ }
+ previous=next;
+ if (edges.has(1)) { stopBoth(); return; }
+ if (edges.has(12)) move(0,-1);
+ if (edges.has(13)) move(0,1);
+ if (edges.has(14)) move(-1,0);
+ if (edges.has(15)) move(1,0);
+ if (edges.has(0)) {
+   const button=buttons.includes(document.activeElement) ? document.activeElement : buttons[0];
+   // A polled gamepad edge is not a trusted DOM click. Hosts that translate
+   // A to a trusted key/click take the native path above instead.
+   if (button===buttons[2]) { if (!display && !pickerIssue) displayStatus.textContent='The picker needs host activation. Use Enter or a native button press.'; }
+   else button.click();
+ }
+}
+for (const event of ['gamepadconnected','gamepaddisconnected'])
+ window.addEventListener(event, e => previous.delete(e.gamepad.index));
+function pause() { clearInterval(timer); timer=0; previous.clear(); stopBoth(); }
+function wake() { if (!document.hidden && !timer) timer=setInterval(poll,80); }
+window.addEventListener('pagehide',pause);
+window.addEventListener('pageshow',wake);
+// A picker can cover its host temporarily. Keep a pending selection alive
+// until the platform resolves it; pagehide always invalidates it.
+document.addEventListener('visibilitychange', () => {
+ if (document.hidden) {
+   clearInterval(timer); timer=0; previous.clear();
+   stopReceive();
+   if (display?.stream) stopDisplay();
+ } else wake();
+});
+if (!canReceive) recvStatus.textContent = 'Local WebRTC video is unavailable in this host.';
+if (pickerIssue) displayStatus.textContent = pickerIssue;
+refresh(); wake();
+</script>
+</body></html>
