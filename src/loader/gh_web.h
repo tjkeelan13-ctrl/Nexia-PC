@@ -356,8 +356,7 @@ inline int Gate(const Request& r, std::string& why)
 }
 
 // ---- SHA-256 (FIPS 180-4) --------------------------------------------------------------
-// Session tokens are stored hashed, and a custom game's crash report carries its exe's
-// hash. Self-contained so the Linux test needs nothing.
+// The console stores hashes of browser session tokens.
 struct Sha256 {
     uint32_t h[8];
     uint8_t  buf[64];

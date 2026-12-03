@@ -530,46 +530,6 @@ static GhUiModalVM MakeUninstallFixture()
     return vm;
 }
 
-// §64. The crash-report consent modal, which is the one modal in the launcher
-// whose `note` is a real three-clause sentence rather than a line of fine print.
-// It is here because that note is the longest string any modal carries (160
-// characters is GhUiText's whole capacity), so this is the fixture that says
-// whether the consent text FITS -- and a consent the player cannot read is not
-// consent. Built from exactly the strings launcher_ui.h sets.
-static GhUiModalVM MakeReportFixture()
-{
-    GhUiModalVM vm;
-    vm.overPage = false;
-    vm.heading.set(L"SEND A REPORT");
-    vm.body.set(L"Send this log to the upstream report service?");
-    vm.detail.set(L"Dead as Disco");      // a long-ish real name, not "Game"
-    vm.note.set(L"Sends the end of this log, the game's name, the console model and the "
-                L"launcher version. Account names, file paths and anything key-shaped "
-                L"are removed first.");
-    vm.addChoice(L"A  Send");
-    vm.addChoice(L"B  Cancel");
-    return vm;
-}
-
-// The failure half, which carries a reason string from the site or WinHTTP: the
-// one place a server's words reach the TV, so it has to survive being long.
-static GhUiModalVM MakeReportFailFixture()
-{
-    GhUiModalVM vm;
-    vm.overPage = false;
-    vm.danger = true;
-    vm.heading.set(L"NOT SENT");
-    vm.body.set(L"The report did not go through.");
-    // The reason lives in the NOTE, in dim text. It is deliberately NOT the
-    // detail: a modal draws its detail in ACCENT, the colour of success, and a
-    // green failure reason under a red headline is the exact mistake the crash
-    // screen's own `reason` line already made once.
-    vm.note.setElided(L"the site refused this build's token. "
-                      L"Nothing was sent. The log is still on screen behind this.");
-    vm.addChoice(L"A  Back, try again with Y");
-    return vm;
-}
-
 // A small QR-shaped bit pattern. Not a real code -- it is here to check module
 // size, quiet zone and the fixed black-on-white rule, not to be scanned.
 static void MakeFakeQr(std::vector<uint8_t>& mods, int size)
@@ -1139,7 +1099,7 @@ static const char* kPages[] = {
     "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-transition", "dashboard-transition-home", "dashboard-system", "dashboard-library", "settings", "settings-dropdown", "settings-diagnostics", "bindings", "bindings-player", "bindings-local", "title", "title-owned", "title-wall",
     "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "trailer-fullscreen", "trailer-fullscreen-unknown", "title-install", "title-install-trailer", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
-    "workshop-item", "entry", "crash", "report", "report-fail", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
+    "workshop-item", "entry", "crash", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
     "onboard1", "onboard4",
     "guide", "guide-input", "guide-profiles", "guide-downloads", "guide-leave",
 };
@@ -1430,8 +1390,6 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
             L"Artwork unavailable",picture,3,1,true,false},scroll);
         return true;
     }
-    if (page == "report")      { GhUiPageModal(MakeReportFixture()); return true; }
-    if (page == "report-fail") { GhUiPageModal(MakeReportFailFixture()); return true; }
     if (page == "inbox-sharing") {
         GhUiPageReportSharing(1, false, L"Armed", L"Disarm next launch", true, false);
         return true;

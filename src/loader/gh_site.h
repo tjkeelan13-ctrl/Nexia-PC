@@ -6,8 +6,7 @@
 // overrides it on one console. https only.
 //
 // What uses it: the default package repository (<site>/repo/index.json, see
-// LuiRepoUrl), the crash report a user chooses to send (gh_crash.h) and, when it
-// is compiled in, the phone relay (gh_remote.h).
+// LuiRepoUrl) and the optional phone relay (gh_remote.h).
 //
 // Win32 only (WinHTTP through gh_repo.h).
 

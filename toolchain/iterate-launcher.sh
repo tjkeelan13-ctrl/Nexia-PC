@@ -68,7 +68,7 @@ PYEOF
   STAGE="$OUT/stage"
   GH_PACK_ONLY=1 GH_RELEASE=1 GH_REPO_DEV_KEY=0 GH_STEAM_RUNTIME_FETCH=1
   GH_BUNDLE_FIRSTPARTY=0 GH_X86_GUEST=1
-  unset EXTRACL EXTRALIBS GH_CRASH_TOKEN
+  unset EXTRACL EXTRALIBS
   case "${GH_STAGE_PROFILE:-baseline}" in
     baseline) ;;
     steam-library)
@@ -123,17 +123,7 @@ if [ "$RELEASE" = "1" ]; then
   [ "${GH_STEAM_RUNTIME_FETCH:-1}" = "1" ] || bad="$bad GH_STEAM_RUNTIME_FETCH"
   [ -z "$bad" ] || { echo "GH_RELEASE=1 refuses a dev build: set${bad} (dev key off, Valve DLLs fetched)"; exit 1; }
   [ -s "$GH/src/loader/gh_repo_keys.inc" ] || { echo "GH_RELEASE=1 needs the release repository key in gh_repo_keys.inc"; exit 1; }
-  # Not fatal: the site's POST /api/crash-report is OPEN when CRASH_INGEST_TOKEN
-  # is unset there, so an empty token is a legitimate configuration. Loud, though,
-  # because the other configuration -- site gated, build with no token -- makes
-  # every report 401 and nobody finds out until someone tries.
-  [ -n "${GH_CRASH_TOKEN:-}" ] || echo "WARN: GH_RELEASE=1 with no GH_CRASH_TOKEN: crash reports only work if the site's CRASH_INGEST_TOKEN is unset too"
 fi
-# §64: the crash-report ingest token, a WRITE-ONLY capability (it cannot read a
-# report back), which is why it can live in a client at all. From the environment
-# only -- never a file in the tree, never an argument, never echoed.
-CRASHDEF=()
-[ -z "${GH_CRASH_TOKEN:-}" ] || CRASHDEF=("/DGH_CRASH_TOKEN=\"$GH_CRASH_TOKEN\"")
 NSDEF=""
 [ "${GH_REPO_DEV_KEY:-1}" = "1" ] && NSDEF="/DGH_REPO_DEV_KEY"
 # The 32-bit guest route is ON by default here, and was not: it used to be
@@ -146,7 +136,7 @@ NSDEF=""
 [ "${GH_X86_GUEST:-1}" = "1" ] && NSDEF="$NSDEF /DGH_X86_GUEST"
 echo "== build launcher loader ($SRC)${NSDEF:+ $NSDEF}${RELDEF:+ $RELDEF} =="
 clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link "${PATHMAP[@]}" \
-  /std:c++20 /EHsc /MT /O2 "/DGH_PKG_FAMILY=\"$FAM\"" /DGH_LAUNCHER $NSDEF $RELDEF $EXTRACL "${NEXIA_PROFILE_FLAGS[@]}" "${CRASHDEF[@]}" \
+  /std:c++20 /EHsc /MT /O2 "/DGH_PKG_FAMILY=\"$FAM\"" /DGH_LAUNCHER $NSDEF $RELDEF $EXTRACL "${NEXIA_PROFILE_FLAGS[@]}" \
   /imsvc "$SDK/crt/include" /imsvc "$SDK/sdk/include/$SDKVER/ucrt" \
   /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
   /imsvc "$SDK/sdk/include/cppwinrt" /I "$GH/corpus/vendor/qrcodegen" \

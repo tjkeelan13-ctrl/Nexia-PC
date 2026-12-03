@@ -1,19 +1,9 @@
-// gh_crash.h -- the console half of the one-button crash report.
-//
-// The site has had POST /api/crash-report, the CrashReport table and /admin/crashes
-// since the first scaffold, and NOTHING in the launcher ever called it. This is that
-// caller. It exists so a stranger's failure becomes a compatibility result instead of
-// a shrug, which is the only way corpus/compat/compat.json keeps up once people who
-// are not us are running games.
-//
-// ---------------------------------------------------------------------------------
-// THE SCRUB IS THE WHOLE POINT OF THIS FILE.
-// ---------------------------------------------------------------------------------
-// A diag tail is not safe to upload. Measured, not assumed -- launcher_ui.h logs
+// Scrub custom-game logs before storing them for the paired console browser.
+// A raw diag tail is not safe to show to paired browsers. Measured, not assumed -- launcher_ui.h logs
 //
 //     ADDON <pkg> signIn -> 1 in 812 ms label='<the Steam account name>'
 //
-// so the account name is already sitting in the log we would be posting. Other lines
+// so the account name is already sitting in the raw log. Other lines
 // carry absolute paths, the console's device id, package key ids and serials.
 //
 // So this is a WHITELIST, at word granularity: a word survives only by matching an
@@ -31,7 +21,7 @@
 // Everything else -- quoted strings, emails, long base64/hex runs, URLs with a
 // query, anything with an unexpected character -- becomes "<x>".
 //
-// Paths are reduced to their last component: "D:\games\app_70\hl2.exe" uploads as
+// Paths are reduced to their last component: "D:\games\app_70\hl2.exe" is shown as
 // "<path>\hl2.exe". The file name is the diagnostic value; the directory above it is
 // the user's machine.
 //
@@ -42,18 +32,7 @@
 //   - A line mentioning a credential at all (cred/token/secret/password/bearer/jwt/
 //     refresh) is dropped whole. No such line has ever helped diagnose a game.
 //
-// Scrub() is deliberately free of Windows types so the host test can link it and run
-// it over a real pulled diag. Upload() is the only Win32 part.
 #pragma once
-// GH_CRASH_SCRUB_ONLY builds the scrub alone, with no Win32 and no loader headers,
-// so toolchain/test_gh_crash.cpp can run it over a real pulled diag on the laptop.
-// The plan's rule was "write the whitelist first and test it against a real diag
-// before this ships", and a scrub that can only be exercised on a console is a
-// scrub that does not get exercised.
-#ifndef GH_CRASH_SCRUB_ONLY
-#include "gh_site.h"
-#include "gh_compat.h"
-#endif
 #include <string>
 #include <vector>
 #include <mutex>
@@ -63,9 +42,7 @@
 
 namespace ghcrash {
 
-// The site caps CrashReport.log at 256 KiB (MAX_LOG_BYTES in validation.ts) and
-// rejects the request outright past that, so stay under it with room for the rest
-// of the JSON envelope. The newest lines are the ones kept: the death is at the end.
+// Bound local storage per game and retain the newest lines on overflow.
 inline constexpr size_t kMaxLogBytes = 192 * 1024;
 inline constexpr size_t kMaxLineChars = 400;
 // How many lines of a consecutive run of the same line we keep before collapsing
@@ -386,71 +363,4 @@ inline std::string Scrub(const std::vector<std::string>& entries)
     return out;
 }
 
-#ifndef GH_CRASH_SCRUB_ONLY
-// ---- the upload --------------------------------------------------------------------
-// Result of one attempt, for the screen to show. `ok` means the site stored it.
-struct Result {
-    bool        ok = false;
-    std::string why;        // short, already safe to draw
-};
-
-// The shared secret, if this build has one. It gates writes on the site
-// (CRASH_INGEST_TOKEN); when the site has none set the endpoint is open and this
-// being empty is fine. It is a WRITE-ONLY capability -- it cannot read a report
-// back -- so it is the one secret that can live in a client at all.
-#ifndef GH_CRASH_TOKEN
-#define GH_CRASH_TOKEN ""
-#endif
-
-// §65. A game the user uploaded: the report says so, and carries the exe's hash,
-// size and architecture -- so reports about the same file group together on the
-// site without anyone having to send the file, or its folder's name.
-struct Custom {
-    bool        on = false;
-    std::string exeSha256;          // 64 lowercase hex
-    uint64_t    exeSize = 0;
-    std::string arch;               // "x64" / "x86"
-};
-
-inline Result Upload(const std::string& titleName, const std::vector<std::string>& entries,
-                     const std::string& loaderVersion, const Custom& custom = Custom())
-{
-    Result r;
-    const std::string srv = ghsite::Server();
-    if (srv.empty()) { r.why = "no site configured"; return r; }
-    if (titleName.empty()) { r.why = "no title"; return r; }
-
-    const std::string log = Scrub(entries);
-    if (log.empty()) { r.why = "nothing to send"; return r; }
-
-    const std::string body =
-        std::string("{\"titleName\":\"") + ghrepo::JsonEsc(titleName) +
-        "\",\"log\":\"" + ghrepo::JsonEsc(log) +
-        "\",\"greenhouseVersion\":\"" + ghrepo::JsonEsc(loaderVersion) +
-        "\",\"consoleModel\":\"" + ghcompat::ModelName(ghcompat::GetModel()) + "\"" +
-        (custom.on ? ",\"origin\":\"custom\",\"exeSha256\":\"" + ghrepo::JsonEsc(custom.exeSha256) +
-                     "\",\"exeSize\":" + std::to_string((unsigned long long)custom.exeSize) +
-                     ",\"exeArch\":\"" + ghrepo::JsonEsc(custom.arch) + "\""
-                   : std::string()) + "}";
-
-    std::wstring hdr = L"Content-Type: application/json\r\n";
-    const std::string tok = GH_CRASH_TOKEN;
-    if (!tok.empty()) hdr += L"Authorization: Bearer " + ghrepo::Widen(tok) + L"\r\n";
-
-    std::string resp;
-    DWORD status = 0;
-    std::string why;
-    const bool sent = ghrepo::HttpRequest(L"POST", srv + "/api/crash-report", hdr, body,
-                                          16 * 1024, &resp, &status, why);
-    if (!sent) { r.why = why.empty() ? "could not reach the site" : why; return r; }
-    if (status == 201) { r.ok = true; r.why = "sent"; return r; }
-    if (status == 401) { r.why = "the site refused this build's token"; return r; }
-    if (status == 429) { r.why = "too many reports just now -- try later"; return r; }
-    if (status == 413) { r.why = "report too large"; return r; }
-    r.why = "the site answered " + std::to_string((unsigned long)status);
-    return r;
-}
-
-#endif  // GH_CRASH_SCRUB_ONLY
-
-}  // namespace ghcrash
+} // namespace ghcrash

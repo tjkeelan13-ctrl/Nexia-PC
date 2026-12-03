@@ -13,7 +13,7 @@ g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I src/loader toolchain/test_gh_json.cpp -o "$work/test_json"
 "$work/test_json" corpus/titles/*.ghtitle.json corpus/themes/*/theme.json
 
-g++ -std=c++20 -O1 -DGH_CRASH_SCRUB_ONLY -I src/loader \
+g++ -std=c++20 -O1 -I src/loader \
   toolchain/test_gh_crash.cpp -o "$work/test_crash"
 "$work/test_crash"
 

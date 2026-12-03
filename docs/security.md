@@ -225,22 +225,9 @@ approves prompts, within the closed op list.
 
 ### Crash reports
 
-What crosses: a scrubbed tail of the diagnostic log, from the console to the project's site, only
-when the user asks for it on a consent screen after a crash, or from the browser page for an
-uploaded game ([launcher/crash-report.md](launcher/crash-report.md)).
+The private Nexia inbox accepts a bounded report with a reviewed title label, loader phase, outcome, error codes and diagnostic events. The console can send reports automatically according to the player’s sharing setting, or send the latest failure when requested. Private receipts confirm delivery, and the inbox expires reports after three days. [Crash-report controls](launcher/crash-report.md) · [Ingestion contract](../services/crash-intake/README.md)
 
-What is checked: `ghcrash::Scrub` is a whitelist at word granularity. A word survives only if it is
-a number, an identifier, short punctuation, or a `key=value` pair of those. Quoted text never
-survives, which is what removes the Steam account name the log carries in an `ADDON` sign-in line.
-Paths are cut to their last component. Any line that mentions a credential word (token, secret,
-password and the like) is dropped whole. Strings the launcher knows identify the user are removed
-wherever they appear (`AddSensitive`). The report is capped at 192 KiB. A report about an uploaded
-game is filed under the executable's hash, size and architecture, never the folder or the name the
-user typed.
-
-A build may carry a write-only ingest credential for the site (`GH_CRASH_TOKEN`). It ships inside
-the binary, so it is public in effect: it lets the site filter and rate-limit, it does not
-authenticate a console, and it cannot read reports back.
+The paired browser reads a custom game’s locally stored log. `ghcrash::Scrub` removes credential-bearing lines, quoted text, directories and known account labels before the log is stored. The console exports diagnostic ZIPs locally.
 
 ### The Valve runtime fetch
 
@@ -287,9 +274,7 @@ user context, so code running in the app's process (a guest game) can unprotect 
 - **Log credentials.** No sign-in token, no QR sign-in URL, no session token, no pairing code. The
   web server's log records method, a truncated path and status, never tokens or codes. A release
   build (`GH_RELEASE`) writes no diagnostic log to disk at all.
-- **Send compatibility reports.** `gh_compat.h` reads a dataset that flows from the repository to
-  the console; nothing tells a server which games were launched. The only upload is the crash
-  report, per crash, after consent.
+- **Publish compatibility results automatically.** The reviewed compatibility dataset flows from the repository to the console. Diagnostic delivery follows the player’s crash-sharing controls.
 - **Accept inbound connections from the internet.** The LAN server answers private source
   addresses only; the relay is outbound polling. (A guest game that hosts a multiplayer session
   listens with the app's network capabilities; that is the game's code, not Greenhouse's.)
@@ -317,7 +302,6 @@ user context, so code running in the app's process (a guest game) can unprotect 
   that session and are checked against the manifest's checksums. This path has not been reviewed
   as a security boundary; enabling certificate checks and validating depot paths is open work.
 - **The LAN page is plain HTTP.** Sniffable on the home network, as above.
-- **The crash ingest credential is public.** It is in the binary; see [Crash reports](#crash-reports).
 - **Fonts and images are decoded by system libraries** in the process (themes, cover art).
 - **No over-the-air key revocation.** Trusted repository keys are compiled in. Replacing a
   compromised key needs a new MSIX; until then a holder of the old key can sign indexes the

@@ -159,7 +159,6 @@ to break:
 | `GH_REPO_DEV_KEY` | env `GH_REPO_DEV_KEY` (default `1`) | Trusts the development repository key in `src/loader/gh_repo_devkey.inc` in addition to the release key in `src/loader/gh_repo_keys.inc` (which is compiled in whenever the file exists) |
 | `GH_RELEASE` | `EXTRACL=/DGH_RELEASE` | Release behaviour in the loader: `Diag()` keeps only its in-memory ring and writes nothing to disk, the `gh_cmd.txt` command channel is disabled, and the Packages page does not show the index serial and key id. `iterate-launcher.sh` passes this define itself when the environment variable `GH_RELEASE=1` is set (see [Environment variables](#environment-variables)) |
 | `GH_SITE_URL` | `EXTRACL='/DGH_SITE_URL=\"https://example.org\"'` | The project website (`src/loader/gh_site.h`). Default `https://playgreenhouse.app`; `""` builds with no site at all. See [Forking](#forking-your-own-site-and-package-repository) |
-| `GH_CRASH_TOKEN` | env `GH_CRASH_TOKEN` | Bearer token sent with crash reports (`src/loader/gh_crash.h`). Default empty |
 | `GH_REMOTE_RELAY` | `EXTRACL=/DGH_REMOTE_RELAY` | Compiles in "Manage from anywhere" (the phone relay, `gh_remote.h`). Off by default; see [launcher/remote-manage.md](launcher/remote-manage.md) |
 | `GH_MOUSE_PC_IP` | `/DGH_MOUSE_PC_IP=\"<ip>\"`, input-test slot only | Address of the PC running `toolchain/mouse_stream.py` for `src/spikes/input_test.cpp`. Empty means the network mouse is off |
 | `GH_SHIM_INERT` | shim builds | Builds `steam_api64.dll` as the inert shim (every call fails cleanly) rather than the live one |
@@ -349,8 +348,7 @@ is unset stops the script with a message naming it.
 | `GH_STEAM_RUNTIME_FETCH` | `1` | Valve runtime DLLs are fetched on the device and never packaged. A pack-time check fails the build if one leaks into the stage. `0` is a development-only override |
 | `GH_X86_GUEST` | `1` | Compiles the 32-bit guest route (`/DGH_X86_GUEST`) |
 | `GH_REPO_DEV_KEY` | `1` | `1` = also trust the development repository key (`/DGH_REPO_DEV_KEY`). `0` = only the release key in `gh_repo_keys.inc` |
-| `GH_RELEASE` | `0` | `1` = distribution build checks. Refuses to build unless `GH_REPO_DEV_KEY=0` and `GH_STEAM_RUNTIME_FETCH=1`, and unless `src/loader/gh_repo_keys.inc` is non-empty. Warns when `GH_CRASH_TOKEN` is empty. Adds `/DGH_RELEASE`, leaves Sony's PSPC runtime and the game-derived shader corpus out of the stage, and fails if any copy of them survives |
-| `GH_CRASH_TOKEN` | empty | Compiled in as `/DGH_CRASH_TOKEN`. A write-only bearer token sent with `POST <site>/api/crash-report`; it must match the site's `CRASH_INGEST_TOKEN`. Empty is fine when the site sets none. Read from the environment only, never from a file in the tree |
+| `GH_RELEASE` | `0` | `1` = distribution build checks. Refuses to build unless `GH_REPO_DEV_KEY=0` and `GH_STEAM_RUNTIME_FETCH=1`, and unless `src/loader/gh_repo_keys.inc` is non-empty. Adds `/DGH_RELEASE`, leaves Sony's PSPC runtime and the game-derived shader corpus out of the stage, and fails if any copy of them survives |
 | `EXTRACL` | empty | Extra compiler flags, for example `/DGH_REMOTE_RELAY` or `/DGH_SITE_URL=\"https://example.org\"` |
 | `EXTRALIBS` | the Launcher's import libraries | Replaces the extra linker inputs. Keep the defaults if you append |
 | `GH_NO_STEAM` | — | Retired. The script stops if it is set |
@@ -387,7 +385,7 @@ The other `iterate-*.sh` slots read the same `GH_TOOLS`, `GH_XBOX` and `GH_PFX_P
 
 ## Forking: your own site and package repository
 
-The Launcher talks to one website (`src/loader/gh_site.h`) and trusts one
+The default add-on repository uses the project website (`src/loader/gh_site.h`) and trusts one
 repository signing key (`src/loader/gh_repo_keys.inc`). A fork that publishes its
 own builds should replace both, so its consoles never depend on this project's
 server.
@@ -395,10 +393,7 @@ server.
 1. **Choose a site.** Build with `EXTRACL='/DGH_SITE_URL=\"https://your.site\"'`, or
    `/DGH_SITE_URL=\"\"` for a build with no site at all. On one console,
    `LocalState\gh_site_url.txt` overrides the compiled value; it must be an `https://`
-   URL or it is ignored. The site is used for three things: the default package
-   repository at `<site>/repo/index.json`, the crash report a user chooses to send
-   (`POST <site>/api/crash-report`) and, only if compiled in, the phone relay.
-   Nothing else is sent, and nothing identifies the console.
+   URL or it is ignored. The default package repository uses `<site>/repo/index.json`. The optional phone relay also uses this site.
 2. **Make your own repository key.** Keep the private key outside the source tree
    (`keygen` refuses a path inside it):
 
@@ -415,11 +410,7 @@ server.
    sign it with `ghpkg.py index --repo DIR --key ~/keys/repo-release.pem`, and serve
    the directory as static files at `<site>/repo/`. A single console can instead be
    pointed at any index with `LocalState\gh_repo_url.txt`.
-4. **Crash reports.** If your site accepts them, give it a `CRASH_INGEST_TOKEN` and
-   build with the same value in `GH_CRASH_TOKEN`. A report carries the title name,
-   a scrubbed excerpt of the diag log, the loader version and the console model.
-   With no site, sending fails with "no site configured"; the diag log in
-   `LocalState` is unaffected.
+4. **Crash reports.** The Nexia Steam library build profile defines `GH_NEXIA_CRASH_COLLECTION_ENDPOINT` separately from the package repository. Builds without that endpoint use local diagnostics. [Reporting and consent](launcher/crash-report.md)
 5. **Leave the relay off.** "Manage from anywhere" is compiled out unless
    `/DGH_REMOTE_RELAY` is passed, and even then it has no console authentication
    yet (see [launcher/remote-manage.md](launcher/remote-manage.md)). "Manage from a

@@ -1,6 +1,6 @@
 // Host test for the crash-report scrub (src/loader/gh_crash.h).
 //
-//   g++ -std=c++20 -O1 -DGH_CRASH_SCRUB_ONLY -I../src/loader test_gh_crash.cpp -o /tmp/tc
+//   g++ -std=c++20 -O1 -I../src/loader test_gh_crash.cpp -o /tmp/tc
 //   /tmp/tc <a real pulled loader_diag.txt> [...]
 //
 // Two halves:
