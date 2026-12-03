@@ -13,7 +13,9 @@ const nativeStops = new Set(['native_missing_import', 'native_call_frame', 'nati
 const accessFaults = new Set(['access_read', 'access_write', 'access_execute',
   'main_image_access_read', 'main_image_access_write', 'main_image_access_execute',
   'read_graphics_library', 'read_audio_library', 'read_game_engine', 'read_steam_library',
-  'read_launcher', 'read_system_library', 'read_after_gl_probe']);
+  'read_launcher', 'read_system_library', 'read_after_gl_probe',
+  'read_launcher_startup', 'read_launcher_window', 'read_launcher_input', 'read_launcher_graphics',
+  'read_launcher_file', 'read_launcher_module', 'read_launcher_api']);
 const reasons = new Set(['none', 'title_initialization', 'unreadable_executable', 'invalid_executable',
   'unsupported_image', 'image_allocation', 'image_mapping', 'runtime_failure', 'guest_exception',
   'missing_exit_evidence', ...nativeStops, ...accessFaults]);

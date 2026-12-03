@@ -48,7 +48,9 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
     for (const reason of ['access_read', 'access_write', 'access_execute',
       'main_image_access_read', 'main_image_access_write', 'main_image_access_execute',
       'read_graphics_library', 'read_audio_library', 'read_game_engine', 'read_steam_library',
-      'read_launcher', 'read_system_library', 'read_after_gl_probe']) {
+      'read_launcher', 'read_system_library', 'read_after_gl_probe',
+      'read_launcher_startup', 'read_launcher_window', 'read_launcher_input', 'read_launcher_graphics',
+      'read_launcher_file', 'read_launcher_module', 'read_launcher_api']) {
       const fault = {...r, architecture:'x64', reason};
       assert.equal(validReport(fault), true, reason);
       assert.equal(validReport({...fault,exceptionCode:null}), false);

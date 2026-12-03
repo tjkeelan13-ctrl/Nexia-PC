@@ -148,6 +148,8 @@ diagnostic evidence.
 
 On 0.1.2.13 a native x86 report confirmed that the game called a missing import during execution. This build did not report its name. The player also saw Nexia PC close after Half-Life failed. There is no separate host exception in the inbox to identify that cause.
 
+On 0.1.2.14 a report again reached native x86 guest execution. It identified a missing C runtime (CRT) import. The report contains no function name, exit code or exception code.
+
 [HL-004](KNOWN_ISSUES.md#hl-004--half-life-session-ended)
 
 ## Geometry Dash launch report
@@ -160,6 +162,8 @@ On 0.1.2.13 a native x86 report confirmed that the game called a missing import 
 | Evidence | User-reported launch failure with a matching structured report. The failing instruction, dependency and game version are unknown. Independent Series X reproduction is pending. |
 
 On 0.1.2.13 two opt-in sessions recorded matching x64 read access violations during guest execution. Neither reported a missing API or identified the instruction as inside the main game image. A third session was interrupted without an exit record. The Steam listing requires OpenGL 2.0. The package ships a probe DLL that declines OpenGL context creation. This is a known graphics gap. The reports do not establish which module faulted, whether the game reached context creation, or whether the install was incomplete. [Steam system requirements](https://store.steampowered.com/app/322170/Geometry_Dash/) · [Renderer support](docs/architecture/graphics.md)
+
+On 0.1.2.14 Nexia closed after the player pressed Play. The inbox received one x64 read access violation (`0xC0000005`) at an instruction inside the launcher and one interrupted x64 session. Both reached guest execution. The reports lack a function name and independent evidence of why the launcher process ended.
 
 [NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
 
