@@ -72,8 +72,8 @@ inline void GhUiPageSettings(const GhSettingsPage& vm)
     ghmetro::PrepareType(fs);
     GhUiBeginMotionFrame(L"Settings");
     GhMetroBackdrop(GhUiScreen());
-    ghmetro::Text(L"settings",Type::Tab,Rect(frame.header),ghmetro::ink);
-    ghmetro::Text(L"nexia pc",Type::Brand,Rect(frame.brand),ghmetro::ink,DWRITE_TEXT_ALIGNMENT_TRAILING);
+    ghmetro::Text(L"settings",Type::Tab,Rect(frame.header),ghmetro::Color(GH_ROLE_TEXT_ON_BG));
+    ghmetro::Text(L"nexia pc",Type::Brand,Rect(frame.brand),ghmetro::Color(GH_ROLE_TEXT_ON_BG),DWRITE_TEXT_ALIGNMENT_TRAILING);
     const auto board = Rect(frame.board);
     const float tabHeight = 58.f*fs;
     const float tabWidth = (GhUiW(board) - (menu.Tabs()-1)*frame.gap)/menu.Tabs();
@@ -81,16 +81,17 @@ inline void GhUiPageSettings(const GhSettingsPage& vm)
         const float x = board.left + i*(tabWidth+frame.gap);
         const auto r = D2D1::RectF(x,board.top,x+tabWidth,board.top+tabHeight);
         const bool active = i == int(menu.tab);
-        ghmetro::Fill(r,active ? 0x195D3B : 0x214956, active ? 1.f : .9f);
+        GhUiFocusPaint hover(ghuimotion::Part::Tab,i,r,false);
+        ghmetro::Panel(r,ghmetro::Color(active ? GH_ROLE_SELECTION : GH_ROLE_PANEL_ALT),s);
         ghmetro::Text(TabNames[i],Type::Tile,GhUiInset(r,14.f*s,1.f*s),ghmetro::white);
-        if (active) ghmetro::Fill(D2D1::RectF(r.left,r.bottom-4.f*s,r.right,r.bottom),0xCEF278);
+        if (active) ghmetro::Fill(D2D1::RectF(r.left,r.bottom-4.f*s,r.right,r.bottom),ghmetro::Color(GH_ROLE_ACCENT));
     }
 
     const float top = board.top + tabHeight + frame.gap;
     const float split = board.left + GhUiW(board)*.36f;
     const auto side = D2D1::RectF(board.left,top,split-frame.gap,board.bottom);
     GhMetroFeatureArt(side,false);
-    ghmetro::Fill(side,0x113341,.91f);
+    ghmetro::Fill(side,ghmetro::Color(GH_ROLE_PANEL),.91f);
     const auto glyph = menu.tab == Tab::Display ? GhMetroGlyph::Themes :
                        menu.tab == Tab::Controls ? GhMetroGlyph::Library : GhMetroGlyph::Diagnostics;
     const float iconSize = (std::min)(GhUiH(side)*.32f,100.f*s);
@@ -103,7 +104,7 @@ inline void GhUiPageSettings(const GhSettingsPage& vm)
     const auto note = *vm.status ? vm.status :
         menu.dropdown ? L"Choose an option" : menu.tab == Tab::Diagnostics ? L"Testing and reports" :
         menu.tab == Tab::Controls ? L"Player preferences" : L"Dashboard preferences";
-    ghmetro::Text(note,Type::Detail,D2D1::RectF(inner.left,inner.bottom-slot,inner.right,inner.bottom),0xD6EBEA);
+    ghmetro::Text(note,Type::Detail,D2D1::RectF(inner.left,inner.bottom-slot,inner.right,inner.bottom),ghmetro::Color(GH_ROLE_TEXT_DIM));
 
     const auto area = D2D1::RectF(split,top,board.right,board.bottom);
     const int count = menu.dropdown ? int(vm.choices.size()) : menu.Count();
@@ -118,11 +119,8 @@ inline void GhUiPageSettings(const GhSettingsPage& vm)
         const auto row = D2D1::RectF(area.left,y,area.right,y+height);
         const bool focused = index == selected;
         GhUiFocusPaint motion(ghuimotion::Part::Choice,2000+int(menu.tab)*32+index,row,focused);
-        ghmetro::Fill(row,focused ? 0x136437 : 0x1A763E);
-        if (focused) {
-            ghmetro::Stroke(GhUiInset(row,2.f*s,2.f*s),ghmetro::white,3.f*s);
-            ghmetro::Fill(D2D1::RectF(row.left+4.f*s,row.top+4.f*s,row.left+9.f*s,row.bottom-4.f*s),0xCEF278);
-        }
+        ghmetro::Panel(row,ghmetro::Color(focused ? GH_ROLE_SELECTION : GH_ROLE_PANEL_ALT),s);
+        if (focused) ghmetro::Focus(row,s);
         const auto in = GhUiInset(row,19.f*s,3.f*s);
         if (menu.dropdown) {
             ghmetro::Text(vm.choices[index].c_str(),Type::Tile,in,ghmetro::white);
@@ -134,7 +132,7 @@ inline void GhUiPageSettings(const GhSettingsPage& vm)
             const auto labelTop = mid-(labelHeight+valueHeight)*.5f;
             ghmetro::Text(Name(a),Type::Tile,D2D1::RectF(in.left,labelTop,in.right-42.f*s,labelTop+labelHeight),ghmetro::white);
             ghmetro::Text(GhSettingsValue(vm,a),Type::Detail,D2D1::RectF(in.left,labelTop+labelHeight,
-                in.right-42.f*s,labelTop+labelHeight+valueHeight),0xE5F5EB);
+                in.right-42.f*s,labelTop+labelHeight+valueHeight),ghmetro::Color(GH_ROLE_TEXT_DIM_ON_BG));
             const bool choices = a == Action::Theme || a == Action::TextSize;
             ghmetro::Text(choices ? L"▾" : L"›",Type::Tile,D2D1::RectF(in.right-38.f*s,in.top,in.right,in.bottom),ghmetro::white,DWRITE_TEXT_ALIGNMENT_CENTER);
         }

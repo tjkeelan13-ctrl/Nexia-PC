@@ -220,7 +220,7 @@ inline void GhDashboardDrawConsoleCard(const D2D1_RECT_F& rect, bool focused,
 
 inline void GhUiPageDashboard(const GhDashboardPageContext& vm)
 {
-    if (vm.metro && GhDashboardSteelTheme()) { GhMetroPage(vm); return; }
+    if (vm.metro) { GhMetroPage(vm); return; }
     GhUiChrome chrome;
     chrome.title.set(GhDashboardLabelsFor(1, 0).title);
     chrome.subline.set(L"Home");

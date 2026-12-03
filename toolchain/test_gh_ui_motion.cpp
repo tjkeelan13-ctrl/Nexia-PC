@@ -39,6 +39,18 @@ int main()
     assert(Contains(12.f, 16.f, 12.f, 16.f, 40.f, 65.f));
     assert(!Contains(40.f, 16.f, 12.f, 16.f, 40.f, 65.f));
     assert(!Contains(12.f, 65.f, 12.f, 16.f, 40.f, 65.f));
+    assert(FocusGrowth(1000,40,1.f,1.f) <= .0061f);
+    assert(FocusGrowth(60,60,1.f,1.f) > .04f);
+    assert(FocusGrowth(60,60,1.f,0.f) == 0.f);
+    HubSlide slide;
+    assert(slide.Offset(0,0,100,true) == 0.f);
+    assert(slide.Offset(1,1,140,true) == 1.f);
+    const auto remaining = slide.Offset(1,1,180,true);
+    assert(remaining > 0.f && remaining < 1.f);
+    assert(std::abs(slide.Offset(2,-1,180,true)-(remaining-1.f)) < .0001f);
+    assert(slide.Offset(2,-1,340,true) == 0.f);
+    assert(slide.Offset(3,1,341,false) == 0.f);
+    assert(slide.Offset(3,1,342,true) == 0.f);
     Guide guide;
     auto start = guide.Reveal(3, 6, 1000);
     assert(start > 0.f && start < .25f);

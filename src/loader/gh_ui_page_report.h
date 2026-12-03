@@ -63,8 +63,8 @@ inline GhMetroFrame Chrome(const wchar_t* title)
     GhUiBeginMotionFrame(title);
     ghmetro::PrepareType(f.unit * g_ghUi.textScale);
     GhMetroBackdrop(GhUiScreen());
-    ghmetro::Text(title, Type::Tab, ghmetro::Rect(f.header), ghmetro::ink);
-    ghmetro::Text(L"nexia pc", Type::Brand, ghmetro::Rect(f.brand), ghmetro::ink, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    ghmetro::Text(title, Type::Tab, ghmetro::Rect(f.header), ghmetro::Color(GH_ROLE_TEXT_ON_BG));
+    ghmetro::Text(L"nexia pc", Type::Brand, ghmetro::Rect(f.brand), ghmetro::Color(GH_ROLE_TEXT_ON_BG), DWRITE_TEXT_ALIGNMENT_TRAILING);
     const auto bar = ghmetro::Rect(f.footer);
     const float fs = f.unit * g_ghUi.textScale;
     float x = bar.left;
@@ -77,7 +77,7 @@ inline void Tile(const D2D1_RECT_F& area, const wchar_t* label, GhMetroGlyph gly
                  bool selected, unsigned id, float unit)
 {
     GhUiFocusPaint motion(ghuimotion::Part::Choice, id, area, selected);
-    ghmetro::Fill(area, selected ? 0x176836 : 0x257E37);
+    ghmetro::Panel(area,ghmetro::Color(selected ? GH_ROLE_SELECTION : GH_ROLE_PANEL_ALT),unit);
     const float iconSize = (std::min)(GhUiH(area) * .58f, 116.f * unit);
     const float mid = (area.left + area.right) * .5f;
     const float labelH = (std::min)(GhUiH(area) * .43f, 50.f * unit * g_ghUi.textScale);
@@ -86,10 +86,7 @@ inline void Tile(const D2D1_RECT_F& area, const wchar_t* label, GhMetroGlyph gly
     GhMetroTileGlyph(art, glyph);
     ghmetro::Text(label, Type::Tile, D2D1::RectF(area.left + 14.f * unit, area.bottom - labelH - 8.f * unit,
         area.right - 8.f * unit, area.bottom - 5.f * unit), ghmetro::white);
-    if (selected) {
-        ghmetro::Stroke(GhUiInset(area, 2.f * unit, 2.f * unit), ghmetro::white, 3.5f * unit);
-        ghmetro::Stroke(GhUiInset(area, 5.f * unit, 5.f * unit), 0xC7F55C, 2.f * unit);
-    }
+    if (selected) ghmetro::Focus(area,unit);
 }
 
 inline D2D1_RECT_F Button(const GhMetroFrame& f, int i, int count)
@@ -108,18 +105,18 @@ inline D2D1_RECT_F Summary(const GhMetroFrame& f, const wchar_t* heading,
     const float s = f.unit;
     const auto panel = D2D1::RectF(board.left, board.top, board.left + GhUiW(board) * .645f, board.bottom);
     GhMetroFeatureArt(panel, false);
-    ghmetro::Fill(panel, 0x102E3E, .88f);
+    ghmetro::Fill(panel, ghmetro::Color(GH_ROLE_PANEL), .88f);
     auto in = GhUiInset(panel, 34.f * s, 34.f * s);
     const float radius = 24.f * s;
     const float cy = in.top + radius;
     GhUiReportMark(mark, D2D1::Point2F(in.left + radius, cy), radius,
-        ghmetro::Brush(mark == ghreportui::Mark::Warning ? 0xFFB385 : 0xCBF190));
+        ghmetro::Brush(mark == ghreportui::Mark::Warning ? 0xFFB385 : ghmetro::Color(GH_ROLE_ACCENT)));
     ghmetro::Text(L"Private inbox", Type::Detail, D2D1::RectF(in.left + radius * 2.f + 14.f * s,
-        in.top, in.right, in.top + radius * 2.f), 0xD3EDD4);
+        in.top, in.right, in.top + radius * 2.f), ghmetro::Color(GH_ROLE_TEXT));
     in.top += radius * 2.f + 12.f * s;
     Copy(heading, Type::Feature, in, ghmetro::white);
     in.top += 9.f * s;
-    Copy(status, Type::Detail, in, 0xD6E8ED);
+    Copy(status, Type::Detail, in, ghmetro::Color(GH_ROLE_TEXT_DIM_ON_BG));
     in.top += 10.f * s;
     return in;
 }
@@ -132,13 +129,13 @@ inline void Report(const ghcollect::DeliveryView& view, ghreportui::Action selec
     auto in = Summary(f, msg.title, msg.text, msg.mark);
     if (msg.mark == Mark::Check) {
         const auto label = L"Receipt  " + std::wstring(view.receipt.begin(), view.receipt.end());
-        Copy(label.c_str(), Type::Detail, in, 0xDAF3A2);
+        Copy(label.c_str(), Type::Detail, in, ghmetro::Color(GH_ROLE_ACCENT));
         in.top += 9.f * f.unit;
     }
-    if (localStatus) { Copy(localStatus, Type::Detail, in, 0xDAF3A2); in.top += 9.f * f.unit; }
+    if (localStatus) { Copy(localStatus, Type::Detail, in, ghmetro::Color(GH_ROLE_ACCENT)); in.top += 9.f * f.unit; }
     in.top = (std::max)(in.top, in.bottom - 122.f * f.unit * g_ghUi.textScale);
     Copy(L"Shares the build, known title, error codes and available loader events. Raw logs stay on this console. Reports expire after three days.",
-        Type::Detail, in, 0xC6DCE1);
+        Type::Detail, in, ghmetro::Color(GH_ROLE_TEXT_DIM));
     const Menu menu(msg.send != nullptr, exportZip);
     for (int i = 0;i < menu.count;++i) {
         const auto action = menu.actions[i];
@@ -157,7 +154,7 @@ inline void Sharing(int selected, bool sharing, const wchar_t* capture, const wc
     Copy(selected
         ? L"Share checkpoints and any failure summary for one game launch. If Nexia closes, the inbox keeps its last stage for three days. A checkpoint alone does not confirm a crash."
         : L"Send a summary of failed games to the private Nexia PC inbox. Shares the build, known title, error codes and available loader events. Raw logs stay here. Reports expire after three days.",
-        Type::Detail, in, 0xD6E8ED);
+        Type::Detail, in, ghmetro::Color(GH_ROLE_TEXT_DIM_ON_BG));
     Tile(Button(f, 0, 2), sharing ? L"Disable auto reports" : L"Enable auto reports",
         GhMetroGlyph::Diagnostics, selected == 0, 920, f.unit);
     Tile(Button(f, 1, 2), captureAction, GhMetroGlyph::Recent, selected == 1, 921, f.unit);

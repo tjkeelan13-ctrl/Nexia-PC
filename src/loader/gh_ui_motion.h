@@ -1,6 +1,7 @@
 // Frame-rate independent transitions for the launcher's focus and pointer feedback.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 
 namespace ghuimotion {
@@ -33,6 +34,37 @@ struct Transition {
             since = now;
         }
         return Value(now);
+    }
+};
+
+inline float FocusGrowth(float width, float height, float scale, float progress)
+{
+    const float edge = (std::max)(width,height);
+    return edge > 0 ? (std::min)(.052f, 6.f*scale/edge)*progress : 0.f;
+}
+
+// Signed position of the active page in hub widths. Reversing while a page
+// travels starts from its current screen position. Reduced motion snaps to it.
+class HubSlide {
+    uint64_t revision_ = 0, since_ = 0;
+    float from_ = 0;
+    bool initialized_ = false;
+    float At(uint64_t now) const {
+        return from_*(1.f-Ease(now >= since_ ? now-since_ : 0));
+    }
+public:
+    float Offset(uint64_t revision, int direction, uint64_t now, bool animate) {
+        if (!initialized_ || !animate || now < since_) {
+            revision_ = revision;
+            since_ = now;
+            from_ = 0;
+            initialized_ = true;
+        } else if (revision_ != revision) {
+            from_ = std::clamp(At(now)+float(direction),-1.f,1.f);
+            since_ = now;
+            revision_ = revision;
+        }
+        return At(now);
     }
 };
 
