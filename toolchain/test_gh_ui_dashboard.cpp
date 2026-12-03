@@ -74,7 +74,16 @@ static void CheckMosaic()
                     for (int i=0;i<b.count;++i) {
                         const auto r=frame.Tile(b.tiles[i]);
                         assert(r.l>=size.l && r.r<=size.r && r.b<=frame.board.b+0.01f && r.t>=frame.board.t);
-                        assert(r.Contains((r.l+r.r)/2,(r.t+r.b)/2) && !r.Contains(r.r,r.b));
+                        auto pointer = menu;
+                        assert(GhMetroClick(pointer,frame,(r.l+r.r)*.5f,(r.t+r.b)*.5f)==b.tiles[i].action);
+                        assert(pointer.Focus()==b.tiles[i].action);
+                        // The exclusive bottom-right is a gutter or outside the board.
+                        assert(GhMetroClick(pointer,frame,r.r,r.b)==None);
+                        for (int tab=0;tab<3;++tab) {
+                            const auto rect=frame.tabs[tab];
+                            assert(GhMetroClick(pointer,frame,(rect.l+rect.r)*.5f,(rect.t+rect.b)*.5f)==None);
+                            assert(int(pointer.Hub())==tab && !pointer.OnTabs());
+                        }
                         for(int j=0;j<i;++j) {
                             const auto other=frame.Tile(b.tiles[j]);
                             assert(r.r<=other.l || r.l>=other.r || r.b<=other.t || r.t>=other.b);

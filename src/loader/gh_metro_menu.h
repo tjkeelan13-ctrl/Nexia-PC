@@ -157,3 +157,21 @@ inline GhMetroFrame GhMetroArrange(const GhMetroRect& safe, float textScale)
     }
     return f;
 }
+
+inline GhDashboardAction GhMetroClick(GhMetroMenu& menu, const GhMetroFrame& frame, float x, float y)
+{
+    for (int i = 0; i < 3; ++i) {
+        if (frame.tabs[i].Contains(x, y)) {
+            menu.SelectHub(static_cast<GhMetroHub>(i), false);
+            return GhDashboardAction::None;
+        }
+    }
+    const auto board = menu.Board();
+    for (int i = 0; i < board.count; ++i) {
+        if (frame.Tile(board.tiles[i]).Contains(x, y)) {
+            menu.SelectTile(board.tiles[i]);
+            return menu.Focus();
+        }
+    }
+    return GhDashboardAction::None;
+}
