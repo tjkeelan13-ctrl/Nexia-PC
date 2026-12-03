@@ -1366,6 +1366,7 @@ static thread_local LuiTransferJob* g_luiWorkerTransfer = nullptr;
 static bool LuiTransferOwns(uint32_t app) { return app && g_luiTransfer.Active(app); }
 static std::timed_mutex g_luiSteamMetadataMutex;
 static std::atomic<std::shared_ptr<ghsteamlogin::Attempt>> g_luiGameLogin;
+static std::atomic<bool> g_luiInstallsAwaitingSteam{false};
 static bool LuiSteamLoginStalled()
 {
     const auto login = g_luiGameLogin.load();
@@ -2739,8 +2740,9 @@ static LuiStartDl LuiStartTransfer(LauncherItem it, LuiAcquireMode mode, const s
         return LuiStartDl::Failed;
     }
     const uint32_t app = it.app; // evaluated before moving the row into the worker
+    const auto retryAfterLogin = std::make_shared<std::atomic<bool>>(false);
     const bool started = g_luiTransfer.Start(app, fast, std::move(initial),
-        [it=std::move(it), api, mode, account](LuiTransferJob& job) {
+        [it=std::move(it), api, mode, account, retryAfterLogin](LuiTransferJob& job) {
             // Each CM metadata sign-in has exclusive use of the account until
             // its manifest and depot keys are ready. CDN transfer proceeds independently.
             std::unique_lock<std::timed_mutex> metadata(g_luiSteamMetadataMutex, std::defer_lock);
@@ -2749,8 +2751,8 @@ static LuiStartDl LuiStartTransfer(LauncherItem it, LuiAcquireMode mode, const s
                 return !job.stop.load() && !LuiSteamLoginStalled();
             })) {
                 if (!job.stop.load()) {
-                    job.Update([](LauncherDlProg& progress) { progress.phase = L"Steam sign-in timed out. Restart Nexia PC to retry."; });
-                    GhRecordDiagnostic(ghdiag::Cause::LaunchRefused);
+                    retryAfterLogin->store(true);
+                    job.Update([](LauncherDlProg& progress) { progress.phase = L"Waiting for Steam recovery · install request saved"; });
                 }
                 return false;
             }
@@ -2780,7 +2782,14 @@ static LuiStartDl LuiStartTransfer(LauncherItem it, LuiAcquireMode mode, const s
             Diag("DOWNLOAD background result app=" + std::to_string(it.app) +
                  (ok ? " installed" : job.stop.load() ? " stopped" : " failed"));
             return ok;
-        }, [ticket] { DeleteFileW(ticket.c_str()); });
+        }, [ticket, retryAfterLogin] {
+            if (retryAfterLogin->load()) {
+                // This job never opened its install. Keep its account-scoped
+                // ticket for a recovered login in this process or the next.
+                g_luiInstallsAwaitingSteam.store(true);
+                g_webLibDirty.store(true);
+            } else DeleteFileW(ticket.c_str());
+        });
     if (!started) DeleteFileW(ticket.c_str());
     return started ? LuiStartDl::Started : LuiStartDl::Failed;
 }
@@ -3093,6 +3102,16 @@ static void LuiRestoreTransfer(uint32_t launching, const std::vector<LauncherIte
             break;
         }
     }
+#endif
+}
+
+static void LuiResumeInstallsAfterLogin(uint32_t launching, const std::vector<LauncherItem>* library = nullptr)
+{
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (!g_luiInstallsAwaitingSteam.load()) return;
+    const auto login = g_luiGameLogin.load();
+    if (login && login->Status() == ghsteamlogin::Phase::Ready && g_luiInstallsAwaitingSteam.exchange(false))
+        LuiRestoreTransfer(launching, library);
 #endif
 }
 
@@ -5617,7 +5636,7 @@ static ghsteamlogin::Phase LuiRunGameLogin(HMODULE mod, ghsteamlogin::Attempt& a
     using LoginFn = int(*)(void(*)(void*, int), void*, const wchar_t*);
     if (auto cached = reinterpret_cast<LoginFn>(GetProcAddress(mod, "GhRunCachedGameLogin"))) {
         const auto progress = [](void* ctx, int stage) {
-            static_cast<ghsteamlogin::Attempt*>(ctx)->Progress(stage == 1 ? Phase::SigningIn : Phase::Preparing);
+            static_cast<ghsteamlogin::Attempt*>(ctx)->BridgeProgress(static_cast<ghsteamlogin::Stage>(stage));
         };
         const std::wstring privateFile = std::wstring(kLocalState) + L"gh_cred.txt";
         return cached(progress, &attempt, privateFile.c_str()) ? Phase::Ready : Phase::Failed;
@@ -5636,6 +5655,8 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
                                        == INVALID_FILE_ATTRIBUTES)) return true;
     WORD previous = 0xffff;
     Phase last = Phase::Cancelled;
+    auto lastStage = static_cast<ghsteamlogin::Stage>(0);
+    bool restartRequested = false, restartReturned = false;
     for (;;) {
         if (!attempt || attempt->phase == Phase::Cancelled) {
             // The engine reads these at load, before the selected guest's CRT
@@ -5648,32 +5669,48 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
             const std::string value = std::to_string(app);
             SetEnvironmentVariableA("SteamAppId", app ? value.c_str() : nullptr);
             SetEnvironmentVariableA("SteamGameId", app ? value.c_str() : nullptr);
-            attempt = ghsteamlogin::Attempt::Start(g_luiSteamMetadataMutex, [mod](auto& a) { return LuiRunGameLogin(mod, a); });
+            attempt = ghsteamlogin::Attempt::Start(g_luiSteamMetadataMutex, [mod](auto& a) { return LuiRunGameLogin(mod, a); }, app);
             g_luiGameLogin.store(attempt);
         }
         const Phase phase = attempt->Status();
+        const auto stage = attempt->stage.load();
+        const auto reason = ghsteamlogin::FailureReason(phase, stage);
         const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
             ghsteamlogin::Attempt::Clock::now() - attempt->began).count();
-        const wchar_t* text = L"Connecting to Steam";
+        const wchar_t* text = L"Starting the Steam game runtime";
         switch (phase) {
-        case Phase::Ready: text = L"Ready"; break;
-        case Phase::WaitingForTransfers: text = L"Waiting for Steam downloads to finish preparing files"; break;
-        case Phase::SigningIn: text = L"Signing in with the saved Steam account"; break;
+        case Phase::Ready: text = L"Steam is ready"; break;
+        case Phase::WaitingForTransfers: text = L"Waiting for the current Steam library or download request"; break;
+        case Phase::SigningIn:
+            switch (stage) {
+            case ghsteamlogin::Stage::Disconnecting: text = L"Closing the temporary Steam connection"; break;
+            case ghsteamlogin::Stage::Connecting: text = L"Reconnecting to Steam"; break;
+            case ghsteamlogin::Stage::Confirming: text = L"Waiting for Steam to confirm the saved account"; break;
+            default: text = L"Opening the saved Steam sign-in"; break;
+            }
+            break;
         case Phase::Preparing: text = L"Preparing Steam game services"; break;
-        case Phase::Failed: text = L"Steam could not sign in for this game."; break;
-        case Phase::TimedOut: text = L"The Steam game runtime did not finish signing in."; break;
-        case Phase::UpdateBridge: text = L"This Steam bridge needs an update for saved game sign-in."; break;
-        case Phase::Busy: text = L"A Steam download is still preparing its files."; break;
+        case Phase::TimedOut: case Phase::Failed: text = ghsteamlogin::FailureMessage(reason); break;
+        case Phase::UpdateBridge: text = L"Update the Steam bridge in Updates to use saved game sign-in."; break;
+        case Phase::Busy: text = L"Another Steam request is still using the connection."; break;
         default: break;
         }
-        if (phase != last) {
+        if (phase != last || stage != lastStage) {
             Diag("STEAMRT " + LuiNarrow(text) + " elapsed=" + std::to_string(elapsed) + "s");
-            if (phase == Phase::Failed || phase == Phase::TimedOut || phase == Phase::UpdateBridge) {
-                if (!attempt->diagnosed.exchange(true)) GhRecordDiagnostic(ghdiag::Cause::LaunchRefused);
+            if ((reason != ghsession::Reason::None || phase == Phase::UpdateBridge) &&
+                !attempt->diagnosed.exchange(true)) {
+                GhRecordDiagnostic(ghdiag::Cause::LaunchRefused);
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+                if (reason != ghsession::Reason::None) LuiReportSteamSetupFailure(attempt->app, reason);
+#endif
             }
             last = phase;
+            lastStage = stage;
         }
-        if (phase == Phase::Ready) return true;
+        if (phase == Phase::Ready) {
+            LuiResumeInstallsAfterLogin(GhTitleAppFor(guest));
+            return true;
+        }
         const WORD key = LuiPadPressed(previous);
         if (key & XINPUT_GAMEPAD_B) {
             attempt->CancelIfQueued();
@@ -5685,33 +5722,41 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
         } else {
             const bool busy = phase == Phase::Busy;
             const bool update = phase == Phase::UpdateBridge;
-            // Login errors permit the existing optional-game offline route once
-            // the worker has finished. A hung engine must not race guest startup.
-            const bool offline = phase == Phase::Failed &&
-                ghsteamlib::CanPlayOffline(ghsteamlib::RuntimeRoute::LoginUnavailable, required);
+            const bool retryHere = busy || (phase == Phase::Failed && stage == ghsteamlogin::Stage::LocalRecord);
+            const bool offline = ghsteamlogin::OfferOffline(phase, required, stage);
+            if (!update && (key & XINPUT_GAMEPAD_A)) {
+                if (retryHere) { attempt.reset(); continue; }
+                restartRequested = true;
+            }
+            if (offline && (key & XINPUT_GAMEPAD_X)) return true;
+            // Poll the same worker on every frame, including while installs
+            // finish or the retry choices are visible. A late successful login
+            // can launch the game without a second login or process restart.
+            const auto recovery = ghsteamlogin::Retry(attempt->Status(), restartRequested, restartRequested && g_luiTransfer.Active());
+            if (recovery == ghsteamlogin::RetryAction::Launch) continue;
+            if (recovery == ghsteamlogin::RetryAction::Restart) {
+                LuiDrawStatus(L"Restarting the Steam runtime to retry this game.");
+                LuiPresent();
+                LuiRestartForSteam(guest);
+                restartRequested = false;
+                restartReturned = true;
+                previous = 0xffff;
+            }
             GhUiModalVM vm;
             vm.overPage = false;
             vm.heading.set(L"Steam sign-in");
             vm.body.set(text);
-            if (!busy && !update && !offline) {
-                if (g_luiTransfer.Active()) {
-                    // A timed-out login can still complete while an active transfer finishes.
-                    LuiDrawStatus(L"Waiting for Steam or active installs.   B  Back");
-                    LuiPresent(); Sleep(30); continue;
-                }
-                return LuiRecoverSteamForPlay(guest, steamRestarted);
-            }
-            vm.note.set(busy ? L"Return to the library or check again." : update ?
-                L"Update the Steam bridge in Updates." : L"You can retry Steam or continue offline.");
-            if (!update) vm.addChoice(busy ? L"A  Check again" : L"A  Retry Steam");
+            vm.note.set(recovery == ghsteamlogin::RetryAction::WaitForInstalls ? L"Your installs are still running. Retry will start when they finish." :
+                        restartReturned ? L"Nexia PC is still open. You can retry or return to your library." :
+                        busy ? L"Your saved account is unchanged. Check again when the other request finishes." :
+                        update ? L"Return to the library and open System, then Updates." :
+                        retryHere ? L"Retry reads the local sign-in again. For account options, open System, then Updates." :
+                        steamRestarted ? L"Steam already restarted once. Retry or return to the library." :
+                        L"Retry restarts the game runtime. Your account and installed games stay on this console.");
+            if (!update && !restartRequested) vm.addChoice(busy ? L"A  Check again" : L"A  Retry Steam");
             if (offline) vm.addChoice(L"X  Play offline");
             vm.addChoice(L"B  Back");
             g_lui.dc->BeginDraw(); GhUiPageModal(vm); g_lui.dc->EndDraw();
-            if (!update && (key & XINPUT_GAMEPAD_A)) {
-                if (busy) { attempt.reset(); continue; }
-                return LuiRecoverSteamForPlay(guest, false);
-            }
-            if ((key & XINPUT_GAMEPAD_X) && offline) return true;
         }
         LuiPresent(); Sleep(30);
     }
@@ -10126,6 +10171,9 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             if (std::exchange(g_luiLibraryRestorePending, false)) LuiRestoreTransfer(0, &all);
 #endif
         }
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        LuiResumeInstallsAfterLogin(0, &all);
+#endif
         {
             std::string rid;
             { std::lock_guard<std::mutex> lk(g_webLaunchMu);

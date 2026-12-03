@@ -49,12 +49,14 @@ enum class Reason : uint8_t {
     ReadLauncherStartup, ReadLauncherWindow, ReadLauncherInput, ReadLauncherGraphics,
     ReadLauncherFile, ReadLauncherModule, ReadLauncherApi,
     SteamSetupBridgeMissing, SteamSetupStorage, SteamSetupCacheContents, SteamSetupDownload,
-    SteamSetupIntegrity, SteamSetupMemory, SteamSetupWorker, SteamSetupBridgeLoad
+    SteamSetupIntegrity, SteamSetupMemory, SteamSetupWorker, SteamSetupBridgeLoad,
+    SteamLoginRuntime, SteamLoginLocalRecord, SteamLoginDisconnect, SteamLoginConnect,
+    SteamLoginConfirmation, SteamLoginAccountMismatch, SteamLoginServices, SteamLoginUnfinished
 };
 
 inline constexpr bool IsSteamSetupFailure(Reason reason) noexcept
 {
-    return reason >= Reason::SteamSetupBridgeMissing && reason <= Reason::SteamSetupBridgeLoad;
+    return reason >= Reason::SteamSetupBridgeMissing && reason <= Reason::SteamLoginUnfinished;
 }
 
 inline constexpr bool IsMissingImport(Reason reason)
@@ -89,8 +91,10 @@ inline constexpr auto ReasonNames = std::to_array<std::string_view>({
     "read_launcher_file", "read_launcher_module", "read_launcher_api",
     "steam_setup_bridge_missing", "steam_setup_storage", "steam_setup_cache_contents", "steam_setup_download",
     "steam_setup_integrity", "steam_setup_memory", "steam_setup_worker", "steam_setup_bridge_load",
+    "steam_login_runtime", "steam_login_local_record", "steam_login_disconnect", "steam_login_connect",
+    "steam_login_confirmation", "steam_login_account_mismatch", "steam_login_services", "steam_login_unfinished",
 });
-static_assert(ReasonNames.size() == static_cast<size_t>(Reason::SteamSetupBridgeLoad) + 1);
+static_assert(ReasonNames.size() == static_cast<size_t>(Reason::SteamLoginUnfinished) + 1);
 
 template<class Enum, size_t N>
 inline std::string_view Name(Enum value, const std::array<std::string_view, N>& names)

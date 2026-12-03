@@ -269,7 +269,7 @@ static void checkGameLoginWait() {
     auto cancelled = Attempt::Start(metadata, neverStart);
     cancelled->CancelIfQueued();
     assert(cancelled->Status() == Phase::Cancelled);
-    auto busy = Attempt::Start(metadata, neverStart, 5ms);
+    auto busy = Attempt::Start(metadata, neverStart, 0, 5ms);
     await([&] { return busy->Status() == Phase::Busy; });
     occupied.unlock();
 
@@ -279,21 +279,39 @@ static void checkGameLoginWait() {
     std::atomic<bool> release{false};
     auto slow = Attempt::Start(metadata, [&](Attempt& login) {
         ++starts;
-        login.Progress(Phase::SigningIn);
+        login.BridgeProgress(Stage::Reading);
+        login.BridgeProgress(Stage::Confirming);
         while (!release) std::this_thread::sleep_for(1ms);
-        login.Progress(Phase::Preparing);
+        login.BridgeProgress(Stage::Preparing);
         return Phase::Ready;
-    }, 1s, 70ms);
+    }, 70, 1s, 70ms);
     await([&] { return slow->phase == Phase::SigningIn; });
     slow->CancelIfQueued();
     auto reopened = slow;
     await([&] { return reopened->Status() == Phase::TimedOut; });
-    assert(!metadata.try_lock() && starts == 1);
+    assert(!metadata.try_lock() && starts == 1 && reopened->app == 70 && reopened->stage == Stage::Confirming);
+    assert(!OfferOffline(reopened->Status(), false, reopened->stage));
+    assert(Retry(reopened->Status(), false, false) == RetryAction::Observe);
+    assert(Retry(reopened->Status(), true, true) == RetryAction::WaitForInstalls);
+    assert(Retry(reopened->Status(), true, false) == RetryAction::Restart);
     release = true;
     await([&] { return reopened->Status() == Phase::Ready; });
+    assert(Retry(reopened->Status(), true, true) == RetryAction::Launch);
+    assert(Retry(reopened->Status(), true, false) == RetryAction::Launch);
     assert(metadata.try_lock()); metadata.unlock();
     assert(starts == 1);
 
+    using ghsession::Reason;
+    assert(FailureReason(Phase::Ready, Stage::Preparing) == Reason::None);
+    assert(FailureReason(Phase::Cancelled, Stage::Confirming) == Reason::None);
+    assert(FailureReason(Phase::Busy, Stage::Connecting) == Reason::None);
+    assert(FailureReason(Phase::TimedOut, Stage::Confirming) == Reason::SteamLoginConfirmation);
+    assert(FailureReason(Phase::Failed, Stage::ConnectTimeout) == Reason::SteamLoginConnect);
+    assert(FailureReason(Phase::Failed, Stage::LocalRecordChanged) == Reason::SteamLoginLocalRecord);
+    assert(FailureReason(Phase::TimedOut, Stage::StartingEngine) == Reason::SteamLoginRuntime);
+    assert(OfferOffline(Phase::Failed, false, Stage::ConnectTimeout));
+    assert(!OfferOffline(Phase::Failed, true, Stage::ConnectTimeout));
+    assert(!OfferOffline(Phase::Failed, false, Stage::AccountMismatch));
     auto failed = Attempt::Start(metadata, [](Attempt&) -> Phase { throw 1; });
     await([&] { return failed->Status() == Phase::Failed; });
     auto old = Attempt::Start(metadata, [](Attempt&) { return Phase::UpdateBridge; });

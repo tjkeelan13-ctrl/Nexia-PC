@@ -45,7 +45,9 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
     const setup = {...r, reason:'steam_setup_storage', outcome:'launch_failed', phase:'starting',
       architecture:'unknown', exitCode:null, exceptionCode:null, missingApi:false};
     for (const reason of ['steam_setup_bridge_missing','steam_setup_storage','steam_setup_cache_contents',
-        'steam_setup_download','steam_setup_integrity','steam_setup_memory','steam_setup_worker','steam_setup_bridge_load']) {
+        'steam_setup_download','steam_setup_integrity','steam_setup_memory','steam_setup_worker','steam_setup_bridge_load',
+        'steam_login_runtime','steam_login_local_record','steam_login_disconnect','steam_login_connect',
+        'steam_login_confirmation','steam_login_account_mismatch','steam_login_services','steam_login_unfinished']) {
       assert.equal(validReport({...setup, reason}), true, reason);
     }
     for (const field of [{outcome:'crash'}, {phase:'guest_execution'}, {architecture:'x64'}, {missingApi:true},
