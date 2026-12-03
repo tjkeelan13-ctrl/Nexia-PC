@@ -254,6 +254,8 @@ The 0.1.2.21 signed package maps the latest reported launcher fault to `CrashObs
 
 The observer's checked diagnostic reads shipped in 0.1.2.24. Two reports from that build attributed the read access violation to a game-engine module after entry. The startup blocker remains open. Neither record establishes whether Nexia itself closed or why the game made that read.
 
+The next diagnostic build preserves a caught Geometry Dash engine read in the local checkpoint before guest cleanup. If a full report completes, its event list can also show whether the main guest worker registered a window class or received a window handle through Nexia after entering the executable. These markers carry no class names or handle values. A missing marker leaves that operation unconfirmed.
+
 Source review found that the x64 first-chance observer could terminate the main guest thread before native DLL exception handlers ran. Guest-handled access violations now continue inside guarded startup and entry. The remaining terminal report distinguishes read, write and execute faults, including whether the faulting instruction was inside the mapped game executable. Two 0.1.2.13 runs now show repeated reads outside the known main image, and a third ended without exit evidence. On 0.1.2.14 a read fault was attributed to an instruction in the launcher. Another session ended without an exit record. The revised crash observer bounds its instruction reads. If guest threads cannot be confirmed stopped, Nexia keeps their image mapped and offers recovery in a fresh launcher process. Windows fixtures cover both paths. The game and host failure remain open on Series X. [Compatibility report](COMPATIBILITY.md#geometry-dash-launch-report)
 
 ## Hardware baseline test #001 follow-ups

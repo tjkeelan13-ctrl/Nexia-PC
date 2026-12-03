@@ -120,6 +120,25 @@ int main()
         observed.exceptionCode = 0xc000001du;
         assert(Finish(observed, false, true, false, 0).reason == Reason::GuestException);
     }
+    // Normal publication may never run if the host dies during cleanup.
+    // An already classified Geometry Dash fault survives the disk round trip.
+    auto gd = Result{};
+    gd.title = Title::GeometryDash;
+    gd.architecture = Architecture::X64;
+    gd.phase = Phase::GuestExecution;
+    gd.outcome = Outcome::Crash;
+    gd.reason = Reason::ReadGameEngine;
+    gd.exceptionCode = 0xc0000005u;
+    assert(CanCheckpointRead(gd, 0) && !CanCheckpointRead(gd, 4));
+    assert(Restore(Bytes(Checkpoint(gd)), recovered) && recovered.outcome == Outcome::Crash &&
+           recovered.reason == gd.reason && recovered.exceptionCode == gd.exceptionCode && !recovered.launcherSite);
+    auto wrong = gd;
+    wrong.title = Title::Other; assert(!CanCheckpointRead(wrong, 0));
+    wrong = gd; wrong.architecture = Architecture::X86Native; assert(!CanCheckpointRead(wrong, 0));
+    wrong = gd; wrong.phase = Phase::MappingImage; assert(!CanCheckpointRead(wrong, 0));
+    wrong = gd; wrong.exceptionCode = 0; assert(!CanCheckpointRead(wrong, 0));
+    wrong = gd; wrong.reason = Reason::ReadLauncher; assert(!CanCheckpointRead(wrong, 0));
+    assert(CanCheckpointRead(wrong, 4));
     auto gmodCrash = crash;
     gmodCrash.title = KnownTitle(4000);
     assert(Restore(Bytes(Checkpoint(gmodCrash)), recovered) && recovered.title == Title::GarrysMod);

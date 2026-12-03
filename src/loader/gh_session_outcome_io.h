@@ -114,11 +114,11 @@ static void GhStartSessionOutcome()
     g_sessionFailure.store(ghsession::Reason::None, std::memory_order_relaxed);
     g_sessionExceptionCode.store(0, std::memory_order_relaxed);
     g_sessionInProgress = {};
+    g_sessionInProgress.title = ghsession::KnownTitle(g_launcherSelectedApp);
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-    g_sessionInProgress.traceGeneration = g_crashTrace.Begin();
+    g_sessionInProgress.traceGeneration = g_crashTrace.Begin(g_sessionInProgress.title == ghsession::Title::GeometryDash);
 #endif
     g_sessionInProgress.packageVersion = GhOwnPackageVersion();
-    g_sessionInProgress.title = ghsession::KnownTitle(g_launcherSelectedApp);
     g_sessionInProgress.recordedAtSeconds = GhSessionTimeSeconds();
     g_sessionInProgress.shareArmed = g_sessionSharingArmed.load(std::memory_order_relaxed);
     if (GhSessionCaptureEnabled()) GhWriteSessionCheckpoint(g_sessionInProgress);
@@ -143,16 +143,16 @@ static void GhAdvanceSession(ghsession::Phase phase, ghsession::Architecture arc
 // The SEH guard has already returned here. If the process shuts down in later
 // cleanup, the next launch can recover this confirmed fault from the usual
 // private checkpoint. Uncaught process loss still yields the last known phase.
-static void GhCheckpointLauncherRead(ghsession::Reason reason, uint32_t code, uint16_t site) noexcept
+static void GhCheckpointRead(ghsession::Reason reason, uint32_t code, uint16_t site) noexcept
 {
     std::lock_guard lock(g_sessionOutcomeMutex);
-    if (!site || !g_sessionActive || g_guestUserQuit || !g_crashTraceWorker ||
+    if (!g_sessionActive || g_guestUserQuit || !g_crashTraceWorker ||
         g_crashTraceWorker != g_sessionInProgress.traceGeneration) return;
     auto fault = g_sessionInProgress;
     fault.outcome = ghsession::Outcome::Crash;
     fault.reason = reason;
     fault.exceptionCode = code;
-    if (!ghsession::HasLauncherReadEvidence(fault)) return;
+    if (!ghsession::CanCheckpointRead(fault, site)) return;
     fault.launcherSite = site;
     fault.recordedAtSeconds = GhSessionTimeSeconds();
     g_sessionInProgress = fault;

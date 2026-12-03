@@ -12,15 +12,17 @@ namespace ghcollect {
 enum class TraceEvent : uint8_t {
     None, SteamBridgeLoaded, SteamEngineBegin, SteamEngineReturned, GuestRead,
     X86Begin, X86Failed, X86Returned, ImageAllocated, ImageRelocated, ImportsBound,
-    ProtectionsSet, TlsCallbacks, EntryCalled, GuestException, EntryReturned, GuestExit, GlContextDeclined
+    ProtectionsSet, TlsCallbacks, EntryCalled, GuestException, EntryReturned, GuestExit, GlContextDeclined,
+    WindowClassRegistered, WindowHandleReturned
 };
 
 inline constexpr auto TraceNames = std::to_array<std::string_view>({
     "", "steam_bridge_loaded", "steam_engine_begin", "steam_engine_returned", "guest_read",
     "x86_begin", "x86_failed", "x86_returned", "image_allocated", "image_relocated", "imports_bound",
-    "protections_set", "tls_callbacks", "entry_called", "guest_exception", "entry_returned", "guest_exit", "gl_context_declined"
+    "protections_set", "tls_callbacks", "entry_called", "guest_exception", "entry_returned", "guest_exit", "gl_context_declined",
+    "window_class_registered", "window_handle_returned"
 });
-static_assert(TraceNames.size() == static_cast<size_t>(TraceEvent::GlContextDeclined) + 1);
+static_assert(TraceNames.size() == static_cast<size_t>(TraceEvent::WindowHandleReturned) + 1);
 
 class Trace {
 public:
@@ -110,12 +112,14 @@ inline std::string WithTrace(std::string body, const Trace& trace)
 // handling never wait for a worker which could be in the middle of shutdown.
 class SessionTrace {
 public:
-    uint64_t Begin() noexcept
+    uint64_t Begin(bool captureGuestWindow = false) noexcept
     {
         active.store(0);
         std::unique_lock lock(mutex, std::try_to_lock);
         if (!lock) return 0;
         trace = {};
+        armWindowOnEntry = captureGuestWindow;
+        pendingWindowEvents = {};
         ++generation;
         if (!generation) ++generation;
         active.store(generation);
@@ -128,7 +132,21 @@ public:
     {
         if (!worker || worker != Active()) return;
         std::unique_lock lock(mutex, std::try_to_lock);
-        if (lock && worker == Active() && worker == generation) trace.Add(event);
+        if (!lock || worker != Active() || worker != generation) return;
+        // Steam uses the same window shims during bootstrap. Only the selected
+        // guest worker can contribute these two observations after PE entry.
+        if (event == TraceEvent::EntryCalled && armWindowOnEntry) {
+            pendingWindowEvents = {true, true};
+            armWindowOnEntry = false;
+        } else if (event == TraceEvent::WindowClassRegistered || event == TraceEvent::WindowHandleReturned) {
+            auto& pending = pendingWindowEvents[event == TraceEvent::WindowHandleReturned ? 1 : 0];
+            if (!pending) return;
+            pending = false;
+        } else if (event == TraceEvent::GuestException || event == TraceEvent::GuestExit ||
+                   event == TraceEvent::EntryReturned) {
+            pendingWindowEvents = {};
+        }
+        trace.Add(event);
     }
     void RecordLauncherSite(uint64_t worker, uint16_t site) noexcept
     {
@@ -146,6 +164,8 @@ private:
     std::atomic<uint64_t> active{};
     std::mutex mutex;
     uint64_t generation = 0;
+    bool armWindowOnEntry = false;
+    std::array<bool, 2> pendingWindowEvents{};
     Trace trace;
 };
 } // namespace ghcollect

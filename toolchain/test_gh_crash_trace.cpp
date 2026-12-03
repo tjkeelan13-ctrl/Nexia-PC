@@ -68,6 +68,34 @@ int main()
     late.join();
     log.Finish();
     assert(log.Snapshot(second).Size() == 1 && log.Snapshot(second)[0] == E::X86Begin);
+    // The Steam bootstrap, another worker, a previous run, repeated window
+    // creation and cleanup must not masquerade as guest startup milestones.
+    const auto gd = log.Begin(true);
+    log.Record(gd, E::WindowClassRegistered);
+    log.Record(gd, E::EntryCalled);
+    log.Record(second, E::WindowHandleReturned);
+    log.Record(0, E::WindowClassRegistered);
+    log.Record(gd, E::WindowClassRegistered);
+    log.Record(gd, E::WindowHandleReturned);
+    log.Record(gd, E::WindowClassRegistered);
+    log.Record(gd, E::GuestException);
+    const auto windowTrace = log.Snapshot(gd);
+    assert(windowTrace.Size() == 4 && windowTrace[0] == E::EntryCalled &&
+           windowTrace[1] == E::WindowClassRegistered && windowTrace[2] == E::WindowHandleReturned &&
+           windowTrace[3] == E::GuestException);
+    assert(DecodeTrace(EncodeTrace(windowTrace), decoded) && decoded == windowTrace);
+    const auto windowJSON = WithTrace(original, windowTrace);
+    assert(windowJSON.find(R"("entry_called","window_class_registered","window_handle_returned","guest_exception")") !=
+           windowJSON.npos);
+    const auto beforeWindow = log.Begin(true);
+    log.Record(beforeWindow, E::EntryCalled);
+    log.Record(beforeWindow, E::GuestException);
+    log.Record(beforeWindow, E::WindowHandleReturned);
+    assert(log.Snapshot(beforeWindow).Size() == 2);
+    const auto other = log.Begin();
+    log.Record(other, E::EntryCalled);
+    log.Record(other, E::WindowHandleReturned);
+    assert(log.Snapshot(other).Size() == 1);
     result.traceGeneration = second;
     assert(result.recordedAtSeconds == 0 && original == ghsession::ToJson(result));
     const auto checkpoint = ghsession::Checkpoint(result);

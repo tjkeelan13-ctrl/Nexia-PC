@@ -131,6 +131,18 @@ inline bool HasLauncherReadEvidence(const Result& result) noexcept
          (result.reason >= Reason::ReadLauncherStartup && result.reason <= Reason::ReadLauncherApi));
 }
 
+// Preserve a caught read if the process closes before normal outcome publication.
+// Only launcher faults carry a site. The Geometry Dash game-engine observation
+// uses the existing component category and needs no extra checkpoint fields.
+inline bool CanCheckpointRead(const Result& result, uint16_t site) noexcept
+{
+    if (site) return HasLauncherReadEvidence(result);
+    return result.title == Title::GeometryDash && result.outcome == Outcome::Crash &&
+        result.architecture == Architecture::X64 && result.phase >= Phase::GuestExecution &&
+        !result.hasExitCode && result.exceptionCode == 0xc0000005u &&
+        result.reason == Reason::ReadGameEngine;
+}
+
 inline bool Recent(const Result& result, uint64_t now)
 {
     return result.recordedAtSeconds && now >= result.recordedAtSeconds &&

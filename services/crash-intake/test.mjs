@@ -90,6 +90,16 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
       body:JSON.stringify(body)
     }), {DB});
     const logged = {...r, title:'garrys-mod', events:['steam_engine_begin','guest_read','entry_called','guest_exception']};
+    const gdWindow = {...r, architecture:'x64', reason:'read_game_engine',
+      events:['entry_called','window_class_registered','window_handle_returned','guest_exception']};
+    assert.equal(await call('v1/crashes','POST',gdWindow),201);
+    assert.deepEqual(run([['SELECT events FROM reports WHERE reason=?',['read_game_engine']]])[0].rows,
+      [[JSON.stringify(gdWindow.events)]]);
+    run([['DELETE FROM reports WHERE reason=?',['read_game_engine']]]);
+    for (const invalid of [{title:'other'}, {architecture:'x86_native'}, {phase:'starting'},
+        {events:['window_handle_returned','window_handle_returned']}, {events:[{windowClass:'private'}]}]) {
+      assert.equal(validReport({...gdWindow,...invalid}),false);
+    }
     const moduleFault = {...r,architecture:'x64',reason:'read_launcher',events:['gl_context_declined',{launcherSite:341}]};
     assert.equal(validReport(moduleFault),true);
     for (const sample of [{...moduleFault,reason:'access_read'}, {...moduleFault,events:[{launcherSite:0}]},
