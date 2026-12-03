@@ -5,6 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 
 suites=(
   toolchain/nexia/test-host.sh
+  toolchain/nexia/test-release.sh
   toolchain/test_gh_diagnostics.sh
   toolchain/test_gh_session_outcome.sh
   toolchain/test_gh_crash_collection.sh
