@@ -6,7 +6,9 @@ The experimental launcher includes a controller-operated LZ4 memory experiment. 
 
 Open **Settings → Diagnostics → Memory experiment** at the dashboard. Press **A** for a 128 MiB test or **X** for a 6 GiB test. **B** cancels during a run. At the result, **X** toggles the measurements. Each run writes the latest aggregate result to `LocalState/NexiaMemoryExperiment.json`.
 
-To share the measurements, open Nexia PC's **LocalState** in Xbox Device Portal's **File explorer** and download **NexiaMemoryExperiment.json**. Attach that single file to the test discussion. The private crash inbox accepts crash reports and launch checkpoints. The memory experiment keeps its measurements on the console.
+With **Auto reports** enabled, finishing a test sends its status and numeric measurements to the private Nexia inbox in the background. On an in-place update, the launcher also checks for a saved result from an earlier build. It can send that result automatically if automatic sharing was already enabled when the console saved it and is still enabled. With sharing off, press **Y** on the experiment screen to send the saved result yourself. A receipt on that screen confirms delivery. An unconfirmed result stays available locally. The package version in the inbox identifies the build that submitted the result, which can be newer than the build that ran the test.
+
+The temporary inbox stores only aggregate measurements for up to three days before they become eligible for deletion. The hourly cleanup removes expired rows even after submissions close. Maintainers can inspect the private `memory_experiments` table. The client keeps the latest result in LocalState so it can also be inspected offline. [Submission and retention](../../services/crash-intake/README.md)
 
 The test reserves one contiguous 64-bit address range and touches every 64 KiB page with a page-specific pattern. It writes packed LZ4 or raw records to one temporary file under DevelopmentFiles and decommits each 4 MiB window. Once the entire working set has been written simultaneously to storage, it restores windows alternating between high and low addresses. Each restored byte is checked against independently regenerated data. A short read, a short write, corruption, or a refused commit stops the test. The OS releases the reservation and deletes the scratch file when its handle closes, including process termination.
 
@@ -15,6 +17,10 @@ The full workload deliberately uses 63 repeating pages and one incompressible pa
 On a Linux host the full test reserved, evicted and verified 6,442,450,944 bytes. It committed up to 4 MiB of test pages at once, with 2,498,560 bytes of index and scratch. It wrote and read 474 MiB each, across 96,768 compressed and 1,536 raw pages. This synthetic result does not predict a game's compression ratio, SSD bandwidth or frame times. Series X results and a real game trace are pending.
 
 Run `toolchain/test_gh_memory_experiment.sh` for the quick regression and failure cases, or append `--full` to reproduce the 6 GiB host experiment. The experimental Windows signing job exercises the full Windows storage and reservation backend against a temporary test directory.
+
+### Retiring the console experiment
+
+Keep the field test available while Series X measurements are still needed to decide whether to try LZ4 on the live guest pager. Once that decision is recorded, remove `GH_NEXIA_MEMORY_EXPERIMENT_SHARING` from the experimental package profile to retire the menu, startup import and uploader together. Disable the deployed intake with `NEXIA_MEMORY_EXPERIMENT_INTAKE` set to `0` and publish the configuration. Keep expiry running until the last accepted result has aged out and the table is empty. The shared pager, its codec tests and ordinary crash reporting have separate lifecycles.
 
 ## Existing pager
 
