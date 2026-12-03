@@ -2,6 +2,11 @@
 
 ## Experimental integration builds
 
+- Steam sign-in, the owned library and the optional in-game runtime share one Steam package entry. Play checks the installed runtime and its pinned files when a Steam title is selected.
+- Steam transfers can continue during gameplay. The dashboard and the in-game guide share one download worker, the active account and the partial install on disk.
+- Nexia PC now has its own Xbox tile and app name. Focused launcher controls and mouse hover use short animations that respect reduced motion. The GitHub landing page credits the original Greenhouse project.
+- The native 32-bit runner owns its wait handle and reports distinct execution stops. The 64-bit guest gets a chance to handle access violations during startup and execution. The 0.1.2.11 Half-Life and Geometry Dash console reports remain open pending a hardware retest. [Compatibility results](COMPATIBILITY.md)
+
 - Nexia Console opens on a controller home screen with an eligible last-played game, owned library, packages, themes and diagnostics. The launcher respects a saved theme choice.
 - The library now lists owned Steam titles, actual installs and resumable transfers. Compatibility profiles no longer create game tiles. The bundled Steam provider keeps its cached library separate for each signed-in account.
 - Bounded Steam downloads read directly into the destination buffer when the server supplies a usable length. Four test chunks required 72 WinHTTP reads, down from 264 for the same payload, with identical verified files.
