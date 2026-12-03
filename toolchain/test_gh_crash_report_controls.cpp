@@ -6,6 +6,7 @@ int main() {
     using namespace ghreportui;
     using State = ghcollect::DeliveryState;
     constexpr auto receipt = "ae390fca-a6a3-4ca9-80c8-011223344557";
+    assert(Describe({State::Sent, "invalid receipt"}).mark != Mark::Check);
     for (const auto state : {State::Empty, State::Ready, State::Queued, State::Sending, State::Sent,
                              State::Retry, State::Expired, State::StorageError}) {
         const auto message = Describe({state, receipt});

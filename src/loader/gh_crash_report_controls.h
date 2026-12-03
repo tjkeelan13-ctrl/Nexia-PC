@@ -24,7 +24,7 @@ inline Message Describe(const ghcollect::DeliveryView& view)
     case S::Sending:
         return {L"Sending crash report", L"Waiting for the private inbox to confirm delivery.", nullptr, Mark::Clock};
     case S::Sent:
-        if (!view.receipt.empty())
+        if (ghcollect::ConfirmedReceipt(view))
             return {L"Crash report received", L"The private Nexia PC inbox confirmed delivery.", nullptr, Mark::Check};
         [[fallthrough]];
     case S::Retry:
