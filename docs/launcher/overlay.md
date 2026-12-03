@@ -15,7 +15,7 @@ It also opens itself in two cases: when an invite arrives (the incoming-invite p
 
 | Panel | Contents |
 |---|---|
-| Menu (`kOvlMenu`) | Controller remap on/off, Input settings, Invite friends (only when the Steam runtime is provided to this game), Return to Greenhouse |
+| Menu (`kOvlMenu`) | Controller remap on/off, Input settings, Invite friends (only when the Steam runtime is provided to this game), return to the launcher |
 | Input hub (`kOvlInputHub`) | Profiles, Layout, Options |
 | Profiles (`kOvlProfiles`) | Choose, create, duplicate, rename, delete a pad-to-keyboard profile |
 | Layout (`kOvlLayout`), Bind (`kOvlBind`) | Bind each control to a key or mouse action, using a d-pad on-screen keyboard |
@@ -47,6 +47,8 @@ Consequences of "copied, not blended":
 
 Because the panels are bitmaps painted with one theme's brushes, a theme change must repaint them. `LauncherRebakeOverlay` does that and is called after a theme switch and after a text-size or safe-area change. It can only run while the launcher owns the device, which is why themes cannot be changed in-game and why the overlay has no theme control. `OverlayRebakeMenuIfStale` rebakes the menu if the "Invite friends" row appears or disappears between sessions.
 
+The Nexia Console layout uses a steel header and command band, a lime focus blade on menus, and a matching accent strip on profiles, bindings, options, and friends rows. The other layouts retain their existing guide treatment and use their own theme colors and typography. Add new guide pages using the frame, controller hints, and row helpers in `src/loader/gh_ui_guide.h`. Textures and copy positions must use the same pixel bounds.
+
 ## Input while it is open
 
 - The overlay reads the real pad state itself.
@@ -56,14 +58,14 @@ Because the panels are bitmaps painted with one theme's brushes, a theme change 
 
 ## Returning to the launcher
 
-"Return to Greenhouse" asks for confirmation, then sets `g_overlayQuitNow`. The loader does not try to tear the game engine down inside the process; engines generally cannot be unloaded and re-initialised cleanly. It ends the session and asks the system to restart the app, so the launcher comes back in a fresh process.
+"Return to Nexia PC" ("Return to Greenhouse" in the other layouts) asks for confirmation, then sets `g_overlayQuitNow`. The loader ends the session and asks the system to restart the app, so the launcher comes back in a fresh process.
 
 ## Limits
 
 - Fixed size and position; not scaled to the game's resolution beyond centring.
 - Opaque panel; no blending with the game.
 - No live text: anything not baked ahead (or baked through the off-device row path) cannot be shown. Long or unusual names are elided at bake time.
-- Not rendered by the UI harness. Overlay changes must be checked on a console.
+- The UI harness previews the guide menu, input hub, profiles, and return confirmation with fixture data. Device validation covers texture upload and composition with the game.
 - The game keeps running underneath; the overlay does not pause it.
 - If a game's frame is not reaching the screen at all, the overlay will not either, since it rides on the same present.
 

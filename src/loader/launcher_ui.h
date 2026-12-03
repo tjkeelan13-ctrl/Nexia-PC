@@ -50,6 +50,7 @@
 // pages are ported one at a time.
 #include "gh_theme.h"
 #include "gh_ui.h"
+#include "gh_ui_guide.h"
 // What Greenhouse is known to do with a title (greenhouse.compat/1). One reviewed
 // file, corpus/compat/compat.json: the website is pushed from it and this reads it.
 // Shipped in the package and updatable as a signed `compat` package; nothing here
@@ -5471,10 +5472,7 @@ static bool LuiModsStreakGate(const std::wstring& guest)
 // no glyphs (FillRectangle still works). OverlayBlit only copies baked
 // textures — same backend as 636029d.
 // ---------------------------------------------------------------------------
-static const float kOvlW = 920.f, kOvlH = 540.f;
-static const float kOvlRowH = 56.f, kOvlRowX = 28.f, kOvlRowY0 = 148.f;
 static const int   kOvlFriendVis = 5;
-static const UINT  kOvlRowW = 864, kOvlRowPh = 52;
 enum { kOvlMenu = 0, kOvlFriends = 1, kOvlIncoming = 2,
        kOvlInputHub = 3, kOvlProfiles = 4, kOvlLayout = 5,
        kOvlOptions = 6, kOvlBind = 7 };
@@ -6089,12 +6087,6 @@ static void OverlayTick()
 //   * a row or keycap texture is filled SQUARE, edge to edge. CopySubresource-
 //     Region does not blend, so a rounded corner would arrive as the
 //     transparent pixel behind it rather than as the game.
-static const float kOvlPad    = 28.f;   // the panel's gutter; equals kOvlRowX
-static const float kOvlEdge   = 3.f;    // the accent rule down each side
-static const float kOvlTopBar = 6.f;
-static const float kOvlSubY   = 96.f;   // the line under the wordmark
-static const float kOvlFootY  = 64.f;   // the hint band, measured up from kOvlH
-
 // A panel paint in progress: the canvas override, the opaque clear, and the
 // flushes the bake needs afterwards. A scope guard because several of these
 // paints have early returns.
@@ -6118,115 +6110,22 @@ struct OverlayPaint {
     OverlayPaint& operator=(const OverlayPaint&) = delete;
 };
 
-// The frame and the wordmark. Assumes an open draw, which is why it is not an
-// OverlayPaint of its own: every panel calls it first.
-static void OverlayPaintChrome()
-{
-    GhUiFill(D2D1::RectF(0, 0, kOvlW, kOvlTopBar), GH_ROLE_ACCENT, 0.f);
-    GhUiFill(D2D1::RectF(0, 0, kOvlEdge, kOvlH), GH_ROLE_ACCENT, 0.f);
-    GhUiFill(D2D1::RectF(kOvlW - kOvlEdge, 0, kOvlW, kOvlH), GH_ROLE_ACCENT, 0.f);
-    GhUiFill(D2D1::RectF(0, kOvlH - kOvlEdge, kOvlW, kOvlH), GH_ROLE_ACCENT, 0.f);
-    GhUiTextDraw(L"GREENHOUSE", GH_TYPE_TITLE,
-                 D2D1::RectF(36.f, 16.f, kOvlW - 36.f, 96.f), GH_ROLE_TEXT);
-}
-
-// The line under the wordmark: what this panel is.
-static void OverlayPaintSub(const wchar_t* s)
-{
-    GhUiTextDraw(s, GH_TYPE_SMALL,
-                 D2D1::RectF(40.f, kOvlSubY, kOvlW - 40.f, kOvlSubY + 40.f), GH_ROLE_TEXT_DIM);
-}
-
-// The hint band at the foot of a panel. Hints, not a pre-written sentence, so
-// the keycap motif and the console's own control names ("MENU", the View
-// button's two squares) come from the same place as every page's footer -- and
-// so the dim role is the on-PANEL one, because that is what this sits on.
-static void OverlayPaintHints(const GhUiHint* h, int n, float footY = kOvlFootY)
-{
-    GhUiHintBar(h, n, D2D1::RectF(40.f, kOvlH - footY, kOvlW - 40.f, kOvlH - 20.f),
-                DWRITE_TEXT_ALIGNMENT_LEADING, GH_ROLE_TEXT_DIM);
-}
-
-// A row inside a panel -- these ARE part of the 920x540 bitmap, so they get the
-// theme's row treatment (radius, gloss, inner edge) exactly like a launcher
-// page's rows. The trailing cell keeps the accent for "ON", because that is the
-// one piece of state on the menu, but takes the on-selection text role rather
-// than the old dim grey when its row is selected: dim-on-selection was legible
-// against one hardcoded blue and is not legible in general.
-static void OverlayPaintRow(float y, float h, bool on, const wchar_t* label,
-                            const wchar_t* trail, bool accentTrail)
-{
-    const D2D1_RECT_F box = D2D1::RectF(kOvlPad, y, kOvlW - kOvlPad, y + h);
-    GhUiRowBg(box, on);
-    GhUiTextDraw(label, GH_TYPE_ITEM,
-                 D2D1::RectF(box.left + 20.f, y, box.right - 192.f, y + h),
-                 GhUiRowTextRole(on, GH_ROLE_TEXT_DIM));
-    if (trail && *trail)
-        GhUiTextDraw(trail, GH_TYPE_ITEM,
-                     D2D1::RectF(box.right - 182.f, y, box.right - 20.f, y + h),
-                     accentTrail ? GH_ROLE_ACCENT : GhUiRowTextRole(on, GH_ROLE_TEXT_DIM),
-                     DWRITE_TEXT_ALIGNMENT_TRAILING);
-}
-
-// A full-width button inside a panel: the confirm and the delete prompt. Filled
-// in a role the theme owns, with its text in the on-fill role.
-static void OverlayPaintButton(float top, float bot, int fillRole, const wchar_t* label)
-{
-    const D2D1_RECT_F r = D2D1::RectF(kOvlPad, top, kOvlW - kOvlPad, bot);
-    GhUiFill(r, fillRole, GhThemeCurrent().radius);
-    GhUiTextDraw(label, GH_TYPE_ITEM,
-                 D2D1::RectF(r.left + 20.f, top, r.right - 20.f, bot), GH_ROLE_TEXT_ON_SEL);
-}
-
 static void OverlayPaintMenu(int sel, bool remapOn)
 {
     OverlayPaint p;
-    OverlayPaintChrome();
-    // Those buttons have been called Menu and View on this console for a decade
-    // -- GH_GLYPH_START already spells the first one "MENU". A baked panel is
-    // plain text, so this one says the names rather than drawing the glyphs.
-    OverlayPaintSub(L"Menu + View to close");
-    const float rowH = 64.f;
-    OverlayPaintRow(140.f, rowH, sel == 0, L"Controller remap", remapOn ? L"ON" : L"OFF", remapOn);
-    OverlayPaintRow(208.f, rowH, sel == 1, L"Input settings", nullptr, false);
-    if (g_ovlMenuHasInvite) {
-        OverlayPaintRow(276.f, rowH, sel == 2, L"Invite friends", nullptr, false);
-        OverlayPaintRow(344.f, rowH, sel == 3, L"Return to Greenhouse", nullptr, false);
-    } else {
-        OverlayPaintRow(276.f, rowH, sel == 3, L"Return to Greenhouse", nullptr, false);
-    }
-    const GhUiHint h[] = { { GH_GLYPH_A, L"Select" }, { GH_GLYPH_B, L"Close" } };
-    OverlayPaintHints(h, 2);
+    GhUiGuideMenu(sel, remapOn, g_ovlMenuHasInvite);
 }
 
 static void OverlayPaintConfirm()
 {
     OverlayPaint p;
-    OverlayPaintChrome();
-    GhUiTextDraw(L"Leave this game?", GH_TYPE_ITEM,
-                 D2D1::RectF(40.f, 160.f, kOvlW - 40.f, 230.f), GH_ROLE_TEXT);
-    GhUiTextDraw(L"Unsaved progress in the title may be lost.", GH_TYPE_SMALL,
-                 D2D1::RectF(40.f, 230.f, kOvlW - 40.f, 280.f), GH_ROLE_TEXT_DIM);
-    OverlayPaintButton(310.f, 390.f, GH_ROLE_WARN, L"A   Yes, return to Greenhouse");
-    const GhUiHint h[] = { { GH_GLYPH_B, L"Cancel" } };
-    OverlayPaintHints(h, 1);
+    GhUiGuideConfirm();
 }
 
 static void OverlayPaintInputHub(int sel)
 {
     OverlayPaint p;
-    OverlayPaintChrome();
-    OverlayPaintSub(L"Controller input");
-    const float rowH = 72.f;
-    OverlayPaintRow(148.f, rowH, sel == 0, L"Profiles", nullptr, false);
-    OverlayPaintRow(228.f, rowH, sel == 1, L"Layout",   nullptr, false);
-    OverlayPaintRow(308.f, rowH, sel == 2, L"Options",  nullptr, false);
-    if (g_nexiaPadRosterEnabled.load(std::memory_order_relaxed)) {
-        GhUiTextDraw(L"Hold Menu and press D-pad left for Player 1 or right for Player 2.",
-                    GH_TYPE_SMALL, D2D1::RectF(40.f, 386.f, kOvlW - 40.f, 426.f), GH_ROLE_TEXT);
-    }
-    const GhUiHint h[] = { { GH_GLYPH_A, L"Open" }, { GH_GLYPH_B, L"Back" } };
-    OverlayPaintHints(h, 2);
+    GhUiGuideInputHub(sel, g_nexiaPadRosterEnabled.load(std::memory_order_relaxed));
 }
 
 // The frame for a page whose rows are blitted on top of it as their own
@@ -6234,34 +6133,35 @@ static void OverlayPaintInputHub(int sel)
 static void OverlayPaintListChrome(const wchar_t* sub, const GhUiHint* hints, int n)
 {
     OverlayPaint p;
-    OverlayPaintChrome();
-    OverlayPaintSub(sub);
-    OverlayPaintHints(hints, n);
+    GhUiGuideChrome();
+    GhUiGuideSub(sub);
+    GhUiGuideHints(hints, n);
 }
 
 static void OverlayPaintDelAsk()
 {
     OverlayPaint p;
-    OverlayPaintChrome();
+    GhUiGuideChrome();
     GhUiTextDraw(L"Delete this profile?", GH_TYPE_ITEM,
                  D2D1::RectF(40.f, 160.f, kOvlW - 40.f, 230.f), GH_ROLE_TEXT);
     GhUiTextDraw(L"Games using it fall back to Mouse.", GH_TYPE_SMALL,
                  D2D1::RectF(40.f, 230.f, kOvlW - 40.f, 280.f), GH_ROLE_TEXT_DIM);
-    OverlayPaintButton(310.f, 390.f, GH_ROLE_WARN, L"A   Delete      B   Cancel");
+    GhUiGuideButton(310.f, 390.f, GH_ROLE_WARN, L"A   Delete      B   Cancel");
 }
 
 static void OverlayPaintBindChrome()
 {
     OverlayPaint p;
-    OverlayPaintChrome();
-    GhUiTextDraw(L"Assign input", GH_TYPE_SMALL,
-                 D2D1::RectF(40.f, kOvlSubY, kOvlW - 40.f, 128.f), GH_ROLE_TEXT_DIM);
+    GhUiGuideChrome(L"Assign input");
+    if (!GhUiGuideNexia())
+        GhUiTextDraw(L"Assign input", GH_TYPE_SMALL,
+                     D2D1::RectF(40.f, kOvlSubY, kOvlW - 40.f, 128.f), GH_ROLE_TEXT_DIM);
     // The keyboard fills this panel, so its hint band is tighter than the rest.
     const GhUiHint h[] = {
         { GH_GLYPH_A, L"Bind" }, { GH_GLYPH_B, L"Cancel" }, { GH_GLYPH_X, L"Clear" },
         { GH_GLYPH_LEFTRIGHT, L"" }, { GH_GLYPH_UPDOWN, L"Move" },
     };
-    OverlayPaintHints(h, 5, 52.f);
+    GhUiGuideHints(h, 5, 52.f);
 }
 
 // A keycap, baked as its OWN texture at its own size -- so the canvas is that
@@ -6270,7 +6170,7 @@ static void OverlayPaintBindChrome()
 static void OverlayPaintKeycap(const wchar_t* label, bool on, float w, float h)
 {
     OverlayPaint p(w, h, /*clear=*/false);
-    GhUiFill(D2D1::RectF(0, 0, w, h), on ? GH_ROLE_SELECTION : GH_ROLE_PANEL, 0.f);
+    GhUiGuideTile(D2D1::RectF(0, 0, w, h), on);
     GhUiTextDraw(label ? label : L"?", GH_TYPE_KEY,
                  D2D1::RectF(1.f, 0, w - 1.f, h),
                  GhUiRowTextRole(on, GH_ROLE_TEXT_DIM), DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -6281,15 +6181,15 @@ static void OverlayPaintKeycap(const wchar_t* label, bool on, float w, float h)
 // already been cleared.
 static void OverlayPaintFriendsBody(bool lobbyLive, int nfriends)
 {
-    OverlayPaintChrome();
+    GhUiGuideChrome();
     wchar_t sub[96];
     if (lobbyLive) swprintf(sub, 96, L"%d friends  ·  A invites", nfriends);
     else           swprintf(sub, 96, L"%d friends  ·  host a lobby to invite", nfriends);
-    OverlayPaintSub(sub);
+    GhUiGuideSub(sub);
     const GhUiHint h[] = {
         { GH_GLYPH_A, L"Invite" }, { GH_GLYPH_B, L"Back" }, { GH_GLYPH_UPDOWN, L"Scroll" },
     };
-    OverlayPaintHints(h, 3);
+    GhUiGuideHints(h, 3);
 }
 
 static void OverlayPaintFriendsChrome(bool lobbyLive, int nfriends)
@@ -6309,13 +6209,13 @@ static void OverlayPaintFriendsEmpty(const wchar_t* msg)
 static void OverlayPaintIncoming()
 {
     OverlayPaint p;
-    OverlayPaintChrome();
-    OverlayPaintSub(L"Lobby invite");
+    GhUiGuideChrome();
+    GhUiGuideSub(L"Lobby invite");
     GhUiTextDraw(L"A friend invited you", GH_TYPE_ITEM,
                  D2D1::RectF(40.f, 160.f, kOvlW - 40.f, 240.f), GH_ROLE_TEXT);
-    OverlayPaintButton(280.f, 360.f, GH_ROLE_SELECTION, L"A   Accept and join");
+    GhUiGuideButton(280.f, 360.f, GH_ROLE_SELECTION, L"A   Accept and join");
     const GhUiHint h[] = { { GH_GLYPH_B, L"Decline" } };
-    OverlayPaintHints(h, 1);
+    GhUiGuideHints(h, 1);
 }
 
 // A list row, baked as its own texture. Square and full-bleed, for the same
@@ -6324,7 +6224,7 @@ static void OverlayPaintFriendRow(const wchar_t* name, bool on)
 {
     const float W = (float)kOvlRowW, H = (float)kOvlRowPh;
     OverlayPaint p(W, H, /*clear=*/false);
-    GhUiFill(D2D1::RectF(0, 0, W, H), on ? GH_ROLE_SELECTION : GH_ROLE_PANEL, 0.f);
+    GhUiGuideTile(D2D1::RectF(0, 0, W, H), on);
     GhUiTextDraw(name ? name : L"?", GH_TYPE_ITEM,
                  D2D1::RectF(20.f, 0, W - 16.f, H), GhUiRowTextRole(on, GH_ROLE_TEXT_DIM));
 }
@@ -6391,12 +6291,18 @@ static bool OverlayGdiBakeRow(const wchar_t* name, bool on, com_ptr<ID3D11Textur
         const uint32_t c = GhUiColorRgb(role);
         return RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
     };
-    COLORREF bg = cref(on ? GH_ROLE_SELECTION : GH_ROLE_PANEL);
+    COLORREF bg = cref(GhUiGuideTileRole(on));
     COLORREF fg = cref(GhUiRowTextRole(on, GH_ROLE_TEXT_DIM));
     HBRUSH br = CreateSolidBrush(bg);
     RECT rc{0, 0, W, H};
     FillRect(hdc, &rc, br);
     DeleteObject(br);
+    if (on && GhUiGuideNexia()) {
+        HBRUSH focus = CreateSolidBrush(cref(GH_ROLE_ACCENT));
+        const RECT band{0, 0, kOvlTileFocusW, H};
+        FillRect(hdc, &band, focus);
+        DeleteObject(focus);
+    }
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, fg);
     // The theme's row type, in the family GDI can actually see: a theme that
@@ -6474,8 +6380,10 @@ static bool OverlayWicBakeRow(const wchar_t* name, bool on, com_ptr<ID3D11Textur
     // panel it lands on. GhUiColorOf rather than GhUiBrush for exactly that
     // reason: a brush belongs to the device that made it.
     const GhTheme& th = GhThemeCurrent();
-    com_ptr<ID2D1SolidColorBrush> brBg, brFg;
-    rt->CreateSolidColorBrush(GhUiColorOf(th, on ? GH_ROLE_SELECTION : GH_ROLE_PANEL), brBg.put());
+    com_ptr<ID2D1SolidColorBrush> brBg, brFg, brFocus;
+    rt->CreateSolidColorBrush(GhUiColorOf(th, GhUiGuideTileRole(on)), brBg.put());
+    if (on && GhUiGuideNexia())
+        rt->CreateSolidColorBrush(GhUiColorOf(th, GH_ROLE_ACCENT), brFocus.put());
     rt->CreateSolidColorBrush(GhUiColorOf(th, GhUiRowTextRole(on, GH_ROLE_TEXT_DIM)), brFg.put());
     if (!brBg || !brFg) return false;
     IDWriteTextFormat* rowFmt = GhUiFormat(GH_TYPE_ITEM);
@@ -6483,6 +6391,7 @@ static bool OverlayWicBakeRow(const wchar_t* name, bool on, com_ptr<ID3D11Textur
     rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     rt->BeginDraw();
     rt->FillRectangle(D2D1::RectF(0, 0, (float)W, (float)H), brBg.get());
+    if (brFocus) rt->FillRectangle(D2D1::RectF(0, 0, (float)kOvlTileFocusW, (float)H), brFocus.get());
     rowFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     rowFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     rt->DrawText(name, (UINT32)wcslen(name), rowFmt,
@@ -6892,14 +6801,8 @@ static void OverlayBakePanels()
         }
     }
     if (OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlProfilesChrome)) {
-        // The View button used to be spelled out as the word "View" because the
-        // footer was one hand-written string. As a hint it is the two-square
-        // glyph the physical button carries, drawn by the layout.
-        static const GhUiHint kProf[] = {
-            { GH_GLYPH_A, L"Use" }, { GH_GLYPH_X, L"Rename" }, { GH_GLYPH_Y, L"Duplicate" },
-            { GH_GLYPH_LB, L"New" }, { GH_GLYPH_VIEW, L"Delete" }, { GH_GLYPH_B, L"Back" },
-        };
-        OverlayPaintListChrome(L"Profiles  ·  remembered per game", kProf, 6);
+        OverlayPaint p;
+        GhUiGuideProfilesChrome();
         ++ok;
     }
     if (OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlLayoutChrome)) {

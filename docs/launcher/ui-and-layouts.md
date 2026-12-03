@@ -132,6 +132,6 @@ Things to know:
 
 - It loads themes from `corpus/themes/`, `corpus/theme_packages/` and the fixtures in `toolchain/gh_ui_host/themes/` (`bigblades`, `bigcabinet`, `biggrid`, `bigsafe`), which push text scale and safe area to their limits to catch overflow.
 - Page content is fixture data inside `gh_ui_host.cpp`. Some launcher strings are duplicated there; change both.
-- The in-game overlay is not in the harness.
+- `guide`, `guide-input`, `guide-profiles`, and `guide-leave` preview the in-game overlay paint routines with fixture data. See [overlay.md](overlay.md) for the separate texture bake and copy path.
 - wine has no Segoe UI, so a few glyphs render as boxes. That is the host, not the theme.
 - It renders through a WIC bitmap target, which is why `g_ghUi.dc` is an `ID2D1RenderTarget` and not a device context.
