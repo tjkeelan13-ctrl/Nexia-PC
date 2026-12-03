@@ -7,30 +7,30 @@
 
 namespace ghsettings {
 enum class Tab { Display, Controls, Diagnostics };
-enum class Action { None, Theme, TextSize, Appearance, Bindings, Reports, Memory, Close, ApplyChoice };
+enum class Action { None, Theme, TextSize, Appearance, Bindings, Sounds, Reports, Memory, Close, ApplyChoice };
 inline constexpr std::array<const wchar_t*, 3> TabNames{L"Appearance", L"Controls", L"Diagnostics"};
 inline constexpr std::array<const wchar_t*, 5> TextSizes{L"Theme default", L"80%", L"100%", L"120%", L"140%"};
 inline constexpr float TextScales[]{0.f,.8f,1.f,1.2f,1.4f};
 
 class Menu {
-    bool reports_, memory_;
+    bool reports_, memory_, sounds_;
 public:
     Tab tab;
     int row = 0, choice = 0;
     bool dropdown = false;
-    Menu(bool reports, bool memory, Tab initial = Tab::Display)
-        : reports_(reports), memory_(memory), tab(initial) {
+    Menu(bool reports, bool memory, Tab initial = Tab::Display, bool sounds = false)
+        : reports_(reports), memory_(memory), sounds_(sounds), tab(initial) {
         if (tab == Tab::Diagnostics && Tabs() < 3) tab = Tab::Display;
     }
     int Tabs() const { return reports_ || memory_ ? 3 : 2; }
     int Count() const {
         if (tab == Tab::Display) return 3;
-        if (tab == Tab::Controls) return 1;
+        if (tab == Tab::Controls) return 1 + int(sounds_);
         return int(reports_) + int(memory_);
     }
     Action At(int index) const {
         if (index < 0 || index >= Count()) return Action::None;
-        if (tab == Tab::Controls) return Action::Bindings;
+        if (tab == Tab::Controls) return index == 0 ? Action::Bindings : Action::Sounds;
         if (tab == Tab::Diagnostics) return (reports_ && index == 0) ? Action::Reports : Action::Memory;
         constexpr Action appearance[]{Action::Theme, Action::TextSize, Action::Appearance};
         return appearance[index];
@@ -74,6 +74,7 @@ inline const wchar_t* Name(Action a) {
     case Action::Theme: return L"Theme";
     case Action::TextSize: return L"Text size";
     case Action::Appearance: return L"Customize appearance";
+    case Action::Sounds: return L"Dashboard sounds";
     case Action::Bindings: return L"Controller bindings";
     case Action::Reports: return L"Crash reports";
     case Action::Memory: return L"Memory experiment";

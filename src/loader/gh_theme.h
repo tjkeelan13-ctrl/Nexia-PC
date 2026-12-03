@@ -166,6 +166,7 @@ struct GhTheme {
 // they survive a change of theme: someone who needs bigger text needs it in
 // every theme, and should not have to set it again after switching.
 struct GhThemeSettings {
+    bool dashboardSounds = true;
     bool  hasTextScale = false; float textScale = 1.f;
     bool  hasSafePct   = false; float safePct   = 0.f;
 };
@@ -719,6 +720,7 @@ inline void GhThemeLoadSettings()
         if (eq == std::string::npos) continue;
         const std::string k = line.substr(0, eq), val = line.substr(eq + 1);
         if (k == "textScale") { g_ghThemeSettings.hasTextScale = true; g_ghThemeSettings.textScale = GhClampF((float)atof(val.c_str()), 0.8f, 1.4f); }
+        else if (k == "dashboardSounds") g_ghThemeSettings.dashboardSounds = val != "0";
         else if (k == "safePct") { g_ghThemeSettings.hasSafePct = true; g_ghThemeSettings.safePct = GhClampF((float)atof(val.c_str()), 0.f, 10.f); }
     }
 }
@@ -729,6 +731,7 @@ inline bool GhThemeSaveSettings()
     char buf[64];
     if (g_ghThemeSettings.hasTextScale) { snprintf(buf, sizeof buf, "textScale=%.3f\n", g_ghThemeSettings.textScale); body += buf; }
     if (g_ghThemeSettings.hasSafePct)   { snprintf(buf, sizeof buf, "safePct=%.3f\n",   g_ghThemeSettings.safePct);   body += buf; }
+    if (!g_ghThemeSettings.dashboardSounds) body += "dashboardSounds=0\n";
     return GhThemeWriteFile(GhThemeSettingsPath(), body);
 }
 

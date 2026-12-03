@@ -1184,7 +1184,7 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     // and `blades`, which have no tile view, so one call covers all three.
     if (page == "picker" || page == "wall") { GhUiPageGrid(MakePickerFixture()); return true; }
     if (page == "settings" || page == "settings-dropdown" || page == "settings-diagnostics") {
-        ghsettings::Menu menu(true,true);
+        ghsettings::Menu menu(true,true,ghsettings::Tab::Display,true);
         const std::vector<std::wstring> options{L"Theme default", L"80%", L"100%", L"120%", L"140%"};
         if (page == "settings-dropdown") {
             menu.Input(ghinput::Down,0,0);

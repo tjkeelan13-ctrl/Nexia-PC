@@ -22,6 +22,7 @@ inline const wchar_t* GhSettingsValue(const GhSettingsPage& vm, ghsettings::Acti
     case Theme: return vm.theme;
     case TextSize: return vm.textSize;
     case Appearance: return L"Themes and screen margins";
+    case Sounds: return g_ghThemeSettings.dashboardSounds ? L"On" : L"Off";
     case Bindings: return L"Game and player profiles";
     case Reports: return L"Inbox receipts and sharing";
     case Memory: return L"Local storage and memory test";

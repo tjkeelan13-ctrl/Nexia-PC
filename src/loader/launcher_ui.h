@@ -49,6 +49,7 @@
 // GhUiPage*, not through the g_lui brushes below; the two coexist while the
 // pages are ported one at a time.
 #include "gh_theme.h"
+#include "gh_dashboard_sound_win.h"
 #include "gh_workshop.h"
 #include "gh_ui.h"
 #include "gh_ui_guide.h"
@@ -5341,9 +5342,15 @@ static bool LauncherPackages(bool forSteamPlay = false)
             continue;
         }
         const int n = (int)rows.size();
+        const int previousRow = sel;
         if ((pressed & XINPUT_GAMEPAD_DPAD_UP) && sel > 0) --sel;
         if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) && sel < n - 1) ++sel;
-        if (pressed & XINPUT_GAMEPAD_B) { Diag("REPO page closed"); return false; }
+        if (sel != previousRow) LuiDashboardSound(ghdashsound::Cue::Focus);
+        if (pressed & XINPUT_GAMEPAD_B) {
+            LuiDashboardSound(ghdashsound::Cue::Back);
+            Diag("REPO page closed");
+            return false;
+        }
         if (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) {
             bool& enabled = LuiSteamFastDownloadsSetting();
             bad = !ghrepo::WriteFileAtomic(std::wstring(kLocalState) + kSteamFastDownloadsFile,
@@ -5357,6 +5364,7 @@ static bool LauncherPackages(bool forSteamPlay = false)
         if (pressed & XINPUT_GAMEPAD_Y) { cfg = LuiRepoConfig(); fetch(); }
         if ((pressed & XINPUT_GAMEPAD_A) && n > 0 && LuiCanInstallPackage(rows[sel])) {
             const LuiPkgRow& r = rows[sel];
+            LuiDashboardSound(ghdashsound::Cue::Select);
             Diag("REPO page install " + r.id + " " + r.repo + (r.inst.empty() ? "" : " (installed " + r.inst + ")"));
             busy = L"Installing " + ghrepo::Widen(r.name.empty() ? r.id : r.name) + L" " + ghrepo::Widen(r.repo) + L"\u2026";
             start(kInstall, r.id);
@@ -8108,7 +8116,12 @@ static void LauncherSettings(const std::vector<LauncherItem>& games,
 #else
     constexpr bool memory = false;
 #endif
-    Menu menu(LuiDiagnosticsAvailable(), memory, initial);
+#ifdef GH_NEXIA_CONSOLE_THEME
+    constexpr bool sounds = true;
+#else
+    constexpr bool sounds = false;
+#endif
+    Menu menu(LuiDiagnosticsAvailable(), memory, initial, sounds);
     ghinput::MenuController nav;
     WORD previous = 0xffff;
     std::wstring status;
@@ -8131,10 +8144,33 @@ static void LauncherSettings(const std::vector<LauncherItem>& games,
         }
         const bool shoulder = pressed & (XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_RIGHT_SHOULDER);
         const auto priorTab = menu.tab;
+        const bool priorDrop = menu.dropdown;
+        const int priorRow = menu.dropdown ? menu.choice : menu.row;
         Action action = Action::None;
         if (shoulder) menu.StepTab(pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER ? 1 : -1);
         else action = menu.Input(keys,total,current);
-        if (priorTab != menu.tab) status.clear();
+        if (priorTab != menu.tab) {
+            status.clear();
+            LuiDashboardSound(ghdashsound::Cue::Tab);
+        } else if (action == Action::Close || (priorDrop && !menu.dropdown && (keys & ghinput::Back))) {
+            LuiDashboardSound(ghdashsound::Cue::Back);
+        } else if ((action != Action::None && action != Action::Sounds) || (!priorDrop && menu.dropdown)) {
+            LuiDashboardSound(ghdashsound::Cue::Select);
+        } else if (priorRow != (menu.dropdown ? menu.choice : menu.row)) {
+            LuiDashboardSound(ghdashsound::Cue::Focus);
+        }
+        if (action == Action::Sounds) {
+            const bool enabled = g_ghThemeSettings.dashboardSounds;
+            g_ghThemeSettings.dashboardSounds = !enabled;
+            if (!GhThemeSaveSettings()) {
+                g_ghThemeSettings.dashboardSounds = enabled;
+                status = L"Could not save dashboard sounds";
+            } else {
+                status.clear();
+                LuiDashboardSound(ghdashsound::Cue::Select);
+            }
+            action = Action::None;
+        }
         if (action == Action::Close) return;
         if (menu.dropdown && choices.empty()) {
             if (selected == Action::Theme)

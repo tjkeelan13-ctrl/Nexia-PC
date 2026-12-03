@@ -5,3 +5,6 @@ binary=$(mktemp)
 trap 'rm -f "$binary"' EXIT
 "${CXX:-g++}" -std=c++20 -O2 -Wall -Wextra -pedantic "$root/toolchain/test_gh_ui_motion.cpp" -o "$binary"
 "$binary"
+
+"${CXX:-g++}" -std=c++20 -O2 -Wall -Wextra -Werror "$root/toolchain/test_gh_dashboard_sound.cpp" -o "$binary"
+"$binary"
