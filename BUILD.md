@@ -8,6 +8,8 @@ The baseline uses the upstream x64 UWP launcher package, with both guest archite
 2. Open a successful run and download `Nexia-PC-<version>-x64-baseline-test` or `Nexia-PC-<version>-x64-experimental-test` under **Artifacts**. It contains the MSIX, its public `.cer`, `SHA256SUMS.txt`, the full corresponding source archive, and the source commit. It also includes the Linux tool versions and a SHA-256 inventory of the staged payload. GitHub keeps the final artifact for 14 days.
 3. Check the downloaded MSIX against `SHA256SUMS.txt`. Keep the matching certificate from that same run. Follow [Series X verification](COMPATIBILITY.md#series-x-smoke-test).
 
+The experimental package appears as **Nexia PC** in the Xbox app list. Its tile, phone management page and launcher use the Nexia PC name across themes.
+
 Each run signs with a fresh 90-day certificate whose subject matches the inherited manifest publisher, `CN=Greenhouse`. The private key stays in the runner's current-user certificate store until cleanup. The certificate is for local Developer Mode testing. The inherited package identity means the test package can target an existing Greenhouse installation. Use a test console or back up its app data and confirm your deployment plan before updating. The build version must be higher than the installed version for an in-place update. Certificate trust and update behavior on Xbox still need verification.
 
 To configure the upstream fetch remote in a new clone, run `git remote add upstream https://github.com/eanjohnson/greenhouse.git` followed by `git fetch upstream`.

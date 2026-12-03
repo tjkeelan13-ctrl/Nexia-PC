@@ -14,6 +14,7 @@
 //   g_gh_engine, g_gh_client_user, g_gh_engine_pipe/_user, g_gh_engine_dll,
 //   gh_call_i, gh_iu_logon, gh_iu_getsteamid, GH_ENGINE_LOG.
 #pragma once
+#include "../../src/loader/gh_product_name.h"
 #include <stdlib.h>
 
 // ---- protobuf wire codec (Authentication service) --------------------------
@@ -147,9 +148,9 @@ __declspec(noinline) static uint64_t gh_qr_upgrade(int runSeconds){
 
     // Build BeginAuthSessionViaQR request (public, no secrets).
     unsigned char qreq[160]; int qn=0;
-    qn+=ghq_str(qreq+qn,1,"Greenhouse Xbox");
+    qn+=ghq_str(qreq+qn,1,GH_PRODUCT_DEVICE);
     qn+=ghq_int(qreq+qn,2,1);                 // platform_type = SteamClient
-    { unsigned char dd[96]; int dn=0; dn+=ghq_str(dd+dn,1,"Greenhouse Xbox"); dn+=ghq_int(dd+dn,2,1);
+    { unsigned char dd[96]; int dn=0; dn+=ghq_str(dd+dn,1,GH_PRODUCT_DEVICE); dn+=ghq_int(dd+dn,2,1);
       qn+=ghq_tag(qreq+qn,3,2); qn+=ghq_varint(qreq+qn,dn); memcpy(qreq+qn,dd,dn); qn+=dn; }
     qn+=ghq_str(qreq+qn,4,"Client");
 

@@ -9,6 +9,7 @@
 #   toolchain/gh_ui_host/build.sh dark       just one theme
 #   GH_UI_PAGE=picker ...                    one page (default: the token sheet)
 #   GH_UI_PAGE=dashboard ...                preview the Nexia PC dashboard
+#   GH_UI_PRODUCT=nexia ...                 use the experimental product name on any theme
 #   GH_UI_PAGE=all ...                       every page -- the sheet to review
 #                                            before a console deploy
 #   GH_UI_OUT=/some/dir  ...                 where the PNGs go
@@ -26,6 +27,13 @@ SRC="$GH/toolchain/gh_ui_host/gh_ui_host.cpp"
 OUT="${GH_UI_OUT:-$GH/artifacts/ui_preview}"
 STATE="${GH_UI_STATE:-$OUT/state}"
 THEME="${1:-all}"
+BRAND_FLAGS=()
+case "${GH_UI_PRODUCT:-auto}" in
+  nexia) BRAND_FLAGS=(/DGH_NEXIA_CONSOLE_THEME) ;;
+  stock) ;;
+  auto) [[ "$THEME" != nexia-console ]] || BRAND_FLAGS=(/DGH_NEXIA_CONSOLE_THEME) ;;
+  *) echo "Unknown GH_UI_PRODUCT, expected auto, nexia or stock" >&2; exit 2 ;;
+esac
 
 mkdir -p "$OUT" "$STATE/gh_theme" || exit 1
 
@@ -51,7 +59,7 @@ EXE="$OUT/gh_ui_host.exe"
 
 echo "== compiling =="
 clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link \
-  /std:c++20 /EHsc /MT /O2 /W3 -D_CRT_SECURE_NO_WARNINGS \
+  /std:c++20 /EHsc /MT /O2 /W3 -D_CRT_SECURE_NO_WARNINGS "${BRAND_FLAGS[@]}" \
   /imsvc "$SDK/crt/include" \
   /imsvc "$SDK/sdk/include/$SDKVER/ucrt" \
   /imsvc "$SDK/sdk/include/$SDKVER/um" \

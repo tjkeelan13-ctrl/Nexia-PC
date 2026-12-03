@@ -169,8 +169,8 @@ inline ExeInfo InspectExe(const fs::path& p, const std::string& rel = "")
     default:     e.arch = "?"; break;
     }
     if (chars & 0x2000) { e.why = "a DLL, not a program"; return e; }
-    if (e.arch == "arm64" || e.arch == "arm") { e.why = "built for ARM PCs -- Greenhouse runs x64 and x86 games"; return e; }
-    if (e.arch == "?") { e.why = "built for a processor Greenhouse does not run"; return e; }
+    if (e.arch == "arm64" || e.arch == "arm") { e.why = "built for ARM PCs. Choose an x64 or x86 game"; return e; }
+    if (e.arch == "?") { e.why = "unsupported processor architecture"; return e; }
     if ((e.arch == "x64" && magic != 0x20b) || (e.arch == "x86" && magic != 0x10b)) { e.why = "a damaged or unusual program header"; return e; }
 
     const uint32_t subsystem = r16(opt + 68);
@@ -179,7 +179,7 @@ inline ExeInfo InspectExe(const fs::path& p, const std::string& rel = "")
     const uint32_t clrVa = nDirs > 14 ? r32(dirs + 14 * 8) : 0;
     if (subsystem == 3) e.console = true;
     else if (subsystem != 2) { e.why = "not a desktop program"; return e; }
-    if (clrVa) { e.why = "a .NET program -- Greenhouse runs native games only"; return e; }
+    if (clrVa) { e.why = ".NET executable. This launcher supports native executables only"; return e; }
 
     // Installers: the name, or a packer's marker in the image or its overlay.
     bool inst = IsInstallerName(base);

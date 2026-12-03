@@ -41,22 +41,26 @@ struct GhOnbStep {
 // paragraph -- a first-run screen nobody reads is worse than no first-run
 // screen, and the fourth step is the one that earns the other three.
 inline const GhOnbStep kGhOnbSteps[] = {
-    { L"Welcome to Greenhouse",
-      L"Greenhouse runs PC games on this console.\n\n"
+    { L"Welcome to " GH_PRODUCT_NAME_W,
+      GH_PRODUCT_NAME_W L" runs PC games on this console.\n\n"
       L"Games appear in one library, you start them with A, and the Menu and "
       L"View buttons together bring up an overlay while you play." },
 
     { L"Your games stay yours",
-      L"Greenhouse does not sell or supply games. It installs the ones you "
+      L"You can install games you "
       L"already own, from your own Steam account, onto this console.\n\n"
       L"Nothing you do not own shows up in the library." },
 
     { L"Signing in to Steam",
+#ifdef GH_NEXIA_CONSOLE_THEME
+      L"Scan the sign-in QR code with the Steam app on your phone to open your library. "
+      L"If a game needs the Steam runtime, you can install it from Packages.\n\n"
+#else
       L"Open Packages from the picker with the Menu button and install Steam. "
       L"The next time Greenhouse starts it shows a code: scan it with the Steam "
       L"app on your phone.\n\n"
-      L"You can skip this and come back to it later. Games already copied onto "
-      L"the console play without signing in." },
+#endif
+      L"You can skip sign-in and come back to it later." },
 
     { L"Make it yours",
       L"Press LB on the picker for Themes. A theme changes the colours, the "
@@ -82,7 +86,7 @@ inline GhUiMessageVM GhOnbPageVM(int step)
     const bool last = (step == GhOnbCount() - 1);
 
     GhUiMessageVM vm;
-    vm.chrome.title.set(L"GREENHOUSE");
+    vm.chrome.title.set(GH_PRODUCT_HEADING);
     vm.heading.set(s.heading);
     vm.body.set(s.body);
     vm.centered  = false;
@@ -92,7 +96,7 @@ inline GhUiMessageVM GhOnbPageVM(int step)
     // A is always forward, so the sequence can be read by pressing one button
     // four times. B is back on every step but the first, where it is the way
     // out -- and the way out is offered from the start, not hidden on step 4.
-    vm.chrome.addHint(GH_GLYPH_A, last ? L"Start using Greenhouse" : L"Next");
+    vm.chrome.addHint(GH_GLYPH_A, last ? L"Start using " GH_PRODUCT_NAME_W : L"Next");
     vm.chrome.addHint(GH_GLYPH_B, step == 0 ? L"Skip" : L"Back");
     return vm;
 }

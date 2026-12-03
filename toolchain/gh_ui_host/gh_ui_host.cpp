@@ -531,10 +531,10 @@ static GhUiModalVM MakeReportFixture()
     GhUiModalVM vm;
     vm.overPage = false;
     vm.heading.set(L"SEND A REPORT");
-    vm.body.set(L"Send this log to the Greenhouse team?");
+    vm.body.set(L"Send this log to the upstream report service?");
     vm.detail.set(L"Dead as Disco");      // a long-ish real name, not "Game"
     vm.note.set(L"Sends the end of this log, the game's name, the console model and the "
-                L"Greenhouse version. Account names, file paths and anything key-shaped "
+                L"launcher version. Account names, file paths and anything key-shaped "
                 L"are removed first.");
     vm.addChoice(L"A  Send");
     vm.addChoice(L"B  Cancel");
@@ -607,7 +607,7 @@ struct PkgFix { const wchar_t* name; const wchar_t* state; };
 
 static const PkgFix kPkgRows[] = {
     { L"Steam",            L"signed in \u00B7 update 0.0.4 \u2192 0.0.5" },
-    { L"Greenhouse Dark",  L"installed 1.0.0  (theme)" },
+    { GH_PRODUCT_NAME_W L" Dark",  L"installed 1.0.0  (theme)" },
     { L"Half-Life",        L"installed 0.0.2" },
     { L"BepInEx",          L"available 5.4.23" },
 };
@@ -629,7 +629,7 @@ static GhUiListVM MakePackagesFixture()
     // The strings LuiDrawPackages actually sets after the \u00A763f pass. The dev
     // build appends " \u00B7 serial N \u00B7 key <fp>" here; the release build does not,
     // and the preview shows the sentence every user sees.
-    vm.chrome.status.set(L"Checked and signed by Greenhouse");
+    vm.chrome.status.set(L"Package repository signature verified");
     vm.count = kPkgRowCount;
     vm.sel   = 0;
     vm.fill  = &PkgFillRow;
@@ -994,7 +994,7 @@ static void PaintTokenSheet(const GhTheme& t)
     GhUiTextDraw(L"TYPE", GH_TYPE_KEY, GhUiCutTop(left, 34.f), GH_ROLE_TEXT_DIM_ON_BG);
     {
         static const wchar_t* kSpecimen[GH_TYPE_COUNT] = {
-            L"Greenhouse", L"Half-Life 2", L"Source - native x86 runtime",
+            GH_PRODUCT_NAME_W, L"Half-Life 2", L"Source - native x86 runtime",
             L"X86 STEAM call SteamUser023 slot 3 -> 1", L"MENU"
         };
         for (int k = 0; k < GH_TYPE_COUNT; ++k) {

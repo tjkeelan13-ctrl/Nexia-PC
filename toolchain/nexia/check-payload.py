@@ -9,6 +9,8 @@ import re
 import struct
 import xml.etree.ElementTree as ET
 
+import product_brand
+
 
 ROOT = Path(__file__).resolve().parents[2]
 NS = "{http://schemas.microsoft.com/appx/manifest/foundation/windows10}"
@@ -59,7 +61,7 @@ def verify(stage, version, unpacked, profile):
         "guest/seed/GhostOfTsushima/hive.txt": ROOT / "corpus/seed/GhostOfTsushima/hive.txt",
     }
     for destination, directory, pattern in (
-        ("Assets", ROOT / "src/host/Assets", "*.png"),
+        ("Assets", ROOT / "src/host" / ("NexiaAssets" if profile == "steam-library" else "Assets"), "*.png"),
         ("themes", ROOT / "corpus/themes", "*/theme.json"),
         ("guest/titles", ROOT / "corpus/titles", "*.ghtitle.json"),
     ):
@@ -105,7 +107,19 @@ def verify(stage, version, unpacked, profile):
         "Id": "App", "Executable": "p0_spike_host.exe", "EntryPoint": "Greenhouse.Launcher.App",
     }:
         raise ValueError("unexpected launcher identity, Xbox target, or entry point")
+    properties = manifest.find(f"{NS}Properties")
+    tile = app.find(f"{{{product_brand.UAP}}}VisualElements")
+    brand = "Nexia PC" if profile == "steam-library" else "Greenhouse Launcher"
+    publisher = "Nexia PC" if profile == "steam-library" else "Greenhouse"
+    if (properties is None or properties.findtext(f"{NS}DisplayName") != brand or
+            properties.findtext(f"{NS}PublisherDisplayName") != publisher or
+            tile is None or tile.get("DisplayName") != brand):
+        raise ValueError(f"unexpected launcher display name for {profile}")
     for relative, original in source_files.items():
+        if relative == "guest/web/console.html" and profile == "steam-library":
+            if staged[relative].read_bytes() != product_brand.web_page(original):
+                raise ValueError(f"incorrect console management page: {relative}")
+            continue
         if not filecmp.cmp(staged[relative], original, shallow=False):
             raise ValueError(f"staged file differs from source: {relative}")
     for relative, path in staged.items():

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-brand="greenhouse">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -26,13 +26,24 @@
     --shadow: 0 1px 2px rgba(0,0,0,.06), 0 8px 24px rgba(0,0,0,.05);
   }
 }
+html[data-brand="nexia"] {
+  --bg: #071421; --panel: #0d2135; --panel2: #152f46; --line: #486783;
+  --text: #eaf3fa; --dim: #b6cad9; --faint: #9eb5c8;
+  --accent: #c5fc57; --accent-ink: #152518; --warn: #ffcb79; --bad: #ffac9c;
+  --radius: 5px;
+}
+html[data-brand="nexia"] .brand-mark {
+  background: linear-gradient(144deg, #26475e, #0d2135);
+  color: var(--accent); font-style: italic; border: 1px solid var(--line);
+  border-radius: 3px; font-weight: 900;
+}
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
 body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 main { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
 header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
 .brand { font-weight: 700; font-size: 20px; letter-spacing: .2px; display: flex; align-items: center; gap: 10px; }
-.leaf { width: 26px; height: 26px; border-radius: 8px; background: var(--accent); display: grid; place-items: center; color: var(--accent-ink); font-weight: 800; }
+.brand-mark { width: 26px; height: 26px; border-radius: 8px; background: var(--accent); display: grid; place-items: center; color: var(--accent-ink); font-weight: 800; }
 .spacer { flex: 1; }
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--panel2); color: var(--dim); font-size: 13px; border: 1px solid var(--line); }
 .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
@@ -47,7 +58,12 @@ p { margin: 0 0 10px; }
 .note { border-left: 3px solid var(--warn); padding: 8px 12px; background: var(--panel2); border-radius: 8px; color: var(--dim); font-size: 14px; }
 .err { border-left-color: var(--bad); color: var(--text); }
 button, .btn { font: inherit; border: 1px solid var(--line); background: var(--panel2); color: var(--text); padding: 8px 14px; border-radius: 10px; cursor: pointer; }
-button:hover:not(:disabled) { border-color: var(--accent); }
+button:hover:not(:disabled), input:hover, select:hover, .drop:is(:hover, :focus-within) { border-color: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  button, input, select { transition: transform 140ms ease-out, border-color 140ms, background-color 140ms; }
+  :is(button, input, select):is(:hover, :focus-visible):not(:disabled) { transform: translateY(-2px); }
+  button:active:not(:disabled) { transform: translateY(0); }
+}
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
 button.danger { color: var(--bad); }
@@ -78,12 +94,13 @@ ul.plain { margin: 6px 0 0; padding-left: 18px; color: var(--dim); font-size: 13
 .hidden { display: none !important; }
 .tag { font-size: 11px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--dim); margin-left: 6px; vertical-align: 2px; }
 @media (max-width: 520px) { .code { font-size: 44px; letter-spacing: 8px; } }
+@media (prefers-reduced-motion: reduce) { .bar > i, .drop { transition: none; } }
 </style>
 </head>
 <body>
 <main>
   <header>
-    <div class="brand"><span class="leaf" aria-hidden="true">G</span> Greenhouse</div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">G</span> Greenhouse</div>
     <div class="spacer"></div>
     <span id="status" class="pill hidden"><span class="dot"></span><span id="statusText"></span></span>
   </header>
@@ -163,7 +180,7 @@ ul.plain { margin: 6px 0 0; padding-left: 18px; color: var(--dim); font-size: 13
       <div id="gamesList"><p class="dim">Loading…</p></div>
     </div>
 
-    <p class="faint">Keep Greenhouse open on your TV while you use this page; the console pauses apps in the background.
+    <p class="faint">Keep the launcher open on your TV while you use this page; the console pauses apps in the background.
       <button id="forgetBtn" class="link">Unpair this browser</button></p>
   </section>
 </main>
@@ -218,7 +235,7 @@ async function api(method, path, body) {
   if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
   let r;
   try { r = await fetch(path, opt); }
-  catch (e) { throw new ApiError(0, "Can't reach your console. Is Greenhouse open on the TV?"); }
+  catch (e) { throw new ApiError(0, "Can't reach your console. Is the launcher open on the TV?"); }
   let j = {};
   try { j = await r.json(); } catch (e) {}
   if (r.status === 401 && token) { forgetToken(); throw new ApiError(401, "This browser needs to be paired again."); }
@@ -390,7 +407,7 @@ async function logPanel(g, panel) {
   const msg = el("p", { class: "faint" });
   panel.append(
     el("pre", { class: "log" }, log),
-    el("p", { class: "faint" }, "Sending a report sends exactly the text above, plus the program's file name, size and fingerprint (SHA-256), whether it's 32- or 64-bit, your console model and your Greenhouse version. Never the game's files or the name you gave it. Anything that could identify you was replaced with <x> before it was saved."),
+    el("p", { class: "faint" }, "Sending a report sends exactly the text above, plus the program's file name, size and fingerprint (SHA-256), whether it's 32- or 64-bit, your console model and launcher version to the upstream reporting service. Never the game's files or the name you gave it. Anything that could identify you was replaced with <x> before it was saved."),
     el("div", { class: "row" },
       el("button", { class: "primary", onclick: async (ev) => {
         ev.target.disabled = true;

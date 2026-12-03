@@ -58,7 +58,7 @@ The Nexia Console layout uses a steel header and command band, a lime focus blad
 
 ## Returning to the launcher
 
-"Return to Nexia PC" ("Return to Greenhouse" in the other layouts) asks for confirmation, then sets `g_overlayQuitNow`. The loader ends the session and asks the system to restart the app, so the launcher comes back in a fresh process.
+"Return to Nexia PC" ("Return to Greenhouse" on a stock build using a stock theme) asks for confirmation, then sets `g_overlayQuitNow`. The loader ends the session and asks the system to restart the app, so the launcher comes back in a fresh process.
 
 ## Limits
 

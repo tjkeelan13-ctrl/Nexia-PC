@@ -5,7 +5,15 @@
 
 using std::wstring_view;
 
-static_assert(wstring_view(GhDashboardLabelsFor(0, 0).title) == L"GREENHOUSE");
+#ifdef GH_NEXIA_CONSOLE_THEME
+static_assert(wstring_view(GH_PRODUCT_HEADING) == L"NEXIA PC");
+static_assert(wstring_view(GH_PRODUCT_NAME_W) == L"Nexia PC");
+#else
+static_assert(wstring_view(GH_PRODUCT_HEADING) == L"GREENHOUSE");
+static_assert(wstring_view(GH_PRODUCT_NAME_W) == L"Greenhouse");
+#endif
+
+static_assert(wstring_view(GhDashboardLabelsFor(0, 0).title) == GH_PRODUCT_HEADING);
 static_assert(wstring_view(GhDashboardLabelsFor(0, 0).breadcrumb) == L"Library  ›  All titles");
 static_assert(wstring_view(GhDashboardLabelsFor(0, 1).breadcrumb) == L"Library  ›  Installed");
 static_assert(wstring_view(GhDashboardLabelsFor(0, 2).breadcrumb) == L"Library  ›  Not installed");
@@ -15,7 +23,7 @@ static_assert(wstring_view(GhDashboardLabelsFor(1, 1).breadcrumb) == L"Dashboard
 static_assert(wstring_view(GhDashboardLabelsFor(1, 2).breadcrumb) == L"Dashboard  ›  Not installed");
 static_assert(wstring_view(GhDashboardLabelsFor(1, -1).breadcrumb) == L"Dashboard  ›  All titles");
 static_assert(wstring_view(GhDashboardLabelsFor(1, 3).breadcrumb) == L"Dashboard  ›  All titles");
-static_assert(wstring_view(GhDashboardLabelsFor(2, 0).title) == L"GREENHOUSE");
+static_assert(wstring_view(GhDashboardLabelsFor(2, 0).title) == GH_PRODUCT_HEADING);
 
 int main()
 {

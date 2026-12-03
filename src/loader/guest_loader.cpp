@@ -17,6 +17,7 @@
 // that pulls windows.h (winrt does), or windows.h drags in the legacy winsock.h
 // and every socket type collides. Hence these three lines lead the file.
 #define WIN32_LEAN_AND_MEAN
+#include "gh_product_name.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <unknwn.h>          // must precede C++/WinRT to use classic COM interfaces (D3D/DXGI)
@@ -39170,7 +39171,7 @@ static LONG WINAPI Bed_DisplayConfigGetDeviceInfo(DISPLAYCONFIG_DEVICE_INFO_HEAD
         p->edidManufactureId = 0;
         p->edidProductCodeId = 0;
         p->connectorInstance = 0;
-        wcscpy_s(p->monitorFriendlyDeviceName, L"Greenhouse Display");
+        wcscpy_s(p->monitorFriendlyDeviceName, GH_PRODUCT_NAME_W L" Display");
         wcscpy_s(p->monitorDevicePath, L"\\\\.\\DISPLAY1");
         return ERROR_SUCCESS;
     }
@@ -39337,14 +39338,14 @@ static BOOL WINAPI Bed_EnumDisplayDevicesW(LPCWSTR, DWORD iDevNum, PDISPLAY_DEVI
         Diag("BED EnumDisplayDevicesW i=" + std::to_string(iDevNum));
     if (iDevNum != 0 || !dd) return FALSE;
     wcscpy_s(dd->DeviceName, 32, L"\\\\.\\DISPLAY1");
-    wcscpy_s(dd->DeviceString, 128, L"Greenhouse Display");
+    wcscpy_s(dd->DeviceString, 128, GH_PRODUCT_NAME_W L" Display");
     dd->StateFlags = DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE;
     return TRUE;
 }
 static BOOL WINAPI Bed_EnumDisplayDevicesA(LPCSTR, DWORD iDevNum, PDISPLAY_DEVICEA dd, DWORD){
     if (iDevNum != 0 || !dd) return FALSE;
     strcpy_s(dd->DeviceName, 32, "\\\\.\\DISPLAY1");
-    strcpy_s(dd->DeviceString, 128, "Greenhouse Display");
+    strcpy_s(dd->DeviceString, 128, GH_PRODUCT_NAME " Display");
     dd->StateFlags = DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE;
     return TRUE;
 }
@@ -54465,7 +54466,7 @@ static void PatchGuestTreeForContainer()
 
 static void RunGuest()
 {
-    Diag("=== Greenhouse P1 loader ===");
+    Diag("=== " GH_PRODUCT_NAME " P1 loader ===");
 
     InitStdHandles();
 

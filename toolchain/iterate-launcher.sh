@@ -81,7 +81,11 @@ PYEOF
   REPRO_PE=1
   mkdir "$OUT"
   mkdir "$STAGE"
-  cp -r "$GH/src/host/Assets" "$STAGE/"
+  if [[ "${GH_STAGE_PROFILE:-baseline}" == steam-library ]]; then
+    cp -r "$GH/src/host/NexiaAssets" "$STAGE/Assets"
+  else
+    cp -r "$GH/src/host/Assets" "$STAGE/Assets"
+  fi
   cp "$GH/LICENSE" "$GH/THIRD-PARTY-NOTICES.md" "$STAGE/"
   if [[ "${GH_STAGE_PROFILE:-baseline}" == steam-library ]]; then
     "$GH/toolchain/nexia/build-steam-addon.sh" "$OUT/steam-addon"
@@ -189,8 +193,10 @@ if [ -z "$STAGE_ONLY" ]; then
   mkdir -p "$GH/artifacts/addon_steam"
 fi
 build_shim() {   # $1 = output dll, $2 = extra define (or empty)
+  local brand=()
+  [[ -z "$STAGE_ONLY" || "${GH_STAGE_PROFILE:-baseline}" != steam-library ]] || brand=(/DGH_NEXIA_CONSOLE_THEME)
   clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link "${PATHMAP[@]}" \
-    /std:c++20 /EHsc /MT /O2 /LD "/DGH_PKG_FAMILY=\"$FAM\"" $2 \
+    /std:c++20 /EHsc /MT /O2 /LD "/DGH_PKG_FAMILY=\"$FAM\"" "${brand[@]}" $2 \
     /imsvc "$SDK/crt/include" /imsvc "$SDK/sdk/include/$SDKVER/ucrt" \
     /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
     "/Tp$GH/corpus/shims/steam_api64.cpp" \
@@ -409,7 +415,11 @@ PYEOF
 cp "$GH"/corpus/titles/*.ghtitle.json "$STAGE/guest/titles/"
 # §65: the browser page the console serves (Manage from a browser). One file.
 mkdir -p "$STAGE/guest/web"
-cp "$GH/corpus/web/console.html" "$STAGE/guest/web/" || { echo "FATAL: guest web page"; exit 1; }
+if [[ -n "$STAGE_ONLY" && "${GH_STAGE_PROFILE:-baseline}" == steam-library ]]; then
+  python3 "$GH/toolchain/nexia/product_brand.py" "$STAGE" || exit 1
+else
+  cp "$GH/corpus/web/console.html" "$STAGE/guest/web/" || { echo "FATAL: guest web page"; exit 1; }
+fi
 if [ "$RELEASE" = "1" ]; then
   # Game-derived shader blobs are not ours to redistribute. The console falls back
   # to the corpus add-on (if installed) and its own on-device bake (GhPkgCorpusDir).

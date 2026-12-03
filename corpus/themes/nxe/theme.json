@@ -2,7 +2,7 @@
   "schema": "greenhouse.theme/1",
   "id": "nxe",
   "name": "Blades",
-  "desc": "The 2008 console dashboard, in Greenhouse green.",
+  "desc": "The 2008 console dashboard in deep green.",
   "layout": "blades",
 
   "_note": [

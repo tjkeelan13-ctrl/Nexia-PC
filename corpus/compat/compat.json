@@ -129,7 +129,7 @@
           "status": "PLAYABLE",
           "version": "0.0.681.0",
           "verified": "2026-10-18",
-          "note": "Online co-op works with a friend over Steam (needs the Steam add-on). Host, join and invites from the Greenhouse overlay."
+          "note": "Online co-op works with a friend over Steam (needs the Steam add-on). Host, join and send invites from the in-game overlay."
         }
       ]
     },
@@ -191,7 +191,7 @@
           "status": "PLAYABLE",
           "version": "0.0.767.0",
           "verified": "2026-10-25",
-          "note": "Plays, and takes Unreal pak mods through the Greenhouse mod loader."
+          "note": "Plays, and takes Unreal pak mods through the built-in mod loader."
         }
       ]
     },
@@ -283,7 +283,7 @@
           "version": "0.0.873.0",
           "verified": "2026-11-04",
           "wall": "themida",
-          "note": "The game is wrapped in a commercial packer that fails before any game code runs. Defeating it is not something Greenhouse does."
+          "note": "The game is wrapped in a commercial packer that fails before any game code runs. This protection is unsupported."
         }
       ]
     },
@@ -297,7 +297,7 @@
           "version": "0.0.873.0",
           "verified": "2026-11-04",
           "wall": "eac",
-          "note": "The game starts through a kernel-level anti-cheat bootstrapper, which cannot load here. Going around it is not something Greenhouse does."
+          "note": "The game starts through a kernel-level anti-cheat bootstrapper, which cannot load here. This protection is unsupported."
         }
       ]
     }

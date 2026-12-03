@@ -746,7 +746,7 @@ static void PickerOskEnsure()
         using namespace winrt::Windows::UI::Text::Core;
         auto mgr = CoreTextServicesManager::GetForCurrentView();
         g_pickEdit = mgr.CreateEditContext();
-        g_pickEdit.Name(L"Greenhouse search");
+        g_pickEdit.Name(GH_PRODUCT_NAME_W L" search");
         g_pickEdit.InputScope(CoreTextInputScope::Search);
         g_pickEdit.InputPaneDisplayPolicy(CoreTextInputPaneDisplayPolicy::Manual);
         g_pickEdit.TextRequested([](auto const&, CoreTextTextRequestedEventArgs const& args) {
@@ -1059,7 +1059,7 @@ static void LuiDrawTitlePage(const LauncherItem& it, int promptKind, const wchar
     const std::wstring compatLine = ghcompat::LineFor(it.app);
     if (0 == strcmp(it.source, "custom"))
         // §65: the one thing to know about a file the user brought.
-        mv.note.set(L"Unverified — your own file. Greenhouse has not tested it, and it runs without Steam.");
+        mv.note.set(L"Unverified — this file was added locally and runs without Steam.");
     else if (!it.blocked.empty())
         mv.note.setElided((it.display + L" " + it.blocked +
                            L".  Install it from Packages, then try again.").c_str());
@@ -4376,7 +4376,7 @@ static void LuiDrawPackages(const std::vector<LuiPkgRow>& rows, int sel, const s
         mv.heading.set(askSignOut ? L"SIGN OUT" : L"REMOVE");
         mv.detail.setElided(ask.c_str());
         if (askSignOut)
-            mv.note.set(L"Greenhouse forgets this sign-in. The next time it starts, "
+            mv.note.set(L"This removes the saved sign-in. The next time you open the launcher, "
                         L"scan a QR code to sign in again.");
         mv.addChoice(askSignOut ? L"A  Yes, sign out" : L"A  Yes, remove");
         mv.addChoice(L"B  Cancel");
@@ -4831,7 +4831,7 @@ static void LauncherPackages()
                         // The signature check is the point of this page, so the
                         // user is told it passed -- but the serial and the key
                         // fingerprint are ours, and only a dev build shows them.
-                        status = L"Checked and signed by Greenhouse";
+                        status = L"Package repository signature verified";
 #ifndef GH_RELEASE
                         status += L" \u00B7 serial " + std::to_wstring(idx.serial) +
                                   L" \u00B7 key " + ghrepo::Widen(job->key);
@@ -4866,7 +4866,7 @@ static void LauncherPackages()
                         status = (was == kInstall ? L"Installed " : L"Removed ") + ghrepo::Widen(shown) +
                                  // Add-ons are loaded once, at start-up: Steam's sign-in
                                  // code appears only after a restart, and nothing else said so.
-                                 ((title || (addon && was == kInstall)) ? L" \u00B7 applies the next time Greenhouse starts" : L"");
+                                 ((title || (addon && was == kInstall)) ? L" \u00B7 applies the next time the launcher starts" : L"");
                         if (haveIdx) g_repoUpdates = ghrepo::CountUpdates(ghrepo::LoadState(cfg.stateDir), idx);
                     }
                 }
@@ -4894,7 +4894,7 @@ static void LauncherPackages()
                 Diag("REPO page sign-out " + askRow.id + " (user confirmed) -> " + std::to_string(rc));
                 bad = !rc;
                 status = rc ? L"Signed out of " + ghrepo::Widen(askRow.name.empty() ? askRow.id : askRow.name) +
-                                  L" \u00B7 sign in again the next time Greenhouse starts"
+                                  L" \u00B7 sign in again the next time the launcher starts"
                             : L"Could not sign out — try again";
                 ask.clear(); askSignOut = false;
                 buildRows();
@@ -5157,18 +5157,18 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
             mv.sel = 0;
             if (rep == kAsk) {
                 mv.heading.set(L"SEND A REPORT");
-                mv.body.set(L"Send this log to the Greenhouse team?");
+                mv.body.set(L"Send this log to the upstream report service?");
                 mv.detail.setElided(ghrepo::Widen(repTitle).c_str());
                 // The consent: WHAT GOES, then what is taken out first. Both
                 // halves matter -- "we remove personal data" with no list is a
                 // promise the person cannot check.
                 if (g_customRun)    // §65: what goes for a file the user brought
                     mv.note.set(L"Sends the end of this log, the program's file name and a fingerprint of it "
-                                L"(not the file), the console model and the Greenhouse version. Account names, "
+                                L"(not the file), the console model and the launcher version. Account names, "
                                 L"file paths and anything key-shaped are removed first.");
                 else
                 mv.note.set(L"Sends the end of this log, the game's name, the console model and the "
-                            L"Greenhouse version. Account names, file paths and anything key-shaped "
+                            L"launcher version. Account names, file paths and anything key-shaped "
                             L"are removed first.");
                 mv.addChoice(L"A  Send");
                 mv.addChoice(L"B  Cancel");
@@ -5377,7 +5377,7 @@ static bool LuiModsCrashScreen(const std::wstring& title, const std::wstring& re
     // inside the body already names the file for whoever is reading the mod's
     // output. The header says what the band is, not where it lives on disk.
     const bool v = LauncherShowCrash(title, reason, lines, L"Start without mods",
-                                     L"What Greenhouse and the mods reported");
+                                     L"What the launcher and mods reported");
     Diag(std::string("MODS crash screen: ") + (v ? "Start without mods" : "back to library"));
     return v;
 }
@@ -5431,7 +5431,7 @@ static std::wstring LuiModsRecoverAtStart()
     if (!LuiInit()) return L"";
     const std::wstring prof(r.profile.begin(), r.profile.end());
     std::vector<std::string> lines;
-    lines.push_back("The previous launch of " + LuiNarrow(r.guest) + " with mods closed Greenhouse while it was starting.");
+    lines.push_back("The previous launch of " + LuiNarrow(r.guest) + " with mods closed the launcher during startup.");
     lines.push_back("Failed starts in a row with this profile: " + std::to_string(r.fails));
     const std::wstring root = std::wstring(kDevRoot) + L"gh_mods\\" +
                               std::wstring(r.title.begin(), r.title.end()) + L"\\" + prof + L"\\";
@@ -7371,7 +7371,7 @@ static ghcustom::Api& LuiWebApi()
         h.requestLaunch = [](const std::string& id, std::string& why) {
             if (g_guestRunning) { why = "a game is running on the TV"; return false; }
             if (GetTickCount64() - g_webPickerBeat.load() > 1500) {
-                why = "the TV is not on the Greenhouse game list -- go back to it, then try again";
+                why = "open the game library on the TV and try again";
                 return false;
             }
             std::lock_guard<std::mutex> lk(g_webLaunchMu);
@@ -8024,7 +8024,7 @@ static void LauncherRemote()
                                      : ok && now - ok < 15 * 60 ? L"Connected."
                                      : L"Connecting…";
             sub = err.empty() ? link2 + L"  Phones can install, cancel and uninstall games; each change needs the "
-                                        L"phone's passkey. Greenhouse must be open on the TV."
+                                        L"phone's passkey. Keep the launcher open on the TV."
                               : ghrepo::Widen(err);
             foot = std::wstring(phones.size() < (size_t)ghremote::kMaxPhones ? L"A  Pair a phone    " : L"") +
                    (phones.empty() ? L"" : L"X  Forget phones    ") + L"Y  Turn off    B  Back";
@@ -8033,7 +8033,7 @@ static void LauncherRemote()
                                              L"wherever you are.")
                               : L"Could not turn on: " + ghrepo::Widen(err);
             sub = L"Encrypted end to end through the site; every change needs your phone's passkey. "
-                  L"Greenhouse must be open on the TV.";
+                  L"Keep the launcher open on the TV.";
             foot = L"A  Turn on    B  Back";
         }
         vm.caption.setElided(cap.c_str());
@@ -8115,8 +8115,8 @@ static void LauncherFromPc()
         } else {
             cap = err.empty() ? std::wstring(L"Off. Turn it on to add your own games from a PC on the same network.")
                               : L"Could not turn on: " + ghrepo::Widen(err);
-            sub = L"Greenhouse has not tested games you add, and they run without Steam. "
-                  L"The page works only while Greenhouse is open on the TV.";
+            sub = L"Games you add are unverified and run without Steam. "
+                  L"The page works only while the launcher is open on the TV.";
             foot = L"A  Turn on    " LUI_REMOTE_HINT L"B  Back";
         }
         vm.caption.setElided(cap.c_str());
@@ -8470,7 +8470,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 }
                 if (!LuiCanUninstall(*found)) {
                     log("! uninstall " + std::to_string(app) + ": '" + LuiNarrow(found->display) +
-                        "' is not a Greenhouse-managed tree"); continue;
+                        "' is not a launcher-managed tree"); continue;
                 }
                 const std::wstring dir = LuiInstallFolder(*found);
                 log("uninstall '" + LuiNarrow(found->display) + "' dir='" + LuiNarrow(dir) + "'");
