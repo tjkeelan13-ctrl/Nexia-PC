@@ -38,7 +38,7 @@
 // the guest, so a dropped frame never holds it.
 
 #pragma once
-#include "../gh_session_outcome.h"
+#include "gh_x86_import_evidence.h"
 
 #include <intrin.h>
 
@@ -132,6 +132,7 @@ struct State {
     std::atomic<const HostFn*>* fns = nullptr;   // per thunk slot, filled under the gil
     HANDLE      exit_event = nullptr;
     ghsession::NativeExitSignal exitState;
+    std::string missingImport;   // private on-screen detail, published before the winning exit request
     PVOID       veh = nullptr;
     uint32_t    default_stack = Machine::kDefaultStack;
     std::vector<NativeThread*> live;             // every thread of this run, under the gil
@@ -541,7 +542,13 @@ inline uint32_t host_dispatch(NativeCtl* c)
     if (!ok) {
         log("X86N host call failed on tid " + std::to_string(GetCurrentThreadId()) + ": " + m.err);
         ghsession::Reason reason = ghsession::Reason::NativeCallFrame;
-        if (failure == Machine::CallFailure::MissingImport) reason = ghsession::Reason::NativeMissingImport;
+        if (failure == Machine::CallFailure::MissingImport) {
+            const auto& thunk = m.thunks[idx];
+            reason = MissingImportReason(thunk.dll, thunk.name);
+            // Every missing-import caller holds the gil. Once a request wins,
+            // later callers cannot replace its detail.
+            if (!S.exitState.Requested()) S.missingImport = LocalImportLabel(thunk.dll, thunk.name);
+        }
         if (failure == Machine::CallFailure::PointerWidth) reason = ghsession::Reason::NativePointerWidth;
         request_exit(failure == Machine::CallFailure::MissingImport ? 0xc0000139u : 0xc0000005u,
                      ghsession::NativeEnd::RuntimeFailure, reason);
@@ -1617,6 +1624,7 @@ inline void RegisterNativeBeds(Machine& m)
 inline void reset_run()
 {
     S.exitState.Reset();
+    S.missingImport.clear();
     S.fs_patches = 0; S.faults = 0; S.gil_calls = 0; S.free_calls = 0;
     S.threads_started = 0; S.bind_reports = 0;
     S.live.clear();
@@ -1901,11 +1909,11 @@ inline bool RunPe32Native(const std::vector<uint8_t>& file, uint32_t& result, st
     if (stopped.kind == ghsession::NativeEnd::Exit) return true;
     if (stopped.kind == ghsession::NativeEnd::Fault) why = "FAULT x86 native guest exception " + hex(result);
     else if (stopped.kind == ghsession::NativeEnd::RuntimeFailure) {
-        if (why.empty()) {
+        if (ghsession::IsMissingImport(stopped.reason)) {
+            why = "the 32-bit runtime could not resolve a game import";
+            if (!S.missingImport.empty()) why += " (" + S.missingImport + ")";
+        } else if (why.empty()) {
             switch (stopped.reason) {
-                case ghsession::Reason::NativeMissingImport:
-                    why = "the game called a Windows function the 32-bit runtime does not implement";
-                    break;
                 case ghsession::Reason::NativeCallFrame:
                     why = "the 32-bit runtime could not read the game's Windows call or its arguments";
                     break;
