@@ -32,6 +32,7 @@
 
 #ifdef GH_LAUNCHER
 
+#include "../gh_product_name.h"
 #include <deque>
 #include <map>
 #include <mutex>
@@ -184,7 +185,7 @@ inline void RegisterWaveBeds(Machine& m)
                 if (a[0] != 0 && a[0] != 0xFFFFFFFFu) return kMmBadDeviceId;
                 if (!ghds::Engine()) return kMmNoDriver;
                 uint8_t c[84] = {};
-                const char* nm = "Greenhouse Audio";
+                constexpr char nm[] = GH_PRODUCT_NAME " Audio";
                 for (int i = 0; nm[i]; ++i) c[8 + 2 * i] = (uint8_t)nm[i];
                 const uint32_t formats = 0xFFFFF, support = 0x4 | 0x8 | 0x20;   // VOLUME | LRVOLUME | SAMPLEACCURATE
                 std::memcpy(c + 72, &formats, 4); c[76] = 2; std::memcpy(c + 80, &support, 4);
@@ -194,7 +195,8 @@ inline void RegisterWaveBeds(Machine& m)
                 if (a[0] != 0 && a[0] != 0xFFFFFFFFu) return kMmBadDeviceId;
                 if (!ghds::Engine()) return kMmNoDriver;
                 uint8_t c[52] = {};
-                std::memcpy(c + 8, "Greenhouse Audio", 16);
+                constexpr char nm[] = GH_PRODUCT_NAME " Audio";
+                std::memcpy(c + 8, nm, sizeof(nm));
                 const uint32_t formats = 0xFFFFF, support = 0x4 | 0x8 | 0x20;
                 std::memcpy(c + 40, &formats, 4); c[44] = 2; std::memcpy(c + 48, &support, 4);
                 std::memcpy((void*)(uintptr_t)a[1], c, a[2] < 52 ? a[2] : 52);

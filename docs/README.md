@@ -1,4 +1,4 @@
-# Greenhouse developer documentation
+# Nexia PC developer documentation
 
 What this covers: an index of every document in `docs/`, and the order to read them
 in for four common goals.
@@ -6,7 +6,7 @@ Where the code is: `src/loader/` (the app), `corpus/` (data, shims, add-ons ship
 with or beside it), `toolchain/` (build, packaging, deploy and test tools),
 `tests/` (host tests for the 32-bit track).
 
-Greenhouse is a UWP app for Xbox consoles in Dev Mode. It loads unmodified Windows
+Nexia PC uses the upstream Greenhouse UWP runtime on Xbox in Developer Mode. It loads unmodified Windows
 PC games into its own process inside the app container and supplies the parts of
 Windows the container lacks. A controller-driven launcher, an on-device Steam client
 for the user's own library, mod support and a signed package repository sit around

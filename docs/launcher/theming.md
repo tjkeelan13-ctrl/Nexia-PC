@@ -109,7 +109,7 @@ Downloadable themes go through the signed package repository like any other pack
 
 ### The default look
 
-The stock build defaults to the built-in Greenhouse theme, with a dark green `cabinet` layout. The experimental Steam Library build defaults to Nexia Console, with a deep blue background, steel panels, and a lime controller focus blade. Both builds resolve an installed choice from `active.txt` first. If the experimental theme is unavailable, the renderer uses the built-in Greenhouse theme.
+The stock build defaults to the built-in Greenhouse theme, with a dark green `cabinet` layout. The experimental Steam Library build defaults to Nexia Console, with a deep blue background, steel panels, and a lime controller focus blade. Both builds resolve an installed choice from `active.txt` first. If the experimental theme is unavailable, the renderer uses its built-in dark green theme, shown as Nexia Classic.
 
 Nexia Console uses one structural frame for Home, Library, Packages, Themes, sign-in, download progress, and the other launcher pages. Its library uses 2:3 covers, a steel drawer marker, and a lime outline on the focused game. The game detail page combines existing cover and banner art with a controller action and play status. Modal and footer geometry stay within the configured safe area. The theme keeps its type, color, and spacing tokens in the shipped JSON. [Nexia Console theme](../../corpus/themes/nexia-console/theme.json)
 

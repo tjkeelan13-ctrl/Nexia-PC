@@ -22,6 +22,7 @@
 // the account's only session while it runs).
 //
 // Build: toolchain/build-addon.sh --steam corpus/addons/steam/steam_addon.cpp OUT.dll
+#include "../../../src/loader/gh_product_name.h"
 #include "cm_downloader.h"               // namespace ghdl (WinHTTP + Winsock + BCrypt + zlib)
 #include "cm_transfer_metrics.h"
 #include "cm_workshop.h"                 // ghdl::Workshop* (PublishedFile.* over the same CM session)
@@ -268,7 +269,7 @@ static int QrSignIn(Cred& out, int timeoutSec)
             continue;
         }
         ghdl::CmClient::QrSession qs;
-        int32_t er = c.qr_begin("Greenhouse Xbox", qs);
+        int32_t er = c.qr_begin(GH_PRODUCT_DEVICE, qs);
         if (er != 1 || !QrMatrix(qs.url, m, size)) {
             Log("sign-in: BeginAuthSessionViaQR er=" + std::to_string(er));
             closesocket(c.s);

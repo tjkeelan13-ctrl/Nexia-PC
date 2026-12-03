@@ -34,7 +34,7 @@ inline void GhUiGuideChrome(const wchar_t* nexiaSection = L"Game guide")
     GhUiFill(D2D1::RectF(0, 0, edge, kOvlH), GH_ROLE_ACCENT, 0.f);
     GhUiFill(D2D1::RectF(kOvlW - edge, 0, kOvlW, kOvlH), GH_ROLE_ACCENT, 0.f);
     GhUiFill(D2D1::RectF(0, kOvlH - edge, kOvlW, kOvlH), GH_ROLE_ACCENT, 0.f);
-    GhUiTextDraw(L"GREENHOUSE", GH_TYPE_TITLE, title, GH_ROLE_TEXT);
+    GhUiTextDraw(GH_PRODUCT_HEADING, GH_TYPE_TITLE, title, GH_ROLE_TEXT);
 }
 
 inline void GhUiGuideSub(const wchar_t* text)
@@ -119,7 +119,7 @@ inline void GhUiGuideMenu(int selected, bool remapOn, bool hasInvite)
     GhUiGuideRow(208.f, rowH, selected == 1, L"Input settings");
     if (hasInvite) GhUiGuideRow(276.f, rowH, selected == 2, L"Invite friends");
     GhUiGuideRow(hasInvite ? 344.f : 276.f, rowH, selected == 3,
-                 GhUiGuideNexia() ? L"Return to Nexia PC" : L"Return to Greenhouse");
+                 GhUiGuideNexia() ? L"Return to Nexia PC" : L"Return to " GH_PRODUCT_NAME_W);
     const GhUiHint hints[] = { { GH_GLYPH_A, L"Select" }, { GH_GLYPH_B, L"Close" } };
     GhUiGuideHints(hints, 2);
 }
@@ -160,7 +160,7 @@ inline void GhUiGuideConfirm()
     GhUiTextDraw(L"Unsaved progress in the title may be lost.", GH_TYPE_SMALL,
                  D2D1::RectF(40.f, 230.f, kOvlW - 40.f, 280.f), GH_ROLE_TEXT_DIM);
     GhUiGuideButton(310.f, 390.f, GH_ROLE_WARN, GhUiGuideNexia()
-        ? L"A   Yes, return to Nexia PC" : L"A   Yes, return to Greenhouse");
+        ? L"A   Yes, return to Nexia PC" : L"A   Yes, return to " GH_PRODUCT_NAME_W);
     const GhUiHint hints[] = { { GH_GLYPH_B, L"Cancel" } };
     GhUiGuideHints(hints, 1);
 }

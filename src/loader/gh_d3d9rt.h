@@ -22,6 +22,7 @@
 //
 // Every first-of-a-kind event and every DDI failure is a `D9` diag line.
 #pragma once
+#include "gh_product_name.h"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -717,7 +718,7 @@ struct D3D9 : Obj<IDirect3D9> {
         if (a || !id) return D3DERR_INVALIDCALL;
         memset(id, 0, sizeof *id);
         strcpy_s(id->Driver, "d3d9on12.dll");
-        strcpy_s(id->Description, "Greenhouse D3D9 (Xbox d3d9on12)");
+        strcpy_s(id->Description, GH_PRODUCT_NAME " D3D9 (Xbox d3d9on12)");
         strcpy_s(id->DeviceName, "\\\\.\\DISPLAY1");
         id->DriverVersion.QuadPart = 0x001E000100000000ull;        // 30.1.0.0
         // AMD GCN by default: the console is one, and a known vendor keeps

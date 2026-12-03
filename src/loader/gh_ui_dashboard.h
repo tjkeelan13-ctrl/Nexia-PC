@@ -1,6 +1,7 @@
 // Dashboard navigation and labels shared by the native launcher and host tests.
 #pragma once
 
+#include "gh_product_name.h"
 #include "gh_universal_input.h"
 
 #include <algorithm>
@@ -94,5 +95,5 @@ inline constexpr GhDashboardLabels GhDashboardLabelsFor(unsigned variant, int dr
     };
     const int section = drawer >= 0 && drawer < 3 ? drawer : 0;
     return variant == 1 ? GhDashboardLabels{L"NEXIA PC", dashboard[section]}
-                        : GhDashboardLabels{L"GREENHOUSE", library[section]};
+                        : GhDashboardLabels{GH_PRODUCT_HEADING, library[section]};
 }

@@ -28,6 +28,7 @@
 // on two different layouts look nothing alike, and neither of them can execute.
 // The cost, accepted knowingly: a genuinely new structure needs an app update.
 #pragma once
+#include "gh_product_name.h"
 #include <windows.h>
 #include <cstdint>
 #include <cstring>
@@ -184,7 +185,7 @@ inline void GhThemeMakeDark(GhTheme& t)
 {
     t = GhTheme{};
     std::strncpy(t.id, "dark", sizeof t.id - 1);
-    wcsncpy(t.name, L"Greenhouse Dark", 47);
+    wcsncpy(t.name, GH_PRODUCT_NAME_W L" Dark", 47);
     wcsncpy(t.desc, L"The plain dark list the launcher started with.", 111);
     std::strncpy(t.layout, "list", sizeof t.layout - 1);
     t.builtin = true;
@@ -223,7 +224,7 @@ inline void GhThemeMakeLight(GhTheme& t)
 {
     GhThemeMakeDark(t);
     std::strncpy(t.id, "light", sizeof t.id - 1);
-    wcsncpy(t.name, L"Greenhouse Light", 47);
+    wcsncpy(t.name, GH_PRODUCT_NAME_W L" Light", 47);
     wcsncpy(t.desc, L"The same list on a white page, for a bright room.", 111);
     t.color[GH_ROLE_BG]          = 0xF4F6F2;
     t.color[GH_ROLE_PANEL]       = 0xFFFFFF;
@@ -267,8 +268,12 @@ inline void GhThemeMakeGreenhouse(GhTheme& t)
 {
     t = GhTheme{};
     std::strncpy(t.id, "greenhouse", sizeof t.id - 1);
-    wcsncpy(t.name, L"Greenhouse", 47);
-    wcsncpy(t.desc, L"The standard look, shared with the Greenhouse website.", 111);
+#ifdef GH_NEXIA_CONSOLE_THEME
+    wcsncpy(t.name, L"Nexia Classic", 47);
+#else
+    wcsncpy(t.name, GH_PRODUCT_NAME_W, 47);
+#endif
+    wcsncpy(t.desc, L"Deep green glass panels and a wall of game covers.", 111);
     // The default look is the cabinet: a glass window, drawers down the left,
     // and the library as its own cover art rather than as rows of text.
     std::strncpy(t.layout, "cabinet", sizeof t.layout - 1);

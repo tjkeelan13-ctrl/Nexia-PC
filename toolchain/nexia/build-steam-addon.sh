@@ -18,7 +18,7 @@ curl --fail --silent --show-error --location --retry 3 --max-time 90 \
 printf '%s  %s\n' 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23 "$archive" | sha256sum -c -
 tar -xzf "$archive"
 GH_ZLIB_SOURCE="$work/zlib-1.3.1" "$root/toolchain/build-addon.sh" --steam \
-  "$root/corpus/addons/steam/steam_addon.cpp" "$work/result/addon.dll" /Brepro
+  "$root/corpus/addons/steam/steam_addon.cpp" "$work/result/addon.dll" /Brepro /DGH_NEXIA_CONSOLE_THEME
 objdump -p result/addon.dll > pe.txt
 grep -Fq 'file format pei-x86-64' pe.txt
 grep -Eq '[[:space:]]GhAddonInit$' pe.txt

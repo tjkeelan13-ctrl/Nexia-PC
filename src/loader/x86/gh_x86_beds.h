@@ -26,6 +26,7 @@
 // These headers exist purely so the bulk FORWARD table can see real
 // declarations: every name the compiler can resolve here becomes a forward with
 // a correct, type-derived stack layout instead of an unimplemented import.
+#include "../gh_product_name.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -2456,7 +2457,7 @@ inline void RegisterSourceGapBeds(ThunkRegistry& R)
             DISPLAY_DEVICEW* dd = (DISPLAY_DEVICEW*)(uintptr_t)a[2];
             if (a[1] != 0 || !dd) return 0;
             wcscpy_s(dd->DeviceName, 32, L"\\\\.\\DISPLAY1");
-            wcscpy_s(dd->DeviceString, 128, L"Greenhouse Display");
+            wcscpy_s(dd->DeviceString, 128, GH_PRODUCT_NAME_W L" Display");
             dd->StateFlags = DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE;
             return 1;
         });
@@ -2465,7 +2466,7 @@ inline void RegisterSourceGapBeds(ThunkRegistry& R)
             DISPLAY_DEVICEA* dd = (DISPLAY_DEVICEA*)(uintptr_t)a[2];
             if (a[1] != 0 || !dd) return 0;
             strcpy_s(dd->DeviceName, 32, "\\\\.\\DISPLAY1");
-            strcpy_s(dd->DeviceString, 128, "Greenhouse Display");
+            strcpy_s(dd->DeviceString, 128, GH_PRODUCT_NAME " Display");
             dd->StateFlags = DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE;
             return 1;
         });
