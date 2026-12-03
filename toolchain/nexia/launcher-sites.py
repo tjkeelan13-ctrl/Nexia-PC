@@ -31,16 +31,14 @@ def generate(map_file, destination):
             match = FUNCTION.fullmatch(symbol)
             if match and LOCAL.fullmatch(module):
                 unique[address] = match[1]
-    names = sorted(set(unique.values()))
-    if not 10 < len(names) <= 65535:
+    if not 10 < len(unique) <= 65535:
         raise ValueError("Invalid first-party symbol count")
-    ids = {name: index for index, name in enumerate(names, 1)}
     lines = ["NexiaLauncherSites/1"]
-    for address, name in sorted(unique.items()):
+    for site_id, (address, name) in enumerate(sorted(unique.items()), 1):
         rva = address - base
         if not 0 < rva <= 0xffffffff:
             raise ValueError("Function outside x64 image")
-        lines.append(f"{rva:08x} {ids[name]} {name}")
+        lines.append(f"{rva:08x} {site_id} {name}")
     Path(destination).write_bytes(("\n".join(lines) + "\n").encode("ascii"))
 
 

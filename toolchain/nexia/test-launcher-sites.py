@@ -16,10 +16,11 @@ with TemporaryDirectory() as tmp:
     rows = [row(i, f"?GhCase{i}@@YAXXZ") for i in range(1, 14)]
     rows.extend([row(14, "?GhFolded@@YAXXZ"), row(14, "external", "vendor.obj"),
                  row(15, "?Private@@YAXXZ", "other.obj"),
-                 row(16, "?GhOverload@@YAXH@Z"), row(16, "?GhOverload@@YAXXZ")])
+                 row(16, "?GhOverload@@YAXH@Z"), row(16, "?GhOverload@@YAXXZ"),
+                 row(17, "?GhCase1@@YAXH@Z")])
     src.write_text(f" Preferred load address is {base:016x}\n" + "\n".join(rows))
     generate(src, out)
     result = out.read_text().splitlines()
-    assert result[0] == "NexiaLauncherSites/1" and len(result) == 14
+    assert result[0] == "NexiaLauncherSites/1" and len(result) == 15
     assert all(line.split()[2].startswith("GhCase") for line in result[1:])
-    assert len({line.split()[1] for line in result[1:]}) == 13
+    assert len({line.split()[1] for line in result[1:]}) == 14
