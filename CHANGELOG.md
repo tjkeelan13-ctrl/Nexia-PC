@@ -2,6 +2,8 @@
 
 ## Experimental integration builds
 
+- Steam runtime repair can recover when both development-volume cache folders fail their contents checks. Nexia copies only hash-verified libraries to a private fallback and leaves unknown files in place. This addresses the setup failure captured in two 0.1.2.24 Half-Life reports. [Changes to trailers, downloads, controls and the library in 0.1.2.25](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/v0.1.2.25)
+
 - Press **A** on a playing game-page trailer for fullscreen, **A** again to pause or resume, and **B** to return to the same place on the page. The video shows elapsed time and total duration when the player has it.
 - The bundled Steam downloader reports verified bytes across all selected depots. Game-page progress shows two decimal places, and the download bars and file counter animate between confirmed samples. Failed, cancelled and completed transfers show their actual state immediately.
 - The controller bindings picker now shows game covers beside their names. The selected game's artwork and a short, ellipsized description stay visible while editing either player's controls.
