@@ -29,6 +29,9 @@ int wmain(int argc, wchar_t** argv)
     const auto perform = [&](Action a) { return RunBound(a, local.wstring(), dev.wstring(), access); };
     const fs::path working = local / L"gh_cred.txt", slot = dev / access.slot / L"session.bin";
     assert(perform(Action::Restore) == Result::Absent && !HasReceipt(local.wstring()));
+    assert(RunBound(Action::Restore, local.wstring(), (base / L"unmounted").wstring(), access) == Result::Unavailable);
+    assert(HasReceipt(local.wstring()) && !CanSignOut(Result::Unavailable, true));
+    fs::remove(Receipt(local.wstring()));
     const std::string synthetic = "offline-fixture\n42\ndummy-value-for-local-storage-test\n";
     auto read = [](const fs::path& path) {
         std::ifstream in(path, std::ios::binary);

@@ -234,9 +234,8 @@ inline Result RunBound(Action action, std::wstring local, std::wstring root, Pri
         winrt::file_handle dev(CreateFileW(root.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                       nullptr, OPEN_EXISTING, flags, nullptr));
         if (!dev) {
-            // No local development volume is a supported private-app-only setup.
-            // A receipt from a previous save still requires that volume to return.
-            if (Missing(GetLastError())) return Result::Unsupported;
+            // A missing or inaccessible drive cannot prove absence of a prior
+            // account, including just after reinstall when LocalState was cleared.
             if (action == Action::Restore) Mark(receipt);
             return Result::Unavailable;
         }
