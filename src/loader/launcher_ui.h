@@ -1365,7 +1365,7 @@ static bool LuiGuestInTransfer(const LauncherItem& it)
 static std::wstring LuiTransferStatus(const std::wstring& fallback)
 {
     const auto job = g_luiTransfer.Current();
-    if (!job) return fallback;
+    if (!job || job->signedOut.load()) return fallback;
     const auto [result, progress] = job->Read();
     const auto& name = progress.name;
     if (result == ghdownload::Result::Running)
@@ -1394,7 +1394,7 @@ static LuiRemoteDl LuiRemoteTransfer()
 {
     if (auto job = g_luiTransfer.Current()) {
         auto [result, p] = job->Read();
-        if (result == ghdownload::Result::Running) {
+        if (result == ghdownload::Result::Running && !job->signedOut.load()) {
             LuiRemoteDl d;
             d.active = d.cancellable = true;
             d.app = job->app; d.name = ghrepo::Narrow(p.name);
@@ -5178,10 +5178,12 @@ static bool LauncherPackages(bool forSteamPlay = false)
             // pressed Menu on the add-on's row and then A on this prompt.
             if (pressed & XINPUT_GAMEPAD_A) {
                 const int k = askRow.addon;   // loaded add-on slots are fixed until restart
-                if (g_luiTransfer.Active() && k >= 0 && !strcmp(g_luiAddons[k].api.id, "steam")) {
-                    auto transfer = g_luiTransfer.Current();
+                if (k >= 0 && !strcmp(g_luiAddons[k].api.id, "steam")) {
                     DeleteFileW(LuiTransferTicketPath().c_str());
-                    transfer->stop = true;
+                    if (auto transfer = g_luiTransfer.Current()) {
+                        transfer->signedOut = true;
+                        transfer->stop = true;
+                    }
                 }
                 const int rc = k >= 0 ? g_luiAddons[k].api.signOut() : 0;
                 if (rc) {

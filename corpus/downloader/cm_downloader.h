@@ -577,7 +577,9 @@ struct CmClient {
         struct addrinfo hints{},*res=0; hints.ai_family=AF_INET; hints.ai_socktype=SOCK_STREAM;
         if(getaddrinfo(host.c_str(),port.c_str(),&hints,&res)!=0||!res)return false;
         s=socket(res->ai_family,res->ai_socktype,res->ai_protocol);
-        if(::connect(s,res->ai_addr,(int)res->ai_addrlen)!=0)return false; freeaddrinfo(res);
+        const int connected = s == INVALID_SOCKET ? SOCKET_ERROR : ::connect(s,res->ai_addr,(int)res->ai_addrlen);
+        freeaddrinfo(res);
+        if (connected == SOCKET_ERROR) return false;
         { DWORD tmo=25000; setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,(char*)&tmo,sizeof(tmo)); }  // don't block forever past the flood
         Bytes raw; if(!recv_dec(raw))return false; SteamMsg m; parse_frame(raw.data(),raw.size(),m);
         if(m.emsg!=EMsg_ChannelEncryptRequest)return false; Bytes challenge(m.body.begin()+8,m.body.end());
