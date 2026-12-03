@@ -142,5 +142,5 @@ inline void GhUiPageSettings(const GhSettingsPage& vm)
     float x = footer.left;
     ghmetro::Hint(x,footer,fs,L"A",L"Select",0x197342,85.f);
     ghmetro::Hint(x,footer,fs,L"B",L"Back",0x8E3F3E,85.f);
-    ghmetro::Hint(x,footer,fs,L"LB/RB",L"Tabs",0x395B70,100.f);
+    if (!menu.dropdown) ghmetro::Hint(x,footer,fs,L"◀ ▶",L"Tabs",0x395B70,100.f);
 }

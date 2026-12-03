@@ -355,7 +355,7 @@ inline void Page(const GhDashboardPageContext& vm)
     float x = bar.left;
     Hint(x, bar, fs, L"A", L"Select", 0x197342, 85.f);
     Hint(x, bar, fs, L"B", vm.metro->Hub() == GhMetroHub::Home ? L"Library" : L"Home", 0x8E3F3E, 110.f);
-    Hint(x, bar, fs, L"LB/RB", L"Switch hub", 0x395B70, 165.f);
+    Hint(x, bar, fs, L"◀ ▶", L"Switch at edge", 0x395B70, 235.f);
 }
 } // namespace ghmetro
 
