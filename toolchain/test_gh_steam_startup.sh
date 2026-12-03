@@ -7,3 +7,7 @@ g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -fno-sanitize-recover=all -I src/loader -I corpus/downloader \
   toolchain/test_gh_steam_startup.cpp -o "$work/test"
 "$work/test"
+
+g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -fno-sanitize-recover=all toolchain/test_gh_server_directory_session.cpp -o "$work/directory"
+"$work/directory"

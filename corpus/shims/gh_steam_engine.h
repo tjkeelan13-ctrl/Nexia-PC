@@ -164,6 +164,7 @@ enum {
     GH_SC_GetISteamFriends           = 8,
     GH_SC_GetISteamUtils             = 9,
     GH_SC_GetISteamMatchmaking       = 10,
+    GH_SC_GetISteamMatchmakingServers = 11,
     GH_SC_GetISteamGenericInterface  = 12,   // modern networking routes through this
     GH_SC_GetISteamApps              = 15,
 };
