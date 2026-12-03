@@ -24,6 +24,9 @@ int main(int argc, char** argv)
     };
     if (!write(argv[1], counters.ExportZip(0))) return 1;
 
+    if (ghdiag::InstallFailure(L"error-incomplete-files") != ghdiag::Cause::InstallFilesIncomplete ||
+        ghdiag::InstallFailure(L"error-manifest-data") != ghdiag::Cause::InstallMetadataFailed ||
+        ghdiag::InstallFailure(L"unknown provider text") != ghdiag::Cause::InstallProviderFailed) return 1;
     for (size_t i = 0; i < ghdiag::kCauses.size(); ++i)
         counters.Record(static_cast<ghdiag::Cause>(i));
     counters.Record(ghdiag::Cause::Count);
@@ -41,6 +44,17 @@ int main(int argc, char** argv)
 
     ghdiag::History history(version);
     ghdiag::Snapshot sample{};
+    // Same-package checkpoints from the previous format had 14 cause counters.
+    std::string legacy;
+    ghdiag::PutLe(legacy, 0x4844584e, 4);
+    legacy.append({1,14,1,0});
+    ghdiag::PutLe(legacy, static_cast<uint32_t>(version), 4);
+    ghdiag::PutLe(legacy, static_cast<uint32_t>(version >> 32), 4);
+    for (unsigned i=0; i<14; ++i) ghdiag::PutLe(legacy, i, 4);
+    ghdiag::PutLe(legacy, ghzip::Crc32(Bytes(legacy).data(), legacy.size()), 4);
+    ghdiag::History migrated(version);
+    if (!migrated.Restore(Bytes(legacy)) || migrated.Previous()[0][13] != 13 ||
+        migrated.Previous()[0][14] != 0) return 1;
     if (!ghdiag::History().Checkpoint(sample).empty()) return 1;
     for (size_t ordinal = 1; ordinal <= 10; ++ordinal) {
         sample[0] = ordinal;

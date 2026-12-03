@@ -85,17 +85,17 @@ If the launcher restarts mid-transfer, it restores the request only after the sa
    config's `steamSkipDepots` are left out. The branch comes from the title config's `steamBranch`
    (default `public`).
 3. **Keys and manifests, per depot.** `get_depot_key` asks Steam for the depot's decryption key. A depot
-   Steam will not give a key for (not owned, or unowned DLC) is skipped. `get_manifest_code` calls
+   that Steam explicitly denies access to is skipped. A failed key request or unreadable manifest for a selected depot stops the install and can be retried. `get_manifest_code` calls
    `ContentServerDirectory.GetManifestRequestCode#1`; `get_content_servers` calls
    `ContentServerDirectory.GetServersForSteamPipe#1`. The manifest is then a plain GET:
    `/depot/<depot>/manifest/<gid>/5/<code>`. It arrives zipped; `parse_manifest` reads the file list,
    decrypting file names with the depot key when they are encrypted.
-4. **Merge.** `merge_file_entries` combines the depots' file lists into one.
+4. **Merge.** `merge_file_entries` resolves duplicate entries within each depot. Overlapping depots write a destination once using the later payload and its original key. An empty placeholder cannot overwrite a real payload. Directory records are created on disk. The file count includes regular files, including zero-byte files. Directory and unsupported link records do not contribute to the total.
 5. **Space check.** See "Disk space" below.
 6. **Files.** Files are written in priority order (`file_write_prio`): what the game needs to start
    comes first. Each file is a list of chunks; each chunk is `GET /depot/<depot>/chunk/<sha1 hex>`.
 7. **Marker.** `write_install_marker` writes `gh_install.txt` (`app=<id>` and `complete=0|1`) in the
-   install folder. The launcher shows a tree with `complete=0` as incomplete and offers to resume.
+   install folder. The marker switches to complete only after all required files and chunks have been processed without errors. Only then does progress reach 100% and the foreground download screen return to the library. An interrupted write, verification failure or failed marker replacement leaves the install resumable. The launcher log records the terminal phase, app ID and completed/expected file counts. With local diagnostics enabled, **Export All Diagnostics** includes failure counts for metadata, incomplete files, storage, marker writes and other provider errors.
 
 ### Decoding a chunk
 
@@ -112,7 +112,7 @@ If the launcher restarts mid-transfer, it restores the request only after the sa
 | `PK\x03\x04` | zip / deflate | zlib inflate |
 | none | stored | — |
 
-3. Fast downloads require the decoded size and SHA-1 to match the manifest. The legacy path also supports the chunk's Adler-32 checksum.
+3. Both download modes require the decoded size and SHA-1 to match the manifest.
    A chunk that does not match is discarded and counted as a failure; it is never written.
 
 All decoding happens in-process on the console. `toolchain/steam_chunk_decode.py` is a small host-side
@@ -123,7 +123,7 @@ reference decoder for one chunk file, useful when debugging a format change:
 
 `write_or_repair_file` handles all three:
 
-- **Resume.** Fast downloads and incomplete installs check existing files against the manifest. Valid chunks stay on disk and only missing or damaged chunks are fetched.
+- **Resume.** Both download modes check existing files against the manifest, even when their lengths match. Valid chunks stay on disk and only missing or damaged chunks are fetched.
 - **Verify** (`GH_ACQ_VERIFY`). Each file is hashed whole against the manifest's content hash. A file
   that differs is repaired in place, chunk by chunk.
 - **Cancel.** The install thread polls the controller while waiting for content requests. Workers stop starting new requests on cancellation. An interrupted download keeps its incomplete marker for Resume.

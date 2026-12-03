@@ -26,6 +26,11 @@ enum class Cause {
     DatasetUnavailable,
     LaunchRefused,
     LaunchFailed,
+    InstallMetadataFailed,
+    InstallFilesIncomplete,
+    InstallStorageFull,
+    InstallMarkerFailed,
+    InstallProviderFailed,
     Count
 };
 
@@ -50,9 +55,27 @@ inline constexpr auto kCauses = std::to_array<CauseInfo>({
     {"compatibility", "dataset_unavailable"},
     {"compatibility", "launch_refused"},
     {"compatibility", "launch_failed"},
+    {"download", "metadata_failed"},
+    {"download", "files_incomplete"},
+    {"download", "storage_full"},
+    {"download", "marker_failed"},
+    {"download", "provider_failed"},
 });
 static_assert(kCauses.size() == static_cast<size_t>(Cause::Count));
 static_assert(std::atomic<uint64_t>::is_always_lock_free);
+
+// Only fixed cause codes enter an export. Provider-supplied text stays in the UI.
+inline Cause InstallFailure(std::wstring_view phase) noexcept
+{
+    if (phase == L"error-incomplete-files") return Cause::InstallFilesIncomplete;
+    if (phase == L"error-install-marker") return Cause::InstallMarkerFailed;
+    if (phase == L"storage full") return Cause::InstallStorageFull;
+    if (phase == L"error-connect" || phase == L"error-logon" || phase == L"error-appinfo" ||
+        phase == L"error-servers" || phase == L"error-depotkey" || phase == L"error-nodepots" ||
+        phase == L"error-manifest" || phase == L"error-manifest-dl" || phase == L"error-manifest-data")
+        return Cause::InstallMetadataFailed;
+    return Cause::InstallProviderFailed;
+}
 
 using Snapshot = std::array<uint64_t, kCauses.size()>;
 
@@ -84,9 +107,12 @@ public:
     {
         if (!packageVersion_ || data.size() < kHeaderBytes + kChecksumBytes || data.size() > kMaxBytes) return false;
         const uint8_t* p = data.data();
-        if (ghzip::Rd32(p) != kSignature || p[4] != kFormatVersion || p[5] != kCauses.size()) return false;
+        const size_t causeCount = p[5];
+        constexpr size_t previousCauseCount = static_cast<size_t>(Cause::LaunchFailed) + 1;
+        if (ghzip::Rd32(p) != kSignature || p[4] != kFormatVersion ||
+            (causeCount != kCauses.size() && causeCount != previousCauseCount)) return false;
         const size_t count = ghzip::Rd16(p + 6);
-        if (count == 0 || count > kCapacity || data.size() != kHeaderBytes + count * kRunBytes + kChecksumBytes)
+        if (count == 0 || count > kCapacity || data.size() != kHeaderBytes + count * causeCount * 4 + kChecksumBytes)
             return false;
         const uint64_t version = ghzip::Rd32(p + 8) | (uint64_t{ghzip::Rd32(p + 12)} << 32);
         if (version != packageVersion_) return false;
@@ -96,7 +122,7 @@ public:
         std::array<Snapshot, kCapacity> restored{};
         p += kHeaderBytes;
         for (size_t i = 0; i < count; ++i) {
-            for (uint64_t& value : restored[i]) {
+            for (uint64_t& value : std::span(restored[i]).first(causeCount)) {
                 value = ghzip::Rd32(p);
                 p += 4;
                 if (value > kMaxCount) return false;

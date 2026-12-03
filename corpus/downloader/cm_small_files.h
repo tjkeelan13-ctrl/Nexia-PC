@@ -55,8 +55,7 @@ inline size_t download_small_file_batch(const std::vector<FileEntry>& files, siz
                 return false;
             }
             const bool wrote = commit_chunk(file, chunk, raw, x);
-            CloseHandle(file);
-            if (!wrote) return false;
+            if (!CloseHandle(file) || !wrote) return false;
             ++committed;
             if (x.nfiles) ++*x.nfiles;
             repair_cb(x, "downloading");

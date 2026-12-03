@@ -23,6 +23,7 @@ groups = {
     "gpu": ["graphics_init_failed", "device_removed"],
     "configuration": ["invalid_numeric_setting", "title_config_rejected"],
     "compatibility": ["dataset_unavailable", "launch_refused", "launch_failed"],
+    "download": ["metadata_failed", "files_incomplete", "storage_full", "marker_failed", "provider_failed"],
 }
 
 for name, package_version, recorded, history in [
