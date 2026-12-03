@@ -2,6 +2,10 @@
 
 ## Experimental integration builds
 
+- Owned Steam games now have one scrolling page for the artwork, playtime, primary action, description, reviews and available trailers. The controller returns from trailer playback to the same position on the page.
+- The MSIX includes Nexia's Steam game bridge. Play reuses verified runtime files from the development volume, or downloads the three pinned libraries directly from Valve. Game sign-in shows its current step and accepts **B** to return to the library. A timeout preserves the saved account.
+- Rebuilt the 32-bit C runtime forwarders. On the previous signed payload 232 of 234 exports failed the loader's lookup. All 234 resolve with the correction. The x64 crash observer also handles unreadable instruction bytes safely, and the launcher records terminal game outcomes before teardown. [Console reports](COMPATIBILITY.md#half-life-session-end-report)
+
 - The launcher reacquires a controller after disconnect or a failed Windows Gaming Input read. Installed has a clean empty state and shows dimmed, selectable tiles for queued and active games.
 - Steam can install two games at once, retain up to 16 active or queued requests, and continue transferring during gameplay inside Nexia. The progress screen returns to the library after verified completion. File counts exclude directory records, overlapping depots keep their selected payload, and failed installs stay resumable.
 - Owned Steam title pages offer scrollable descriptions, player review summaries and trailers where Steam supplies them. The dashboard and progress screens have larger text, patterned panels and layouts checked at 720p and 1080p.
