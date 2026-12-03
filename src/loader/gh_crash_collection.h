@@ -2,6 +2,7 @@
 // endpoint. Local diagnostic exports and the upstream crash report do not use it.
 #pragma once
 
+#include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <string_view>
@@ -83,54 +84,23 @@ inline std::optional<Pending> DecodePending(std::span<const uint8_t> bytes, uint
     return pending;
 }
 
-// The caller serializes disk access and updates the slot only after a durable
-// write. The ticket prevents an older completion from deleting a replacement.
-class DeliverySlot {
-public:
-    struct Attempt {
-        Pending pending;
-        uint64_t ticket;
-    };
-
-    bool HasNewerOrSame(const Pending& candidate) const
-    {
-        return pending_ && pending_->consent == candidate.consent &&
-               (pending_->report.recordedAtSeconds > candidate.report.recordedAtSeconds ||
-                ghsession::Checkpoint(pending_->report) == ghsession::Checkpoint(candidate.report));
+inline bool ValidReportId(std::string_view id)
+{
+    if (id.size() != 36 || id[14] != '4' || std::string_view("89ab").find(id[19]) == std::string_view::npos)
+        return false;
+    for (size_t i = 0; i < id.size(); ++i) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (id[i] != '-') return false;
+        } else if (!(id[i] >= '0' && id[i] <= '9') && !(id[i] >= 'a' && id[i] <= 'f')) return false;
     }
+    return true;
+}
 
-    bool PendingExpired(uint64_t consent, uint64_t nowSeconds) const
-    {
-        return pending_ && !pending_->Eligible(consent, nowSeconds);
-    }
+inline bool AcceptedReceipt(unsigned status, std::string_view requestId, std::string_view receipt)
+{
+    return (status == 201 || status == 200) && ValidReportId(requestId) && requestId == receipt;
+}
 
-    void Replace(std::optional<Pending> next)
-    {
-        pending_ = next;
-        ++ticket_;
-    }
-
-    std::optional<Attempt> Begin(uint64_t consent, uint64_t nowSeconds)
-    {
-        if (!pending_ || inFlight_ || attempted_ == ticket_ || !pending_->Eligible(consent, nowSeconds))
-            return std::nullopt;
-        inFlight_ = attempted_ = ticket_;
-        return Attempt{*pending_, ticket_};
-    }
-
-    bool End(uint64_t ticket, bool accepted)
-    {
-        if (!inFlight_ || ticket != inFlight_) return false;
-        inFlight_ = 0;
-        if (!accepted || ticket != ticket_) return false;
-        Replace(std::nullopt);
-        return true;
-    }
-
-private:
-    std::optional<Pending> pending_;
-    uint64_t ticket_ = 0, inFlight_ = 0, attempted_ = 0;
-};
 #endif
 
 struct Endpoint {
@@ -182,36 +152,57 @@ struct HttpHandle {
     explicit HttpHandle(HINTERNET value) noexcept : handle(value) {}
 };
 
-inline bool Post(std::string& body, bool (*allowed)(uint64_t) noexcept, uint64_t consent)
+struct HttpResponse {
+    DWORD status = 0;
+    std::string receipt;
+};
+
+inline HttpResponse PostPrivate(std::wstring_view route, std::string_view body, std::string_view id,
+                                bool (*allowed)(uint64_t) noexcept, uint64_t permission)
 {
-    if (body.empty() || body.size() > kMaxBody || !allowed(consent)) return false;
-    const std::wstring host(kEndpoint.host), path(kEndpoint.path);
+    if ((route != kEndpoint.path && route != L"/v1/checkpoints") || body.empty() || body.size() > kMaxBody ||
+        (!id.empty() && !ValidReportId(id)) || (route == kEndpoint.path && id.empty()) || !allowed(permission))
+        return {};
+    const std::wstring host(kEndpoint.host), path(route);
     const HttpHandle session(WinHttpOpen(L"Nexia-PC", WINHTTP_ACCESS_TYPE_NO_PROXY,
                                          WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    if (!session.handle || !WinHttpSetTimeouts(session.handle, 3000, 3000, 3000, 5000)) return false;
+    if (!session.handle || !WinHttpSetTimeouts(session.handle, 3000, 3000, 3000, 5000)) return {};
     const HttpHandle connection(WinHttpConnect(session.handle, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
-    if (!connection.handle) return false;
+    if (!connection.handle) return {};
     const HttpHandle request(WinHttpOpenRequest(connection.handle, L"POST", path.c_str(), nullptr,
                                               WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                               WINHTTP_FLAG_SECURE));
-    if (!request.handle) return false;
+    if (!request.handle) return {};
     DWORD disable = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
     DWORD autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
     if (!WinHttpSetOption(request.handle, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable)) ||
         !WinHttpSetOption(request.handle, WINHTTP_OPTION_AUTOLOGON_POLICY, &autologon, sizeof(autologon)) ||
-        !allowed(consent))
-        return false;
+        !allowed(permission))
+        return {};
 
     // Keep WinHTTP's normal certificate and hostname checks. No client
     // credentials or cookies are supplied, and a redirect cannot resend data.
+    std::wstring headers = L"Content-Type: application/json\r\n";
+    if (!id.empty()) {
+        headers += L"X-Nexia-Report-ID: ";
+        headers.append(id.begin(), id.end());
+        headers += L"\r\n";
+    }
     const auto bytes = static_cast<DWORD>(body.size());
-    if (!WinHttpSendRequest(request.handle, L"Content-Type: application/json\r\n", -1L,
-                            body.data(), bytes, bytes, 0) || !WinHttpReceiveResponse(request.handle, nullptr))
-        return false;
-    DWORD status = 0, size = sizeof(status);
-    return WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                               WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) &&
-           status >= 200 && status < 300;
+    if (!WinHttpSendRequest(request.handle, headers.c_str(), -1L, const_cast<char*>(body.data()), bytes, bytes, 0) ||
+        !WinHttpReceiveResponse(request.handle, nullptr)) return {};
+    HttpResponse response;
+    DWORD size = sizeof(response.status);
+    if (!WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &response.status, &size, WINHTTP_NO_HEADER_INDEX))
+        return {};
+    wchar_t receipt[37]{};
+    size = sizeof(receipt);
+    if ((response.status == 200 || response.status == 201) &&
+        WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_CUSTOM, L"X-Nexia-Receipt", receipt, &size, WINHTTP_NO_HEADER_INDEX) &&
+        size == 36 * sizeof(wchar_t) && !id.empty() && std::equal(id.begin(), id.end(), receipt))
+        response.receipt = id;
+    return response;
 }
 
 } // namespace ghcollect

@@ -1,4 +1,4 @@
-#include "gh_crash_collection.h"
+#include "gh_crash_delivery.h"
 
 #include <cassert>
 
@@ -70,42 +70,83 @@ int main()
     const ghcollect::Pending predatesConsent{laterConsent, report};
     assert(!predatesConsent.Eligible(laterConsent, 400));
 
-    ghcollect::DeliverySlot slot;
-    slot.Replace(pending);
-    assert(slot.HasNewerOrSame(pending));
+    using ghcollect::CrashOutbox;
+    using ghcollect::DeliveryState;
+    const std::string id = "beef0001-1234-4444-8888-999900000001";
+    const std::string second = "beef0001-1234-4444-8888-999900000002";
+    assert(ghcollect::ValidReportId(id) && !ghcollect::ValidReportId("arbitrary text"));
+    assert(!ghcollect::ValidReportId("beef0001-1234-5444-8888-999900000001"));
+    assert(!ghcollect::ValidReportId("beef0001-1234-4444-4888-999900000001"));
+    assert(ghcollect::AcceptedReceipt(201, id, id) && ghcollect::AcceptedReceipt(200, id, id));
+    assert(!ghcollect::AcceptedReceipt(204, id, id) && !ghcollect::AcceptedReceipt(201, id, ""));
+    assert(!ghcollect::AcceptedReceipt(200, id, second) && !ghcollect::AcceptedReceipt(400, id, id));
+    ghcollect::Trace trace; trace.Add(ghcollect::TraceEvent::GuestRead);
+    std::string disk;
+    auto write = [&](const std::string& record){ disk = record; return true; };
+    auto noDisk = [](const std::string&){ return false; };
+
+    CrashOutbox slot;
+    assert(slot.View(now).state == DeliveryState::Empty);
+    report.shareArmed = false;
+    slot.Observe(report, trace, id, false);
+    assert(slot.View(now).state == DeliveryState::Ready && disk.empty());
+    assert(!slot.Queue(consent, now, false, write)); // a new opt-in cannot authorize an old report
+    assert(!slot.Queue(0, now, true, noDisk) && slot.View(now).state == DeliveryState::StorageError);
+    assert(!slot.Begin(0, now)); // never transmit if queue persistence failed
+    assert(slot.Queue(0, now, true, write) && slot.View(now).state == DeliveryState::Queued);
+    const auto first = slot.Begin(0, now);
+    assert(first && first->id == id && first->trace == trace && slot.View(now).state == DeliveryState::Sending);
+    assert(slot.Queue(0, now, true, write) && !slot.Begin(0, now));
+    slot.End(id, 201, "", write);
+    assert(slot.View(now).state == DeliveryState::Retry && slot.View(now).receipt.empty());
     assert(!slot.Begin(0, now));
-    const auto first = slot.Begin(consent, now);
-    assert(first);
-    assert(!slot.Begin(consent, now)); // duplicate while the same report is in flight
-    assert(!slot.End(first->ticket, false));
-    assert(!slot.Begin(consent, now)); // failure stays on disk, no same-process retry
-    assert(slot.PendingExpired(consent, 200 + 72 * 60 * 60));
+    assert(slot.Queue(0, now, true, write) && slot.Begin(0, now)); // retry without restarting
+    const std::string ambiguousDisk = disk;
+    slot.End(id, 200, id, noDisk); // real ack; if receipt write fails the same ID is retried
+    assert(slot.View(now).state == DeliveryState::Sent && slot.View(now).receipt == id);
 
-    ghcollect::DeliverySlot restarted;
-    restarted.Replace(restored);
-    const auto retry = restarted.Begin(consent, now);
-    assert(retry && retry->pending.report.recordedAtSeconds == 200);
-    auto replacement = pending;
-    replacement.report.recordedAtSeconds = 201;
-    assert(!restarted.HasNewerOrSame(replacement));
-    restarted.Replace(replacement);
-    assert(restarted.HasNewerOrSame(pending));
-    assert(!restarted.Begin(consent, now)); // a newer report cannot race the active send
-    assert(!restarted.End(retry->ticket, true)); // old 2xx cannot erase newer report on disk
-    const auto next = restarted.Begin(consent, now);
-    assert(next && next->pending.report.recordedAtSeconds == 201);
-    assert(restarted.End(next->ticket, true));
-    assert(!restarted.Begin(consent, now));
+    CrashOutbox recovered;
+    assert(recovered.Restore(bytes(ambiguousDisk), 0, now));
+    auto replay = recovered.Begin(0, now);
+    assert(replay && replay->trace == trace && replay->id == id);
+    report.shareArmed = true;
+    recovered.Observe(report, {}, second, true); // the mutable consent bit and local trace do not change identity
+    assert(recovered.View(now).state == DeliveryState::Sending);
+    recovered.End(id, 200, id, write);
+    CrashOutbox confirmed;
+    assert(confirmed.Restore(bytes(disk), 0, now));
+    assert(confirmed.View(now).receipt == id && !confirmed.Begin(0, now));
+    assert(confirmed.Queue(0, now, true, write) && !confirmed.Begin(0, now));
 
-    restarted.Replace(pending);
-    const auto oldConsent = restarted.Begin(consent, now);
-    assert(oldConsent);
-    restarted.Replace(std::nullopt); // consent revoked
-    replacement.consent = consent + 1;
-    restarted.Replace(replacement);
-    assert(!restarted.End(oldConsent->ticket, true));
-    assert(!restarted.Begin(consent, now));
-    assert(restarted.Begin(consent + 1, now));
+    // A repeated failure within the same clock second is still a distinct live incident.
+    confirmed.Observe(report, {}, second, false);
+    assert(confirmed.View(now).state == DeliveryState::Ready && confirmed.Queue(consent, now, false, write));
+    const auto autoSend = confirmed.Begin(consent, now);
+    assert(autoSend && autoSend->id == second && confirmed.SendingAutomatic());
+    assert(confirmed.RevokeAutomatic(write));
+    confirmed.End(second, 201, second, write); // stale completion may not mark the current incident sent
+    assert(confirmed.View(now).state == DeliveryState::Ready && confirmed.View(now).receipt.empty());
+    assert(confirmed.Queue(0, now, true, write));
+    assert(confirmed.Begin(0, now) && !confirmed.SendingAutomatic());
+
+    auto newerReport = report;
+    newerReport.recordedAtSeconds++;
+    const std::string third = "beef0001-1234-4444-8888-999900000003";
+    confirmed.Observe(newerReport, trace, third, false);
+    assert(confirmed.Queue(consent, now, false, write) && !confirmed.Begin(consent, now));
+    assert(confirmed.View(now).state == DeliveryState::Queued);
+    confirmed.End(second, 201, second, write);
+    assert(confirmed.View(now).state == DeliveryState::Queued && confirmed.View(now).receipt.empty());
+    auto newer = confirmed.Begin(consent, now);
+    assert(newer && newer->id == third);
+    confirmed.End(third, 503, {}, write);
+    assert(confirmed.View(now).state == DeliveryState::Retry);
+    assert(confirmed.View(now + 72 * 3600).state == DeliveryState::Expired);
+    CrashOutbox expired;
+    assert(expired.Restore(bytes(disk), consent, now + 72 * 3600) && !expired.Begin(consent, now));
+    auto damaged = disk; damaged[10] ^= 1;
+    assert(!expired.Restore(bytes(damaged), consent, now));
+    assert(!expired.Restore(bytes(disk).first(7), consent, now));
 
     report = {};
     report.packageVersion = 0x0000000100020008;
