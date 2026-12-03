@@ -105,6 +105,7 @@ Owned by the host, valid for the process lifetime.
 | `steamBranch(app, buf, cap)` | 0.0.677.0 | The branch the title config names for this app id, ASCII. 0 means none (use the default branch) |
 | `cancelRequested()` | 0.0.793.0 | 1 once the user asked to cancel the current cancellable call, else 0. Polls input itself |
 | `steamSkipDepots(app, out, cap)` | 0.0.824.0 | Depot ids the title config tells the download to leave out. Returns how many were written |
+| `steamFastDownloads()` | Nexia experimental | Returns 1 when the current Steam acquire has the user's Fast downloads setting enabled. Check `GH_HOST_HAS` before calling it. |
 
 `installDir`, `steamBranch` and `steamSkipDepots` read the title configs
 (`corpus/titles/`, [packages.md](packages.md#title-configs)), so per-game download

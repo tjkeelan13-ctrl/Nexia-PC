@@ -61,8 +61,19 @@ sent. Rules:
 
 ## Downloading a game
 
-`Acquire` in the add-on calls `ghdl::DownloadApp(app, outdir, branch, token, sid, account, cb, ctx,
-verify)`. One CM connection is used for the whole download.
+`Acquire` in the add-on calls `ghdl::DownloadApp`. One CM connection handles metadata for the whole download.
+
+### Using an existing PC install
+
+In Steam on the PC, open the game's **Manage → Browse local files**. Use Xbox Developer Mode file transfer to copy the contents of that folder into `D:\DevelopmentFiles\gh_games\app_<id>\`, preserving subfolders. For Half-Life 2 the folder is `app_220`. Use the Windows build and the Steam branch required by the title. Reopen the Greenhouse library after the transfer. On supported titles, **View → Verify files** checks the copy against the selected branch and repairs differences. [Library discovery](../launcher/library.md#the-installed-source)
+
+### Experimental Fast downloads
+
+In the Nexia experimental launcher, open **Menu → Packages** from the library and press **LB** to switch **Fast downloads** on or off. The setting defaults to off. With the existing Steam add-on, this reduces how often the launcher waits for a display refresh during installation. Input and cancellation still run between updates.
+
+The updated Steam add-on also reuses the WinHTTP session and host connection across successive game chunks. Each request is still checked, decoded and written in order. This second change requires the updated add-on from a package repository trusted by the launcher. The experimental CI companion DLL is an input for the package publisher. [Package publication](runtime-fetch.md)
+
+For a Series X comparison, time the same game and branch on the same drive and network, starting from an empty install folder for each run. Compare elapsed time and completed game bytes. The launcher's MB/s measures install progress, and resuming also counts matching data already on disk. The host transport test measures session and connection counts. Xbox throughput remains unmeasured.
 
 ### Steps
 

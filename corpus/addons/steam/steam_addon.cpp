@@ -403,7 +403,10 @@ static int Acquire(const GhAddonRow* row, int mode)
     // Cancel (B on the TV, or a paired phone, §66) stops at the next file; the tree stays
     // marked incomplete, so Resume picks it up later.
     ghdl::g_cancelFn = HostCancelled;
-    int rc = ghdl::DownloadApp(row->app, dir, branch, c.token, c.sid, c.account, DlProgress, nullptr, verify);
+    const bool reuseCdnConnection = GH_HOST_HAS(g_host, steamFastDownloads) && g_host->steamFastDownloads();
+    if (reuseCdnConnection) Log("reusing the CDN connection for game chunks");
+    int rc = ghdl::DownloadApp(row->app, dir, branch, c.token, c.sid, c.account, DlProgress, nullptr,
+                               verify, reuseCdnConnection);
     ghdl::g_cancelFn = nullptr;
     Scrub(c.token);
     if (rc != 0 && HostCancelled()) {

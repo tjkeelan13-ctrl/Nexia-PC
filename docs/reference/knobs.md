@@ -234,6 +234,7 @@ What the guest is told about the machine, and how frames reach the screen.
 | Knob | Default | 0 ok | What it does |
 |---|---|---|---|
 | `gh_nexia_dashboard` | 0 | no | 1 opens the Nexia PC dashboard at launcher entry. It includes Library and Packages. Diagnostics appears when export is enabled. Relaunch the app after editing the knob. |
+| `gh_steam_fast_downloads` | 0 | no | Set from the library with Menu → Packages → LB. Reduces repeated Steam install progress redraws. An updated Steam add-on also reuses the content server connection. Applies to the next acquisition. |
 
 ### Graphics device, driver workarounds and pipeline creation
 

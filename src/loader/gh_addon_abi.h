@@ -84,6 +84,10 @@ typedef struct GhHostApi {
      * the download to leave out (Half-Life 2 without the Episode depots it shares
      * with apps 380/420). Writes up to cap ids and returns how many; 0 = none. */
     uint32_t (*steamSkipDepots)(uint32_t app, uint32_t* out, uint32_t cap);
+
+    /* Nexia optional acquire setting. Read once on the acquire thread.
+     * A missing callback or zero selects the stock transfer behavior. */
+    int (*steamFastDownloads)(void);
 } GhHostApi;
 
 /* True when the host's struct carries field f (an older host leaves it out). */

@@ -71,6 +71,20 @@ jobs:
             ${{ runner.temp }}/BUILD-TOOLS.txt
           retention-days: 1
           if-no-files-found: error
+      - name: Build the experimental Steam add-on for repository publishers
+        if: env.BUILD_TRACK == 'experimental'
+        run: |
+          output="$RUNNER_TEMP/steam-addon"
+          toolchain/nexia/build-steam-addon.sh "$output"
+          git archive --format=zip --output="$output/Nexia-PC-source.zip" "$GITHUB_SHA"
+          echo "$GITHUB_SHA" > "$output/BUILD-COMMIT.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: env.BUILD_TRACK == 'experimental'
+        with:
+          name: Nexia-PC-Steam-addon-${{ env.MSIX_VERSION }}-publisher
+          path: ${{ runner.temp }}/steam-addon/
+          retention-days: 14
+          if-no-files-found: error
 
   sign-msix:
     needs: stage-launcher

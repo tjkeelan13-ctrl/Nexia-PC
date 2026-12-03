@@ -29,6 +29,8 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <memory>
+#include "cm_cdn_transport.h"
 #include "zlib.h"
 
 #pragma comment(lib, "ws2_32.lib")
@@ -705,40 +707,72 @@ inline int ListOwnedGames(uint64_t sid,const std::string& token,const std::strin
     bool ok=c.list_owned_games(sid,out); closesocket(c.s); return ok?0:-3;
 }
 
-inline Bytes http_fetch(const std::wstring& host,const std::wstring& path){
-    Bytes out; HINTERNET hS=WinHttpOpen(L"gh",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,0,0,0); if(!hS)return out;
-    // Bounded: a CDN host that accepts and then stalls must fail over, not hold
-    // the caller for the WinHTTP defaults (GMod workshop item 2 sat 4+ min at 0%).
-    WinHttpSetTimeouts(hS,15000,15000,30000,60000);
-    HINTERNET hC=WinHttpConnect(hS,host.c_str(),443,0);
-    if(hC){ HINTERNET hR=WinHttpOpenRequest(hC,L"GET",path.c_str(),NULL,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE);
-        if(hR){ DWORD sf=SECURITY_FLAG_IGNORE_UNKNOWN_CA|SECURITY_FLAG_IGNORE_CERT_CN_INVALID|SECURITY_FLAG_IGNORE_CERT_DATE_INVALID|SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE; WinHttpSetOption(hR,WINHTTP_OPTION_SECURITY_FLAGS,&sf,sizeof(sf));
-            DWORD st=0,sl=sizeof(st);
-            if(WinHttpSendRequest(hR,0,0,0,0,0,0)&&WinHttpReceiveResponse(hR,NULL)&&
-               WinHttpQueryHeaders(hR,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&st,&sl,WINHTTP_NO_HEADER_INDEX)&&
-               st==200){
-                // ReadData-until-0: QueryDataAvailable can return 0 early and truncate big chunks.
-                uint8_t buf[16384]; DWORD got=0;
-                while(WinHttpReadData(hR,buf,sizeof(buf),&got)&&got>0) out.insert(out.end(),buf,buf+got);
-            }
-            WinHttpCloseHandle(hR);} WinHttpCloseHandle(hC);} WinHttpCloseHandle(hS); return out;
-}
-// 2 tries per CDN host, then the next host, 8 tries in all. Empty body =
-// timeout / non-200 / connect fail / cancelled.
-inline Bytes http_fetch_retry(const std::vector<std::string>& servers, const char* path){
-    if(!path || servers.empty()) return Bytes();
-    std::wstring wp=towide(path);
-    int tries=0;
-    for(const auto& host: servers){
-        if(host.empty()) continue;
-        std::wstring wh=towide(host);
-        for(int a=0;a<2;a++){
-            if(cancelled() || tries++>=8) return Bytes();
-            Bytes b=http_fetch(wh,wp);
-            if(!b.empty()) return b;
-        }
+// A fresh session per GET remains the legacy path. Only depot chunk GETs in
+// an opted-in acquisition share this transport; metadata never enters its pool.
+struct WinHttpCdnTransport {
+    using Handle = HINTERNET;
+    bool legacy;
+
+    Handle openSession() {
+        Handle session = WinHttpOpen(L"gh", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
+        // A stall must eventually advance to the next host.
+        if (session) WinHttpSetTimeouts(session, 15000, 15000, 30000, 60000);
+        return session;
     }
-    return Bytes();
+    Handle connect(Handle session, const std::wstring& host) {
+        return WinHttpConnect(session, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
+    }
+    void close(Handle handle) { WinHttpCloseHandle(handle); }
+
+    Bytes get(Handle connection, const std::wstring& path) {
+        std::unique_ptr<void, decltype(&WinHttpCloseHandle)> request(
+            WinHttpOpenRequest(connection, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                               WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE), &WinHttpCloseHandle);
+        if (!request) return {};
+        if (legacy) {
+            DWORD flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
+                          SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+            WinHttpSetOption(request.get(), WINHTTP_OPTION_SECURITY_FLAGS, &flags, sizeof(flags));
+        }
+        DWORD status = 0;
+        DWORD size = sizeof(status);
+        if (!WinHttpSendRequest(request.get(), nullptr, 0, nullptr, 0, 0, 0) ||
+            !WinHttpReceiveResponse(request.get(), nullptr) ||
+            !WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) ||
+            status != 200) return {};
+
+        Bytes body;
+        uint8_t buffer[16384];
+        DWORD received = 0;
+        // ReadData until EOF. QueryDataAvailable can report zero before a chunk is complete.
+        while (WinHttpReadData(request.get(), buffer, sizeof(buffer), &received)) {
+            if (!received) return body;
+            body.insert(body.end(), buffer, buffer + received);
+        }
+        // Legacy callers validate what they received. The reusable path retries
+        // read errors immediately, including errors after a partial body.
+        if (legacy) return body;
+        return {};
+    }
+};
+
+using WinHttpCdnConnection = CdnConnection<WinHttpCdnTransport>;
+
+inline Bytes http_fetch(const std::wstring& host, const std::wstring& path) {
+    WinHttpCdnTransport legacy{true};
+    WinHttpCdnConnection once(legacy);
+    return once.get(host, path);
+}
+
+inline Bytes http_fetch_retry(const std::vector<std::string>& servers, const char* path,
+                              WinHttpCdnConnection* chunks = nullptr) {
+    if (!path) return {};
+    const auto widePath = towide(path);
+    return cdn_get_with_retry(servers, [&](const std::string& host) {
+        const auto wideHost = towide(host);
+        return chunks ? chunks->get(wideHost, widePath) : http_fetch(wideHost, widePath);
+    }, cancelled);
 }
 inline uint32_t adler32_buf(const uint8_t* d,size_t n){
     uint32_t a=1,b=0;
@@ -861,6 +895,7 @@ inline void write_install_marker(const std::wstring& outdir, uint32_t app, bool 
 }
 
 struct RepairCtx {
+    WinHttpCdnConnection* chunkConnection=nullptr;
     uint32_t depot=0;
     const Bytes* key=nullptr;
     const std::vector<std::string>* servers=nullptr;
@@ -889,11 +924,12 @@ inline void sha_tick_repair(void* p, uint64_t, uint64_t){
     repair_cb(*x, x->verify ? "checking files" : "downloading");
 }
 inline bool fetch_decode_chunk(uint32_t depot, const Bytes& key, const Chunk& ck,
-                               const std::vector<std::string>& servers, Bytes& raw){
+                               const std::vector<std::string>& servers, Bytes& raw,
+                               WinHttpCdnConnection* chunkConnection=nullptr){
     if(key.size()!=32 || ck.sha.empty()) return false;
     char sh[64]={0}; for(size_t i=0;i<ck.sha.size() && i<20;i++) sprintf(sh+i*2,"%02x",ck.sha[i]);
     char cp[128]; sprintf(cp,"/depot/%u/chunk/%s",depot,sh);
-    Bytes enc=http_fetch_retry(servers,cp);
+    Bytes enc=http_fetch_retry(servers,cp,chunkConnection);
     if(enc.empty()||!decode_chunk(enc,key.data(),ck.cb_original,raw)) return false;
     uint8_t dg[20]; bool shaOk=sha1_hash(raw,dg)&&ck.sha.size()==20&&memcmp(dg,ck.sha.data(),20)==0;
     uint32_t ad=adler32_buf(raw.data(),raw.size());
@@ -971,7 +1007,7 @@ inline bool write_or_repair_file(const FileEntry& fe, const std::wstring& full, 
             continue;
         }
         Bytes raw;
-        if(!x.key || !x.servers || !fetch_decode_chunk(x.depot,*x.key,ck,*x.servers,raw)){
+        if(!x.key || !x.servers || !fetch_decode_chunk(x.depot,*x.key,ck,*x.servers,raw,x.chunkConnection)){
             if(x.failures) (*x.failures)++;
             file_fail++;
             if(x.nchunks) (*x.nchunks)++;
@@ -1088,7 +1124,7 @@ inline int DownloadDepot(uint32_t app,uint32_t depot,uint64_t manifest,const std
 // full success, >0 = chunk failures, <0 = a setup failure (negated phase).
 inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string& branch,
                        const std::string& token,uint64_t token_sid,const std::string& account,
-                       ProgressFn cb,void* ctx,bool verify=false){
+                       ProgressFn cb,void* ctx,bool verify=false,bool reuseCdnConnection=false){
     #define GHDL_CB(ph,pc,fd,ft,by) do{ if(cb) cb(ctx,ph,pc,fd,ft,by); }while(0)
     GHDL_CB("connecting",0,0,0,0);
     trace_exe_reset();
@@ -1174,10 +1210,13 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
     write_install_marker(outdir, app, false);
     int nchunks=0,nfiles=0,failures=0; unsigned long long totbytes=0;
     bool disk_full=false;
+    WinHttpCdnTransport transport{false};
+    WinHttpCdnConnection chunks(transport);
     for(auto& dw:work){
         if(disk_full) break;
         if(cancelled()){ if(!failures) failures=1; break; }
         RepairCtx rx; rx.depot=dw.depot; rx.key=&dw.key; rx.servers=&servers; rx.verify=verify;
+        if(reuseCdnConnection) rx.chunkConnection=&chunks;
         rx.cb=cb; rx.cbctx=ctx; rx.totalChunks=totalChunks; rx.totalFiles=totalFiles;
         rx.nchunks=&nchunks; rx.nfiles=&nfiles; rx.failures=&failures; rx.totbytes=&totbytes; rx.disk_full=&disk_full;
         for(auto& fe:dw.files){

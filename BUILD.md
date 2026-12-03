@@ -35,6 +35,12 @@ On Windows with PowerShell 7.4+ and Python 3.11+, use a checkout of the same sou
 
 The script fetches Microsoft BuildTools, creates `resources.pri` from the staged files and manifest, runs MakeAppx and SignTool, verifies the signature, then unpacks the package and compares its content to the validated stage. On a local Windows build, Windows may ask you to confirm temporary trust in the public test certificate. CI uses the disposable hosted runner's machine root store so verification can run unattended. The script removes the temporary trust entry by thumbprint during cleanup.
 
+## Experimental Steam add-on
+
+Integration builds publish `Nexia-PC-Steam-addon-<version>-publisher` alongside the signed launcher. This artifact supplies the package publisher with `addon.dll`, its checksum, sources and notices. With the launcher SDK inputs present on Linux, run `toolchain/nexia/build-steam-addon.sh artifacts/steam-addon` for a local build. The script checks the pinned zlib source archive and the DLL's x64 format and `GhAddonInit` export.
+
+The launcher's **Fast downloads** setting reduces progress redraws with the installed Steam add-on. To enable connection reuse too, the repository publisher must include the updated DLL in the signed Steam package. [Steam package publication](docs/steam/runtime-fetch.md#the-published-package-one-package-called-steam)
+
 ## Dependency provenance
 
 | Input | Version and source |

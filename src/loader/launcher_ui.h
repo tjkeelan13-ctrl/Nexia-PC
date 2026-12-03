@@ -77,6 +77,7 @@
 #include "gh_ui_vm.h"
 #include "gh_ui_dashboard.h"
 #include "gh_nexia_config.h"
+#include "gh_download_redraw.h"
 #include "gh_ui_layout.h"
 #include "gh_ui_layouts.h"
 #include "gh_ui_page_dashboard.h" // shared with the native UI preview harness
@@ -1089,6 +1090,21 @@ static bool LuiFeatureOptIn(const wchar_t* setting, const char* envName)
     return enabled;
 }
 
+static constexpr wchar_t kSteamFastDownloadsFile[] = L"gh_steam_fast_downloads.txt";
+
+static bool& LuiSteamFastDownloadsSetting()
+{
+    static bool enabled = [] {
+        std::vector<uint8_t> bytes;
+        const bool read = ghrepo::ReadFileAll(std::wstring(kLocalState) + kSteamFastDownloadsFile, bytes, 32);
+        const bool value = read && !bytes.empty() &&
+            ghnexia::OptedIn(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+        GhCfgTrace(kSteamFastDownloadsFile, read ? "file" : "default", value, 0, nullptr);
+        return value;
+    }();
+    return enabled;
+}
+
 static bool LuiDashboardEnabled()
 {
     static const bool enabled = LuiFeatureOptIn(L"gh_nexia_dashboard.txt", "GH_NEXIA_DASHBOARD");
@@ -1276,6 +1292,9 @@ struct LauncherDlProg {
     // Nothing is shown for the first 10 s.
     ULONGLONG tStart = 0, tRate = 0; unsigned long long bRate = 0, total = 0;
     int p0 = 0; double rate = 0; int eta = -1;
+    bool fastSteamAcquire = false;
+    GhDownloadRedraw redraw;
+    uint64_t progressCallbacks = 0, progressPresents = 0;
 };
 static LauncherDlProg g_dlProg;
 
@@ -1745,24 +1764,43 @@ static void LuiAddonPollCancel()
         Diag("LAUNCHER progress: cancel requested from a phone app=" + std::to_string(rc));
     }
 }
+static void LuiPresentAcquireProgress(bool transition)
+{
+    if (g_dlProg.fastSteamAcquire) {
+        if (!g_dlProg.redraw.Due(GetTickCount64(), transition)) return;
+        ++g_dlProg.progressPresents;
+    }
+    LuiDrawProgress();
+    LuiPresent();
+}
+
 static int LuiAddonCancelRequested()
 {
     if (!g_luiAddonCancellable || !LuiAddonUiLive("cancelRequested")) return 0;
     if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+    const bool wasCancelled = g_luiAddonCancel;
     LuiAddonPollCancel();
+    if (g_dlProg.fastSteamAcquire && g_luiAddonCancel != wasCancelled)
+        LuiPresentAcquireProgress(true);
     return g_luiAddonCancel ? 1 : 0;
 }
 static void LuiAddonProgressFiles(const wchar_t* phase, int percent, int fdone, int ftot, uint64_t bytes)
 {
     if (!LuiAddonUiLive("progressFiles")) return;
-    g_dlProg.phase = phase ? phase : L"";
+    const wchar_t* nextPhase = phase ? phase : L"";
+    bool transition = false;
+    if (g_dlProg.fastSteamAcquire) {
+        ++g_dlProg.progressCallbacks;
+        transition = g_dlProg.phase != nextPhase || (g_dlProg.percent < 100 && percent >= 100);
+    }
+    g_dlProg.phase = nextPhase;
     g_dlProg.percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
     g_dlProg.fdone = fdone; g_dlProg.ftot = ftot; g_dlProg.bytes = bytes;
     LuiDlTick();
     if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+    const bool wasCancelled = g_luiAddonCancel;
     LuiAddonPollCancel();
-    LuiDrawProgress();
-    LuiPresent();
+    LuiPresentAcquireProgress(transition || g_luiAddonCancel != wasCancelled);
 }
 static WORD g_luiSignInPrev = 0xFFFF;           // B edge detector for signInScreen
 static int LuiAddonSignInScreen(const wchar_t* title, const uint8_t* modules, int size,
@@ -1840,6 +1878,7 @@ template <int K> static bool LuiAddonAcquire(const LauncherItem& it, int mode)
     g_dlProg = LauncherDlProg{};
     g_dlProg.name = it.display; g_dlProg.verify = (m == GH_ACQ_VERIFY);
     g_dlProg.app = it.app;
+    g_dlProg.fastSteamAcquire = !strcmp(g_luiAddons[K].api.id, "steam") && LuiSteamFastDownloadsSetting();
     const std::wstring by = g_remActBy.empty() ? std::wstring() : L"Started from " + g_remActBy;
     if (cancels) {
         g_dlProg.hint = (by.empty() ? std::wstring() : by + L"   \u00B7   ") +
@@ -1864,6 +1903,11 @@ template <int K> static bool LuiAddonAcquire(const LauncherItem& it, int mode)
     g_luiAddonAcqTid = GetCurrentThreadId();
     g_luiAddonAcquiring = true;
     const bool ok = g_luiAddons[K].api.acquire(&r, m) != 0;
+    if (g_dlProg.fastSteamAcquire) {
+        Diag("LAUNCHER fast Steam download callbacks=" + std::to_string(g_dlProg.progressCallbacks) +
+             " presents=" + std::to_string(g_dlProg.progressPresents));
+        g_dlProg.fastSteamAcquire = false;
+    }
     g_luiAddonAcquiring = false;
     LuiKeepAwake(false);
     g_luiLastAcqCancelled = cancels && g_luiAddonCancel;
@@ -2144,6 +2188,7 @@ static void LuiAddonsLoad(const std::vector<std::string>& taken)
         a.host.steamBranch = LuiAddonSteamBranch;
         a.host.cancelRequested = LuiAddonCancelRequested;
         a.host.steamSkipDepots = LuiAddonSteamSkipDepots;
+        a.host.steamFastDownloads = []() -> int { return g_dlProg.fastSteamAcquire; };
         a.api.size = sizeof(GhAddonApi);
         const int rc = LuiAddonCallInit(init, &a.host, &a.api);
         if (rc != 0 || a.api.abi != GH_ADDON_ABI || !a.api.id || !*a.api.id) {
@@ -4124,6 +4169,8 @@ static void LuiDrawPackages(const std::vector<LuiPkgRow>& rows, int sel, const s
     vm.chrome.addHint(GH_GLYPH_A, L"Install / update");
     vm.chrome.addHint(GH_GLYPH_X, L"Remove");
     vm.chrome.addHint(GH_GLYPH_Y, L"Refresh");
+    if (ask.empty())
+        vm.chrome.addHint(GH_GLYPH_LB, LuiSteamFastDownloadsSetting() ? L"Fast downloads: on" : L"Fast downloads: off");
     if (sel >= 0 && sel < total && rows[sel].addon >= 0 && !rows[sel].account.empty())
         vm.chrome.addHint(GH_GLYPH_START, L"Sign out");
     vm.chrome.addHint(GH_GLYPH_B, L"Back");
@@ -4482,6 +4529,16 @@ static void LauncherPackages()
         if ((pressed & XINPUT_GAMEPAD_DPAD_UP) && sel > 0) --sel;
         if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) && sel < n - 1) ++sel;
         if (pressed & XINPUT_GAMEPAD_B) { Diag("REPO page closed"); return; }
+        if (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) {
+            bool& enabled = LuiSteamFastDownloadsSetting();
+            bad = !ghrepo::WriteFileAtomic(std::wstring(kLocalState) + kSteamFastDownloadsFile,
+                                           enabled ? "0" : "1");
+            if (bad) status = L"Could not save the fast downloads setting";
+            else {
+                enabled = !enabled;
+                status = enabled ? L"Fast Steam downloads enabled" : L"Fast Steam downloads disabled";
+            }
+        }
         if (pressed & XINPUT_GAMEPAD_Y) { cfg = LuiRepoConfig(); fetch(); }
         if ((pressed & XINPUT_GAMEPAD_A) && n > 0 && !rows[sel].repo.empty()) {
             const LuiPkgRow& r = rows[sel];
