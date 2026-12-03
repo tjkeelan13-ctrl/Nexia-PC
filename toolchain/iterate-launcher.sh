@@ -194,7 +194,7 @@ if [ -z "$STAGE_ONLY" ]; then
 fi
 build_shim() {   # $1 = output dll, $2 = extra define (or empty)
   local brand=()
-  [[ -z "$STAGE_ONLY" || "${GH_STAGE_PROFILE:-baseline}" != steam-library ]] || brand=(/DGH_NEXIA_CONSOLE_THEME)
+  [[ -z "$STAGE_ONLY" || "${GH_STAGE_PROFILE:-baseline}" != steam-library ]] || brand=(/DGH_NEXIA_CONSOLE_THEME /DGH_STEAM_PRIVATE_LOGS)
   clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link "${PATHMAP[@]}" \
     /std:c++20 /EHsc /MT /O2 /LD "/DGH_PKG_FAMILY=\"$FAM\"" "${brand[@]}" $2 \
     /imsvc "$SDK/crt/include" /imsvc "$SDK/sdk/include/$SDKVER/ucrt" \

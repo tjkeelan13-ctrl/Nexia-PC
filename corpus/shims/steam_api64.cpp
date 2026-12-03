@@ -130,6 +130,13 @@ static const char* gh_log_path() {
     strcpy_s(path, MAX_PATH, "gh_shim.log");  // last resort: cwd
     return path;
 }
+#ifdef GH_STEAM_PRIVATE_LOGS
+// The published launcher records fixed sign-in stages. Upstream developer
+// trace arguments include account identifiers and raw exception data.
+static void gh_log(const char*) {}
+static void gh_logf(const char*, ...) {}
+static void gh_log_truncate() {}
+#else
 static void gh_log(const char* msg) {
     // Retry on sharing violation: a concurrent WDP read of this log (used to
     // poll progress from the host) briefly locks the file, and without a retry
@@ -168,6 +175,8 @@ static void gh_log_truncate() {
                            nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
 }
+
+#endif
 
 // Write the PUBLIC QR challenge_url to <LocalState>\gh_qr_url.txt (same dir as
 // the log). The host polls this file, renders a QR, and the user scans it. The
@@ -565,6 +574,12 @@ static LONG CALLBACK gh_veh(EXCEPTION_POINTERS* ep) {
     return EXCEPTION_CONTINUE_SEARCH;  // never swallow — let the game handle it
 }
 
+static void gh_enable_fault_trace() {
+#ifndef GH_STEAM_PRIVATE_LOGS
+    AddVectoredExceptionHandler(1, gh_veh);
+#endif
+}
+
 static LONG g_gh_lazy_once = 0;   // file-scope so GhBringUpEngineNow can pre-set it
 static void gh_invite_targeted(uint64_t lobby);  // fwd
 static void gh_set_connect_richpresence(uint64_t lobby);  // fwd (defined below, used by the heartbeat re-assert)
@@ -691,7 +706,7 @@ static void gh_start_presence_heartbeat() {
 static void gh_engine_lazy_init() {
     if (InterlockedCompareExchange(&g_gh_lazy_once, 1, 0) != 0) return;
     gh_log_truncate();   // clean single-run log
-    AddVectoredExceptionHandler(1 /*first*/, gh_veh);
+    gh_enable_fault_trace();
     gh_log("[gh-shim] SteamAPI_Init -> spawning engine bring-up thread (VEH armed)");
     // Launcher path: bind this game's app context before SteamAPI_Init returns.
     // Unreal's OnlineSubsystemSteam reads GetAppID once, inside Init; bound later
@@ -723,7 +738,7 @@ extern "C" __declspec(dllexport) void GhBringUpEngineNow() {
     static LONG bringup_once = 0;
     if (InterlockedCompareExchange(&bringup_once, 1, 0) != 0) return;
     gh_log_truncate();
-    AddVectoredExceptionHandler(1 /*first*/, gh_veh);
+    gh_enable_fault_trace();
     gh_log("[gh-shim] GhBringUpEngineNow (loader pre-guest) -> SYNCHRONOUS session bring-up before Mono");
 #ifndef GH_DISABLE_ENGINE
     // With GH_ENGINE_STOP_AFTER_USER this creates the session (through GetIClientUser — the
@@ -868,7 +883,7 @@ extern "C" __declspec(dllexport) int GhRunCachedGameLogin(GhLoginProgress progre
     if (InterlockedCompareExchange(&g_gh_launch_attempted, 1, 0) != 0) return 0;
     InterlockedExchange(&g_gh_cached_game_login, 1);
     gh_log_truncate();
-    AddVectoredExceptionHandler(1, gh_veh);
+    gh_enable_fault_trace();
     gh_run_launcher_login(true, progress, context);
     if (g_gh_real_steamid) gh_start_presence_heartbeat();
     return g_gh_real_steamid != 0;
@@ -879,7 +894,7 @@ extern "C" __declspec(dllexport) int GhRunCachedGameLogin(GhLoginProgress progre
 extern "C" __declspec(dllexport) void GhStartQrLoginAsync() {
     if (InterlockedCompareExchange(&g_gh_launch_attempted, 1, 0) != 0) return;
     gh_log_truncate();
-    AddVectoredExceptionHandler(1 /*first*/, gh_veh);
+    gh_enable_fault_trace();
     // Leave the lazy guard alone: the game's later SteamAPI_Init still spawns its engine
     // thread, which sees g_gh_real_steamid already set and takes the short-circuit — binding
     // the GAME's own app context (its appid) without re-logging-in. The launcher can't know
