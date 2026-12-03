@@ -55602,6 +55602,10 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 picked = LuiModsRecoverAtStart();
                 if (picked.empty()) picked = GhLaunchMarkerConsume();
                 else DeleteFileW(GhLaunchMarkerPath().c_str());
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+                // Early-knob and recovery launches bypass the picker in a fresh process.
+                if (!picked.empty()) OverlayPrepareDownloads(LuiEnumerate(), g_launcherSelectedApp);
+#endif
             }
             if (picked.empty()) {
                 picked = LauncherPickGuest(loginStatus);

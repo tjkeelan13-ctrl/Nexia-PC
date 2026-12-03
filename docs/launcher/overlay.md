@@ -5,6 +5,15 @@ Where the code is: the `Overlay*` functions in `src/loader/launcher_ui.h`, `Over
 
 Note on names: `src/loader/gh_ovl.h` is not this overlay. It is a file overlay that lets a mod profile shadow files in a game folder; see [../mods.md](../mods.md).
 
+## Install a game while playing
+
+In the experimental Steam build, press **Menu + View**, then **X Downloads**.
+Select another owned title and press **A** to install or resume it. **B** returns
+to the guide and **B** again returns to gameplay. The worker continues while
+Nexia PC stays active. Reopen Downloads to see its progress. One transfer can
+run at a time. If the list is empty, the signed-in library has no other games
+available for installation through its background-capable Steam provider.
+
 ## Opening it
 
 Hold **Menu + View** (Start + Back) together while a game runs. `OverlayPollChord` toggles `g_overlayOpen` on the rising edge of the chord and logs `OVERLAY open (Start+Back)` / `OVERLAY close (Start+Back)`. The same chord closes it. The overlay does not exist in the launcher itself.

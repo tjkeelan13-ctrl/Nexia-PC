@@ -20,6 +20,7 @@ suites=(
   toolchain/test_gh_transfer_metrics.sh
   toolchain/test_gh_download_speeds.sh
   toolchain/test_gh_chunk_pipeline.sh
+  toolchain/test_gh_guide_downloads.sh
   toolchain/test_gh_download_redraw.sh
   toolchain/test_gh_steam_startup.sh
 )
