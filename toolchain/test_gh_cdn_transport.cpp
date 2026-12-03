@@ -1,6 +1,8 @@
 #include "cm_cdn_transport.h"
 
+#include <algorithm>
 #include <cassert>
+#include <cstring>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -52,6 +54,55 @@ struct MockTransport {
 };
 
 using Client = ghdl::CdnConnection<MockTransport>;
+
+static void exerciseSizedChunk() {
+    Bytes source(1024 * 1024);
+    for (size_t i = 0; i < source.size(); ++i) source[i] = static_cast<uint8_t>(i / 11);
+    for (size_t fragment : {size_t(997), source.size()}) {
+        size_t offset = 0, calls = 0;
+        std::vector<uint8_t*> targets;
+        std::vector<size_t> offsets;
+        auto read = [&](uint8_t* dest, size_t capacity) -> ptrdiff_t {
+            ++calls;
+            size_t count = std::min({fragment, capacity, source.size() - offset});
+            if (count) {
+                targets.push_back(dest);
+                offsets.push_back(offset);
+                std::memcpy(dest, source.data() + offset, count);
+                offset += count;
+            }
+            return static_cast<ptrdiff_t>(count);
+        };
+        auto body = ghdl::read_sized_chunk(source.size(), 2 * source.size(), read);
+        assert(body == source);
+        for (size_t n = 0; n < targets.size(); ++n)
+            assert(targets[n] == body.data() + offsets[n]);
+        if (fragment == source.size()) {
+            assert(calls == 17);
+            std::printf("1 MiB scripted response: %zu reads including EOF, all payload reads "
+                        "targeted final storage. Original 16 KiB loop required 65 reads.\n", calls);
+        }
+    }
+
+    size_t calls = 0;
+    const auto eof = [&](uint8_t*, size_t) { ++calls; return 0; };
+    assert(ghdl::read_sized_chunk(0, 1, eof).empty());
+    assert(ghdl::read_sized_chunk(2, 1, eof).empty());
+    assert(calls == 0);
+    assert(ghdl::read_sized_chunk(1, 1, eof).empty() && calls == 1);
+    // Error, early EOF, or a read reporting more than requested after one byte.
+    for (int next : {-1, 0, 2}) {
+        calls = 0;
+        auto read = [&](uint8_t*, size_t) { return ++calls == 1 ? 1 : next; };
+        assert(ghdl::read_sized_chunk(2, 2, read).empty() && calls == 2);
+    }
+    // Reject trailing bytes and cancellation at the final EOF check.
+    for (int next : {1, -1}) {
+        calls = 0;
+        auto read = [&](uint8_t*, size_t) { return ++calls == 1 ? 1 : next; };
+        assert(ghdl::read_sized_chunk(1, 1, read).empty() && calls == 2);
+    }
+}
 
 static void exerciseTransfers() {
     constexpr int chunks = 32;
@@ -155,6 +206,7 @@ static void exerciseRetryPolicy() {
 }
 
 int main() {
+    exerciseSizedChunk();
     exerciseTransfers();
     exerciseHostSwitch();
     exerciseFailures();

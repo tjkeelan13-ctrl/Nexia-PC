@@ -120,17 +120,11 @@ static Bytes fetch(void* context, size_t, uint32_t, const Chunk& chunk, size_t c
     DWORD status = 0, size = sizeof(status);
     if (!WinHttpQueryHeaders(request.value, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                              nullptr, &status, &size, 0) || status != 200) return {};
-    Bytes bytes;
-    BYTE buffer[4096];
-    while (!stop) {
-        DWORD count = 0;
-        if (!WinHttpReadData(request.value, buffer, sizeof(buffer), &count)) return {};
-        if (!count) return bytes;
-        origin.wireBytes += count;
-        if (count > cap - bytes.size()) return {};
-        bytes.insert(bytes.end(), buffer, buffer + count);
-    }
-    return {};
+    TransferMetrics metrics(GetTickCount64());
+    WinHttpCdnTransport transport{false, cap, &stop, &metrics};
+    auto bytes = transport.readBody(request.value);
+    origin.wireBytes += metrics.Read(GetTickCount64()).networkBytes;
+    return bytes;
 }
 
 struct Download {

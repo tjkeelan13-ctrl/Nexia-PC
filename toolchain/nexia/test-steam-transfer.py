@@ -67,7 +67,9 @@ def run(work, command):
             source = "2" if (scenario, index) == ("bad", "1") else index
             body = (work / (source + ".chunk")).read_bytes()
             self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
+            # The repair fixture also exercises EOF-delimited HTTP/1.0 responses.
+            if scenario != "repair":
+                self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             try:
                 self.wfile.write(body)
