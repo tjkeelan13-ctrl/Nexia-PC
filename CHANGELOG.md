@@ -2,6 +2,10 @@
 
 ## Experimental integration builds
 
+- In the Half-Life and Garry’s Mod controller presets, use the D-pad or left stick to move menu selection, A to confirm, B to go back and the bumpers to move between focusable controls. Click the right stick to use the pointer on a mouse-only page. Movement and look now receive independent filtered events and active aiming is sampled more often. [Controller bindings](docs/launcher/input.md)
+- Removed the upstream crash-log submission from the launcher and paired browser. The Nexia failure screen still offers private reporting with a receipt and local diagnostics export. Quick and full memory tests retain separate results and receipts, including when automatic sharing is off. [Crash reports](docs/launcher/crash-report.md) · [Memory results](docs/architecture/nexia-spill.md#series-x-experiment-receipts-for-01228)
+- The x86 loader now implements ANSI and Unicode key names and scan-code queries for binding screens, including alternate layouts. Half-Life’s Keyboard settings crash is still open. [Reported outcomes](COMPATIBILITY.md#half-life-session-end-report)
+
 - Home previews System on the right, and System previews Home on the left. The D-pad, left stick, bumper hint and clickable preview agree with the direction of travel. Pressing outward at the end of the dashboard keeps the current selection.
 - Quick and full memory tests can send their measurements to the private Nexia inbox and display a receipt. Auto reports also picks up an eligible test saved by a previous build. With automatic sharing off, press **Y** in **Settings → Diagnostics → Memory experiment** to send the saved result. [Memory experiment](docs/architecture/nexia-spill.md)
 - Saved Steam sign-in now distinguishes local account loading, reconnecting and waiting for account confirmation. A timed-out request offers a retry or **B** to go back. A late successful sign-in can continue the game without a second login. Long saved sign-in records and Windows line endings are supported.
