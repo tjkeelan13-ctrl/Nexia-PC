@@ -457,9 +457,9 @@ struct GhUiProgressVM {
     GhUiTag    amount;          // "412 MB / 1.2 GB"
     GhUiTag    rate;            // "18.4 MB/s"
     GhUiTag    eta;             // "4 min left"
+    bool       transferMetricsLayout = false;
 
-    // A short tail of recent lines, for stages that genuinely have log output
-    // (the shader bake). Three at most: this is a progress page, not a console.
+    // Up to three lines of transfer metrics or recent stage output.
     GhUiText   lines[3];
     int        lineCount = 0;
 

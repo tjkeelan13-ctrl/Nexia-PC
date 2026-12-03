@@ -232,6 +232,25 @@ static void exercise_file(Origin& origin) {
     origin.expect({0, 0, 0, 0});
     require(origin.wireBytes == 0, "verification-only disk reads reported network traffic");
 
+    auto chunkOnly = entry;
+    chunkOnly.sha_content.clear();
+    Download serial(origin, 1, 4);
+    serial.repair.pipeline = nullptr;
+    serial.repair.verify = true;
+    require(write_or_repair_file(chunkOnly, L"game.bin", serial.repair, false), "serial verification failed");
+    const auto serialStats = serial.metrics.Read(GetTickCount64());
+    require(serialStats.diskReadBytes == expected.size() && serialStats.installedBytes == 0,
+            "serial per-chunk verification miscounted disk activity");
+
+    TransferMetrics truncated(GetTickCount64());
+    uint8_t hash[20]{};
+    require(!sha1_path_range(L"game.bin", 17, expected.size(), hash, nullptr, nullptr, &truncated),
+            "hashing beyond EOF succeeded");
+    require(!sha1_path_range(L"missing.bin", 0, 50, hash, nullptr, nullptr, &truncated),
+            "hashing a missing file succeeded");
+    require(truncated.Read(GetTickCount64()).diskReadBytes == expected.size() - 17,
+            "incomplete verification counted bytes beyond the real file");
+
     write_file("game.bin", origin.samples[0].plain);
     cancelOrigin = &origin;
     g_cancelFn = check_cancel;

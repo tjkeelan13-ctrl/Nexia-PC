@@ -1361,6 +1361,7 @@ static std::wstring LuiEtaText(int eta)
 static void LuiDrawProgress()
 {
     GhUiProgressVM vm;
+    vm.transferMetricsLayout = g_dlProg.steamAcquire;
     vm.chrome.title.set(L"GREENHOUSE");
     // The status line is what is being fetched. The literal bullet the launcher
     // used to put at the front of the string is a chrome indicator now, so a

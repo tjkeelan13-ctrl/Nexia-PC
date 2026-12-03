@@ -746,6 +746,7 @@ static GhUiListVM MakeWorkshopFixture()
 static GhUiProgressVM MakeProgressFixture()
 {
     GhUiProgressVM vm;
+    vm.transferMetricsLayout = true;
     vm.chrome.title.set(L"GREENHOUSE");
     vm.chrome.statusDot  = true;
     vm.chrome.statusRole = GH_ROLE_ACCENT;

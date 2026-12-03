@@ -155,6 +155,64 @@ inline void GhUiPageQr(const GhUiQrVM& vm)
     l->qr(vm, l->chrome ? l->chrome(vm.chrome) : GhUiFrame());
 }
 
+// Keep the transfer counters inside the space reserved by the active theme's
+// chrome. Measure the summary against that entire width. Narrow layouts can
+// stack it before drawing the separate disk counters.
+inline void GhUiTransferProgress(const GhUiProgressVM& vm, D2D1_RECT_F body, bool centered = false)
+{
+    const float width = GhUiW(body);
+    const float height = GhUiH(body);
+    if (width <= 0.f || height <= 0.f) return;
+
+    const wchar_t* summaryFields[] = {vm.amount.c_str(), vm.rate.c_str(), vm.eta.c_str()};
+    std::wstring summary;
+    int fields = 0;
+    for (const wchar_t* field : summaryFields) {
+        if (!*field) continue;
+        if (fields++) summary += L"   \u00B7   ";
+        summary += field;
+    }
+
+    const float s = g_ghUi.textScale;
+    const bool stacked = fields > 1 && GhUiMeasure(summary.c_str(), GH_TYPE_SMALL) + 4.f * s > width;
+    const float smallHeight = GhUiLineHeight(GH_TYPE_SMALL);
+    const float metricHeight = GhUiLineHeight(GH_TYPE_LOG);
+    const float headingHeight = vm.heading.empty() ? 0.f : GhUiLineHeight(GH_TYPE_ITEM);
+    const float detailHeight = vm.detail.empty() ? 0.f : smallHeight;
+    const float barHeight = 14.f * s;
+    const int summaryRows = stacked ? fields : (fields != 0 ? 1 : 0);
+    const float content = headingHeight + detailHeight + barHeight +
+                          summaryRows * smallHeight + vm.lineCount * metricHeight;
+    const float spare = GhClampF(height - content, 0.f, height);
+    const float gap = GhClampF(spare / 4.f, 0.f, 14.f * s);
+    body.top += (spare - 3.f * gap) * 0.35f;
+
+    const auto alignment = centered ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING;
+    const auto take = [&](float h) { return GhUiCutTop(body, GhClampF(h, 0.f, GhUiH(body))); };
+    const auto row = [&](const wchar_t* text, int type, float h, int role) {
+        if (*text && GhUiH(body) > 0.f)
+            GhUiTextDraw(text, type, take(h), role, alignment);
+    };
+
+    row(vm.heading.c_str(), GH_TYPE_ITEM, headingHeight, GH_ROLE_TEXT_ON_BG);
+    row(vm.detail.c_str(), GH_TYPE_SMALL, detailHeight, GH_ROLE_TEXT_DIM_ON_BG);
+    take(gap);
+    auto bar = take(barHeight);
+    if (centered) bar = GhUiInset(bar, width * 0.19f, 0.f);
+    if (GhUiH(bar) > 0.f)
+        GhUiProgressBar(bar, vm.frac, vm.frac >= 0.f ? 0.f : GhUiAnimPhase());
+    take(gap);
+    if (stacked) {
+        for (const wchar_t* field : summaryFields)
+            row(field, GH_TYPE_SMALL, smallHeight, GH_ROLE_TEXT_ON_BG);
+    } else {
+        row(summary.c_str(), GH_TYPE_SMALL, smallHeight, GH_ROLE_TEXT_ON_BG);
+    }
+    take(gap);
+    for (int i = 0; i < vm.lineCount; ++i)
+        row(vm.lines[i].c_str(), GH_TYPE_LOG, metricHeight, GH_ROLE_TEXT_DIM_ON_BG);
+}
+
 inline void GhUiPageProgress(const GhUiProgressVM& vm)
 {
     const GhUiLayout* l = GhUiLayoutActive();

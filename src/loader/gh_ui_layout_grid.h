@@ -681,6 +681,7 @@ inline void Qr(const GhUiQrVM& vm, const D2D1_RECT_F& body)
 // ---------------------------------------------------------------------------
 inline void Progress(const GhUiProgressVM& vm, const D2D1_RECT_F& body)
 {
+    if (vm.transferMetricsLayout) return GhUiTransferProgress(vm, body, true);
     const float s = S();
     float barW = GhUiW(body) * 0.62f;
     if (barW < 320.f * s) barW = GhUiW(body);
