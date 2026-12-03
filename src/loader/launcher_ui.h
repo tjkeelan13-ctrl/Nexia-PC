@@ -4783,10 +4783,17 @@ static void LuiDrawPackages(const std::vector<LuiPkgRow>& rows, int sel, const s
 
     if (sel >= 0 && sel < total) {
         const auto& row = rows[sel];
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        const auto installSteam = L"Optional Steam package";
+        const auto removeSteam = L"Remove package";
+#else
+        const auto installSteam = L"Install runtime";
+        const auto removeSteam = L"Remove runtime";
+#endif
         if (!row.repo.empty())
             vm.chrome.addHint(GH_GLYPH_A, !row.steam ? L"Install / update" : row.inst.empty()
-                              ? L"Install runtime" : row.repoV == row.instV ? L"Repair runtime" : L"Update runtime");
-        if (!row.inst.empty()) vm.chrome.addHint(GH_GLYPH_X, row.steam ? L"Remove runtime" : L"Remove");
+                              ? installSteam : row.repoV == row.instV ? L"Repair package" : L"Update package");
+        if (!row.inst.empty()) vm.chrome.addHint(GH_GLYPH_X, row.steam ? removeSteam : L"Remove");
     }
     vm.chrome.addHint(GH_GLYPH_Y, L"Refresh");
     if (ask.empty())
