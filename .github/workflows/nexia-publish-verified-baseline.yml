@@ -1,0 +1,27 @@
+name: Publish verified Nexia PC 0.1.2.18
+on:
+  push:
+    branches: [nexia/publish-verified-baseline]
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Nexia-PC-0.1.2.18-x64-experimental-test
+          run-id: 47187924802
+          github-token: ${{ github.token }}
+          path: signed-release
+      - name: Publish the verified signed package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MSIX_VERSION: 0.1.2.18
+          RELEASE_COMMIT: 0ea041f59f22674025a43e69adc92be97992a736
+        run: toolchain/nexia/publish-release.sh signed-release toolchain/nexia/release-18.md
