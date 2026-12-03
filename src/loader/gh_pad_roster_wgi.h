@@ -95,20 +95,7 @@ static void GhUpdatePadRoster(
                 duplicate |= observations[j].key == key;
             if (duplicate) continue;
 
-            GhWgiPadReading raw{};
-            void* abi = winrt::get_abi(pad);
-            if (!abi) continue;
-            auto* vtable = *static_cast<void***>(abi);
-            if (g_realWgiPadRead && vtable[8] == reinterpret_cast<void*>(&Hook_WgiPadRead)) {
-                // The guest hook masks the pad while an overlay owns input.
-                // Read the real state for this particular controller.
-                if (FAILED(g_realWgiPadRead(abi, &raw))) continue;
-            } else {
-                GhWgiHostPollGuard hostPoll;
-                const auto r = pad.GetCurrentReading();
-                raw = {r.Timestamp, static_cast<uint32_t>(r.Buttons), r.LeftTrigger, r.RightTrigger,
-                       r.LeftThumbstickX, r.LeftThumbstickY, r.RightThumbstickX, r.RightThumbstickY};
-            }
+            const auto raw = GhReadLiveWgiPad(pad);
             observations[count++] = {key, {
                 GhWgiButtonsToXi(raw.Buttons), static_cast<float>(raw.LeftTrigger),
                 static_cast<float>(raw.RightTrigger), static_cast<float>(raw.LeftThumbstickX),

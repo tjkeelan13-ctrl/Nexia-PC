@@ -8,6 +8,7 @@ Where the code is: pad polling, `KM_OnKey`, `KM_OnPointer` and `PollSyntheticPad
 The process keeps a single `XINPUT_GAMEPAD`, `g_padState`, guarded by `g_padMutex`. Everything reads it: the launcher's pages, the overlay, and the XInput and Windows.Gaming.Input surfaces served to the game.
 
 - The real controller is read through Windows.Gaming.Input on a dedicated thread (`GhPadPollProc`, about every 16 ms; `PollGamepadOnUi` only starts it). It is not read on the UI thread because a single device call has been seen to block for over a minute, and a blocked UI thread ends the app.
+- Each real poll holds the controller returned by the current enumeration. A removed controller produces a neutral snapshot. A failed collection or reading is retried after 250 ms, doubling up to four seconds on repeated failures. Reconnecting in the launcher, guide or a game uses the newly available WGI object.
 - `PollSyntheticPad` merges the synthetic pad (below) on top.
 
 ## In the launcher

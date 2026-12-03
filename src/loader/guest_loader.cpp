@@ -37949,14 +37949,12 @@ static bool              g_synSticky = false;
 // 32-bit guest's RegisterDeviceNotification windows hear about it (gh_x86_wndq.h).
 static std::atomic<uint32_t> g_padEpoch{0};
 static DWORD             g_padPacket = 0;
-static bool              g_wgiDead = false;      // WGI threw once; stop trying
-static bool              g_padLogged = false;
 
 // Lethal Company / Unity Input System reads Windows.Gaming.Input directly,
 // not XInputGetState. Zeroing the XInput bed does not hide the pad from the
 // game. Patch IGamepad::GetCurrentReading (inspectable + 2) so the game sees
 // a quiet pad while the overlay is open. PollGamepadOnUi always calls the
-// original so the overlay itself still sees Start/A/B.
+// original without guest masks so the overlay itself still sees Start/A/B.
 struct GhWgiPadReading {
     uint64_t Timestamp;
     uint32_t Buttons;
@@ -37969,7 +37967,6 @@ typedef HRESULT (STDMETHODCALLTYPE *GhWgiPadReadFn)(void*, GhWgiPadReading*);
 typedef HRESULT (STDMETHODCALLTYPE *GhWgiNavReadFn)(void*, GhWgiNavReading*);
 static GhWgiPadReadFn g_realWgiPadRead = nullptr;
 static GhWgiNavReadFn g_realWgiNavRead = nullptr;
-static void* g_wgiPadAbi = nullptr;
 #ifdef GH_LAUNCHER
 static void GhInputMaskXInput(XINPUT_GAMEPAD* g);
 static void GhInputMaskWgi(GhWgiPadReading* out);
@@ -37998,7 +37995,7 @@ static bool GhPatchVtblSlot(void* obj, int slot, void* hook, void** origOut)
 // the exact shape of the menu wall in 32.43 -- mouse motion lands, because it
 // is a different path, and no button from any channel does.
 //
-// g_padState is already the merged pad: PollGamepadOnUi writes the real
+// g_padState is already the merged pad: the WGI poller writes the real
 // controller into it and PollSyntheticPad ORs our override on top. Folding it
 // back into the WGI reading therefore costs nothing when no override is active,
 // and makes both paths carry the same pad when one is. Buttons OR; triggers and
@@ -38011,7 +38008,7 @@ static unsigned GhWgiInjectMode()
 { static const unsigned v = GhCfgNumZ(L"gh_wgi_inject.txt", "GH_WGI_INJECT", 0); return v; }
 static bool GhWgiInjectOn() { return GhWgiInjectMode() != 0; }
 
-// PollGamepadOnUi's fallback branch reads the pad THROUGH this vtable slot. If
+// The poller reads the current WGI object through its own interface. If
 // the merge ran there it would write our own override back into g_padState and
 // latch a press on forever, so the host poll marks itself and is never merged.
 //
@@ -38021,7 +38018,7 @@ static bool GhWgiInjectOn() { return GhWgiInjectMode() != 0; }
 //     flag races the game's own polling thread and would skip a merge the game
 //     did ask for, on whatever tick the UI thread happened to be reading.
 //   * pad.GetCurrentReading() is a C++/WinRT call and CAN throw --
-//     PollGamepadOnUi wraps the whole body in catch(...) precisely because WGI
+//     the poller catches failures for each controller precisely because WGI
 //     does. A bare assignment pair leaves the flag stuck true on the first
 //     throw, silently disabling the merge for the rest of the run while every
 //     other proof-of-life line still prints.
@@ -38396,7 +38393,7 @@ static HRESULT STDMETHODCALLTYPE Hook_WgiPadRead(void* self, GhWgiPadReading* ou
     g_wgiCallerRa = (uintptr_t)_ReturnAddress();                          // #214
     g_wgiFrameARA = _AddressOfReturnAddress();                            // #214
     HRESULT hr = g_realWgiPadRead ? g_realWgiPadRead(self, out) : E_FAIL;
-    if (FAILED(hr) || !out) return hr;
+    if (FAILED(hr) || !out || g_wgiHostPoll) return hr;
 #ifdef GH_LAUNCHER
     if (g_overlayOpen) {
         uint64_t ts = out->Timestamp;
@@ -38407,7 +38404,7 @@ static HRESULT STDMETHODCALLTYPE Hook_WgiPadRead(void* self, GhWgiPadReading* ou
         GhInputMaskWgi(out);
     }
 #endif
-    if (GhWgiInjectOn() && !g_wgiHostPoll) GhWgiMergeSynth(out);          // #214
+    if (GhWgiInjectOn()) GhWgiMergeSynth(out);          // #214
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE Hook_WgiNavRead(void* self, GhWgiNavReading* out)
@@ -38424,18 +38421,14 @@ static HRESULT STDMETHODCALLTYPE Hook_WgiNavRead(void* self, GhWgiNavReading* ou
     return hr;
 }
 
-static void GhInstallWgiSwallow()
+static void GhInstallWgiSwallow(const WGI::Gamepad& pad)
 {
     if (g_realWgiPadRead) return;
     try {
-        auto pads = WGI::Gamepad::Gamepads();
-        if (pads.Size() == 0) return;
-        auto pad = pads.GetAt(0);
         void* abi = winrt::get_abi(pad);
         if (!abi) return;
         // IInspectable = 6 slots; IGamepad: 6 get_Vibration, 7 put, 8 GetCurrentReading.
         if (GhPatchVtblSlot(abi, 8, (void*)&Hook_WgiPadRead, (void**)&g_realWgiPadRead)) {
-            g_wgiPadAbi = abi;
             Diag("OVERLAY WGI Gamepad.GetCurrentReading hooked");
         }
         auto navs = WGI::UINavigationController::UINavigationControllers();
@@ -38471,95 +38464,74 @@ static WORD GhWgiButtonsToXi(uint32_t bb)
     return w;
 }
 
+#include "gh_pad_poll.h"
+
+// Always dispatch through the controller in the current collection. WGI can
+// expose the same physical controller as a new COM object after a power cycle.
+static GhWgiPadReading GhReadLiveWgiPad(const WGI::Gamepad& pad)
+{
+    GhWgiHostPollGuard hostPoll;
+    const auto r = pad.GetCurrentReading();
+    return {r.Timestamp, static_cast<uint32_t>(r.Buttons), r.LeftTrigger, r.RightTrigger,
+            r.LeftThumbstickX, r.LeftThumbstickY, r.RightThumbstickX, r.RightThumbstickY};
+}
+
 #ifdef GH_LAUNCHER
 #include "gh_pad_roster_wgi.h"
 #endif
 
 static void GhPadPollWgi([[maybe_unused]] bool background = false)
 {
-    if (g_wgiDead) return;
+    static ghinput::PadPollBackoff retry;
+    static bool wasConnected = false;
+    const auto now = GetTickCount64();
+    XINPUT_GAMEPAD g{};
+    bool connected = false;
+    if (retry.Ready(now)) {
+        winrt::Windows::Foundation::Collections::IVectorView<WGI::Gamepad> pads{nullptr};
+        const auto result = ghinput::PollCurrentPad(g, [&] {
+            pads = WGI::Gamepad::Gamepads();
+            return pads.Size();
+        }, [&](unsigned i) {
+            const auto pad = pads.GetAt(i);
+            const auto r = GhReadLiveWgiPad(pad);
+            GhInstallWgiSwallow(pad);
+            XINPUT_GAMEPAD sample{};
+            sample.wButtons = GhWgiButtonsToXi(r.Buttons);
+            sample.bLeftTrigger  = (BYTE)std::lround(r.LeftTrigger * 255.0);
+            sample.bRightTrigger = (BYTE)std::lround(r.RightTrigger * 255.0);
+            sample.sThumbLX = StickToShort(r.LeftThumbstickX);
+            sample.sThumbLY = StickToShort(r.LeftThumbstickY);
+            sample.sThumbRX = StickToShort(r.RightThumbstickX);
+            sample.sThumbRY = StickToShort(r.RightThumbstickY);
+            return sample;
+        });
+        connected = result == ghinput::PadPollResult::Connected;
+        if (result == ghinput::PadPollResult::Unavailable) {
+            if (retry.RecordFailure(GetTickCount64()))
+                Diag("INPUT controller read unavailable. Retrying discovery");
+        } else {
+            retry.Reset();
+        }
 #ifdef GH_LAUNCHER
-    const bool publishRoster = background && g_nexiaPadRosterEnabled.load(std::memory_order_relaxed);
-#else
-    constexpr bool publishRoster = false;
-#endif
-    try {
-        auto pads = WGI::Gamepad::Gamepads();
-        bool connected = pads.Size() > 0;
-        XINPUT_GAMEPAD g{};
-        auto readFirst = [&] {
-            GhInstallWgiSwallow();
-            uint32_t bb = 0;
-            double lt = 0, rt = 0, lx = 0, ly = 0, rx = 0, ry = 0;
-            auto pad = pads.GetAt(0);
-            void* abi = g_wgiPadAbi && !publishRoster ? g_wgiPadAbi : winrt::get_abi(pad);
-            GhWgiPadReading raw{};
-            {
-                GhWgiHostPollGuard _hostPoll;                              // #214
-                if (g_realWgiPadRead && abi && SUCCEEDED(g_realWgiPadRead(abi, &raw))) {
-                    bb = raw.Buttons; lt = raw.LeftTrigger; rt = raw.RightTrigger;
-                    lx = raw.LeftThumbstickX; ly = raw.LeftThumbstickY;
-                    rx = raw.RightThumbstickX; ry = raw.RightThumbstickY;
-                } else {
-                    auto r = pad.GetCurrentReading();
-                    bb = (uint32_t)r.Buttons;
-                    lt = r.LeftTrigger; rt = r.RightTrigger;
-                    lx = r.LeftThumbstickX; ly = r.LeftThumbstickY;
-                    rx = r.RightThumbstickX; ry = r.RightThumbstickY;
-                }
-            }
-            g.wButtons = GhWgiButtonsToXi(bb);
-            g.bLeftTrigger  = (BYTE)std::lround(lt * 255.0);
-            g.bRightTrigger = (BYTE)std::lround(rt * 255.0);
-            g.sThumbLX = StickToShort(lx);
-            g.sThumbLY = StickToShort(ly);
-            g.sThumbRX = StickToShort(rx);
-            g.sThumbRY = StickToShort(ry);
-        };
-        if (connected) {
-            if (publishRoster) {
-                try {
-                    readFirst();
-                } catch (...) {
-                    // Disconnect can invalidate the first WGI object while
-                    // the remaining controllers are still usable.
-                    g = {};
-                    connected = false;
-                }
+        if (background && g_nexiaPadRosterEnabled.load(std::memory_order_relaxed)) {
+            if (connected) {
+                try { GhUpdatePadRoster(pads); } catch (...) { GhNeutralPadRoster(); }
             } else {
-                readFirst();
+                GhNeutralPadRoster();
             }
-        }
-        {
-            std::lock_guard<std::mutex> lk(g_padMutex);
-            g_padState = g; g_padConnected = connected; ++g_padPacket;
-        }
-        if (connected && !g_padLogged){ g_padLogged = true; Diag("INPUT gamepad connected"); }
-#ifdef GH_LAUNCHER
-        if (publishRoster) {
-            try { GhUpdatePadRoster(pads); } catch (...) { GhNeutralPadRoster(); }
         }
 #endif
-    } catch (...) {
-#ifdef GH_LAUNCHER
-        if (publishRoster) {
-            {
-                std::lock_guard<std::mutex> lk(g_padMutex);
-                g_padState = {};
-                g_padConnected = false;
-                ++g_padPacket;
-            }
-            GhNeutralPadRoster();
-            static bool unavailableLogged = false;
-            if (!unavailableLogged) {
-                unavailableLogged = true;
-                Diag("INPUT roster WGI enumeration unavailable. Retrying on the poll thread");
-            }
-            return;
-        }
-#endif
-        g_wgiDead = true;
-        Diag("INPUT WGI unavailable (exception) -- gamepad disabled");
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_padMutex);
+        g_padState = g;
+        g_padConnected = connected;
+        ++g_padPacket;
+    }
+    if (connected != wasConnected) {
+        wasConnected = connected;
+        Diag(connected ? "INPUT gamepad connected" : "INPUT gamepad disconnected");
     }
 }
 
@@ -38650,7 +38622,6 @@ static DWORD WINAPI GhPadPollProc(LPVOID)
                 }
             }
         }
-        if (g_wgiDead){ Diag("PADPOLL stopping -- WGI threw"); return 0; }
         Sleep(ms);
     }
 }
@@ -38665,35 +38636,21 @@ static void PollGamepadOnUi()
 #endif
     if (onUi && !roster){ GhPadPollWgi(); return; }    // legacy rollback only
     if (g_padPollStarted.exchange(true)) return;
-#ifdef GH_LAUNCHER
-    // The thread-start flag also serializes access to the retry clock.
-    static ghinput::PadStartupBackoff rosterRetry;
-    if (roster && !rosterRetry.Ready(GetTickCount64())) {
+    // Started also serializes the retry clock across launcher/guest callers.
+    static ghinput::PadPollBackoff startupRetry;
+    if (!startupRetry.Ready(GetTickCount64())) {
         g_padPollStarted.store(false);
         return;
     }
-#endif
     if (HANDLE h = CreateThread(nullptr, 0, &GhPadPollProc, nullptr, 0, nullptr)){
         CloseHandle(h);
         return;
     }
-#ifdef GH_LAUNCHER
-    if (roster) {
-        const DWORD error = GetLastError();
-        const bool first = rosterRetry.RecordFailure(GetTickCount64());
-        g_padPollStarted.store(false);
-        if (first)
-            Diag("INPUT roster poll thread unavailable err=" + std::to_string(error) +
-                 ". Retrying off the UI thread");
-        return;
-    }
-#endif
-    // No thread: a pad that cannot be polled at all is worse than a pad polled
-    // in the wrong place, so say so and fall back to the old behaviour.
-    Diag("PADPOLL CreateThread failed err=" + std::to_string((unsigned long)GetLastError()) +
-         " -- falling back to polling WGI on the caller");
+    const DWORD error = GetLastError();
+    const bool first = startupRetry.RecordFailure(GetTickCount64());
     g_padPollStarted.store(false);
-    GhPadPollWgi();
+    if (first)
+        Diag("PADPOLL thread unavailable err=" + std::to_string(error) + ". Retrying off the UI thread");
 }
 
 // #214. The one measurement that splits Tsushima's input wall. The main menu

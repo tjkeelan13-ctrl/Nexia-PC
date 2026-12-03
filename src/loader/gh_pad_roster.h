@@ -40,22 +40,6 @@ struct AssignmentEvent {
     uint64_t revision = 0, sampleTimeMs = 0;
 };
 
-class PadStartupBackoff {
-public:
-    bool Ready(uint64_t now) const { return now - failedAt >= delayMs; }
-
-    bool RecordFailure(uint64_t now)
-    {
-        const bool first = delayMs == 0;
-        failedAt = now;
-        delayMs = first ? 250 : (std::min)(delayMs * 2, uint64_t{4000});
-        return first;
-    }
-
-private:
-    uint64_t failedAt = 0, delayMs = 0;
-};
-
 class PadRoster {
 public:
     static constexpr size_t MaxConnected = 4;
