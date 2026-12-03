@@ -62,11 +62,17 @@ sent. Rules:
 
 Choose a game in the Steam library and select **Install**. New integration installs start with **Fast downloads** enabled. The launcher remembers an explicit choice. Use **Menu → Packages → LB** to change it before the next install. An older compatible Greenhouse Steam provider can use the packaged downloader with the same signed-in account while keeping its own library, sign-in, Workshop and in-game runtime.
 
-The downloader can keep up to four content requests active and reuse each connection across files. It also groups new single-chunk files so a game with many small assets can use those requests. The install thread validates decoded chunks and writes them in order. **B** cancels the install and leaves it resumable. An outstanding network operation may take time to finish. A resumed transfer checks existing data before counting it as complete.
+The downloader can keep up to four content requests active and reuse each connection across files. It also groups new single-chunk files so a game with many small assets can use those requests. The install thread validates decoded chunks and writes them in order. With the packaged downloader, **B** returns to the library and keeps the install running. Open its title and select **Download progress** to see it again. **X** stops it and preserves completed data for Resume. You can start the transfer and play a different installed game while it downloads. Verifications and providers with the original synchronous interface keep their **B** cancel action. An outstanding network operation may take time to finish. A resumed transfer checks existing data before counting it as complete.
 
 The progress screen shows recent speeds for three parts of an install, resume or verification. **Download** shows game data received from Steam in Mbps, including retried chunk bodies. **Disk read** shows existing game data read for verification or repair in MB/s, including reads served by the file cache. **Disk write** shows validated game data newly written in MB/s. A fresh install can show zero reads. A successful verification can show reads with zero downloads or writes.
 
 Rates use decimal units and a rolling window of about two seconds. The screen shows “measuring” while it collects the first samples and “unavailable” for a measurement the active provider cannot supply. The downloaded total and elapsed time cover the whole operation. For Series X comparisons, record the game, branch, storage device and elapsed time alongside the rates.
+
+### Background transfers
+
+The experimental launcher runs one game install or resume at a time. Its progress screen remains available while browsing the library. Launching another Steam game can briefly wait for Steam to finish authorizing the download. Once the downloader has the manifests and keys it releases its Steam session and downloads the game data from the CDN. The downloading title stays locked against play, verify and uninstall until the worker finishes.
+
+If the launcher restarts mid-transfer, it restores the request only after the same signed-in account reports ownership. An explicit stop or sign-out cancels automatic recovery. Xbox can suspend or terminate the launcher when leaving Nexia. Downloads require Nexia to be running. The Windows loopback test checks a real file transfer while a separate foreground activity advances. Simultaneous live Steam sessions, network and disk contention, and UWP lifecycle behavior still require Series X hardware testing.
 
 ### Steps
 

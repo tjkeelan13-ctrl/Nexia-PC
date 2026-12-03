@@ -1,5 +1,7 @@
 // Offline Windows end-to-end test. The origin serves encrypted, generated ZIP chunks on loopback.
 #include "cm_downloader.h"
+#include "../src/loader/gh_background_download.h"
+#include <future>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -263,7 +265,24 @@ static void exercise_small_files(Origin& origin) {
         entries.push_back(make_entry({origin.samples[i]}, "small-" + std::to_string(i)));
     origin.begin(L"small");
     Download job(origin, 4, 4);
-    require(download_small_file_batch(entries, 0, L"small", job.repair) == 4, "did not batch four fresh files");
+    ghdownload::BackgroundDownload<int> background;
+    std::promise<void> entered, foregroundFrame;
+    auto frame = foregroundFrame.get_future();
+    require(background.Start(7, true, 0, [&](auto& transfer) {
+        transfer.Update([](int& pct){ pct = 1; });
+        entered.set_value();
+        // Model a game accepting input after the installer has started.
+        if (frame.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
+        return download_small_file_batch(entries, 0, L"small", job.repair) == 4;
+    }), "could not start background acquisition");
+    require(entered.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+            "background worker never started");
+    require(background.Active(7) && !background.Active(8) && background.Current()->Read().second == 1,
+            "another game could not run beside the downloading game");
+    foregroundFrame.set_value();
+    const auto deadline = GetTickCount64() + 15000;
+    while (background.Active() && GetTickCount64() < deadline) Sleep(1);
+    require(background.Current()->Read().first == ghdownload::Result::Installed, "background install failed");
     require(job.files == 4 && job.chunks == 4 && job.failures == 0, "incorrect small-file counts");
     unsigned long long total = 0;
     for (size_t i = 0; i < entries.size(); ++i) {
@@ -355,7 +374,7 @@ int main(int argc, char** argv) {
         exercise_small_files(origin);
         exercise_large_chunks(origin);
         exercise_markers();
-        std::puts("PASS: Windows Steam parallel download, integrity, resume, cancel, ZIP/large chunks, small files, install markers and path merging");
+        std::puts("PASS: Windows Steam parallel download, integrity, resume, cancel, ZIP/large chunks, background installs, small files, install markers and path merging");
         return 0;
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "Transfer fixture failed: %s\n", ex.what());
