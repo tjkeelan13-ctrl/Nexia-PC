@@ -35,6 +35,7 @@
 #include "../gh_product_name.h"
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -72,7 +73,8 @@ struct WaveDev {
     WAVEFORMATEX fmt{};
     IXAudio2SourceVoice* voice = nullptr;
     WaveVoiceCb vcb;
-    std::mutex mu;
+    std::mutex voiceMu;                         // serialize guest operations with voice retirement
+    std::mutex mu;                              // callback queues; never held while destroying a voice
     std::map<uint64_t, uint32_t> inflight;     // submission number -> guest WAVEHDR
     uint64_t next_seq = 1;
     std::deque<uint32_t> done;                 // finished headers the pump has not delivered
@@ -82,20 +84,48 @@ struct WaveDev {
     uint64_t delivered = 0;                    // WOM_DONEs the pump has delivered (log only)
     HANDLE wake = nullptr;                     // pump: something is in `done`, or closing
     HANDLE pump = nullptr;                     // our handle to the pump's host thread
+    ~WaveDev()
+    {
+        if (wake) CloseHandle(wake);
+        if (pump) CloseHandle(pump);
+    }
+
+    // Caller holds voiceMu. DestroyVoice waits for XAudio to stop reading
+    // guest buffers and for OnBufferEnd to return before it releases the voice.
+    void stopVoice()
+    {
+        if (voice) { voice->DestroyVoice(); voice = nullptr; }
+        { std::lock_guard<std::mutex> lk(mu); closing = true; }
+        if (wake) SetEvent(wake);
+    }
 };
 
 struct WaveState {
     std::mutex mu;
-    std::map<uint32_t, WaveDev*> devs;
+    std::map<uint32_t, std::shared_ptr<WaveDev>> devs;
     uint32_t next = 0x57A00001u;
 };
 inline WaveState& wave_state() { static WaveState s; return s; }
-inline WaveDev* wave_dev(uint32_t h)
+inline std::shared_ptr<WaveDev> wave_dev(uint32_t h)
 {
     WaveState& s = wave_state();
     std::lock_guard<std::mutex> lk(s.mu);
     auto it = s.devs.find(h);
     return it == s.devs.end() ? nullptr : it->second;
+}
+
+// No new device can join once the session has requested exit. Take ownership
+// under the registry lock and drain outside it, while guest pages and handles
+// are still valid and before end_run can forcibly stop a lock owner.
+inline void StopSessionWaveVoices()
+{
+    auto& state = wave_state();
+    decltype(state.devs) devices;
+    { std::lock_guard<std::mutex> lock(state.mu); devices.swap(state.devs); }
+    for (const auto& [handle, device] : devices) {
+        std::lock_guard<std::mutex> operation(device->voiceMu);
+        device->stopVoice();
+    }
 }
 
 // Marks a header finished and tells whoever the guest asked to be told. Called
@@ -120,6 +150,7 @@ inline void wave_complete(WaveDev* d, uint32_t hdr)
 
 inline void WaveVoiceCb::OnBufferEnd(void* ctx) noexcept
 {
+    if (S.exitState.Requested()) return;
     uint32_t hdr = 0;
     {
         std::lock_guard<std::mutex> lk(d->mu);
@@ -147,11 +178,11 @@ inline void RegisterWaveBeds(Machine& m)
     // here exactly as from any guest thread.
     GH_X86_NBED(R, "winmm.dll", "ghWaveOutPump", 4,
         [](Machine& m, const uint32_t* a) -> uint64_t {
-            WaveDev* d = wave_dev(a[0]);
+            auto d = wave_dev(a[0]);
             if (!d) return 0;
-            for (;;) {
-                WaitForSingleObject(d->wake, INFINITE);
-                for (;;) {
+            const HANDLE waits[] = {S.exit_event, d->wake};
+            while (WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+                while (!S.exitState.Requested()) {
                     uint32_t hdr = 0;
                     {
                         std::lock_guard<std::mutex> lk(d->mu);
@@ -165,13 +196,13 @@ inline void RegisterWaveBeds(Machine& m)
                     const uint64_t n = ++d->delivered;
                     // (Not the voice: waveOutReset may be replacing it on another thread.)
                     if ((n & (n - 1)) == 0)
-                        log("X86 waveOut WOM_DONE n=" + std::to_string(n) + " bytes=" +
-                            std::to_string(((WaveHdr32*)(uintptr_t)hdr)->length) + " t=" +
+                        log("X86 waveOut WOM_DONE n=" + std::to_string(n) + " t=" +
                             std::to_string(GetTickCount64() / 1000) + "s");
                 }
                 std::lock_guard<std::mutex> lk(d->mu);
-                if (d->closing && d->done.empty()) return 0;
+                if (d->closing && d->done.empty()) break;
             }
+            return 0;
         });
 
     GH_X86_NBED(R, "winmm.dll", "waveOutGetNumDevs", 0,
@@ -222,8 +253,12 @@ inline void RegisterWaveBeds(Machine& m)
             if (cbt != 0 && cbt != kCbFunction && cbt != kCbEvent && cbt != kCbWindow && cbt != kCbThread)
                 return kMmInvalParam;
 
-            WaveDev* d = new WaveDev;
-            d->vcb.d = d;
+            auto d = std::make_shared<WaveDev>();
+            d->vcb.d = d.get();
+            if (cbt == kCbFunction) {
+                d->wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                if (!d->wake) return kMmNoDriver;
+            }
             d->fmt = *f; d->fmt.cbSize = 0;
             d->cb_type = cbt; d->cb = a[3]; d->inst = a[4];
             HRESULT hr = xa->CreateSourceVoice(&d->voice, &d->fmt, 0, 2.0f, &d->vcb, nullptr, nullptr);
@@ -231,15 +266,16 @@ inline void RegisterWaveBeds(Machine& m)
             if (logged.fetch_add(1) < 4)
                 log("X86 waveOutOpen " + std::to_string(f->nSamplesPerSec) + "Hz ch=" + std::to_string(f->nChannels) +
                     " bits=" + std::to_string(f->wBitsPerSample) + " cb=" + hex(cbt) + " hr=" + hex((uint32_t)hr));
-            if (FAILED(hr)) { delete d; return kWaveBadFormat; }
+            if (FAILED(hr)) return kWaveBadFormat;
             {
                 WaveState& s = wave_state();
                 std::lock_guard<std::mutex> lk(s.mu);
+                if (S.exitState.Requested()) { d->voice->DestroyVoice(); return kMmNoDriver; }
+                d->voice->Start(0);
                 d->handle = s.next++;
                 s.devs[d->handle] = d;
             }
             if (cbt == kCbFunction) {
-                d->wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
                 // A guest thread, made the way the guest's own CreateThread makes
                 // one; it needs the gil for that, and this bed does not hold it.
                 // thunk_for may add a thunk slot, which is also gil work.
@@ -255,12 +291,13 @@ inline void RegisterWaveBeds(Machine& m)
                 if (!h) {
                     log("X86 waveOutOpen: no pump thread, so no WOM_DONE -- silent");
                     { WaveState& s = wave_state(); std::lock_guard<std::mutex> lk(s.mu); s.devs.erase(d->handle); }
-                    d->voice->DestroyVoice(); CloseHandle(d->wake); delete d;
+                    std::lock_guard<std::mutex> operation(d->voiceMu);
+                    d->stopVoice();
                     return kMmNoDriver;
                 }
                 d->pump = (HANDLE)(intptr_t)(int32_t)h;    // the guest never saw this handle; it is ours
             }
-            d->voice->Start(0);
+            if (S.exitState.Requested()) return kMmNoDriver;
             if (a[0]) put32(a[0], d->handle);
             if (cbt == kCbFunction) {
                 const uint32_t args[5] = { d->handle, kWomOpen, d->inst, 0, 0 };
@@ -291,15 +328,17 @@ inline void RegisterWaveBeds(Machine& m)
 
     GH_X86_NBED(R, "winmm.dll", "waveOutWrite", 12,
         [](Machine&, const uint32_t* a) -> uint64_t {
-            WaveDev* d = wave_dev(a[0]);
+            auto d = wave_dev(a[0]);
             if (!d) return kMmInvalHandle;
+            std::lock_guard<std::mutex> operation(d->voiceMu);
+            if (!d->voice) return kMmInvalHandle;
             if (!a[1] || a[2] < sizeof(WaveHdr32)) return kMmInvalParam;
             WaveHdr32* h = (WaveHdr32*)(uintptr_t)a[1];
             if (!(h->flags & kWhdrPrepared)) return 34;               // WAVERR_UNPREPARED
             if (h->flags & kWhdrInQueue) return kWaveStillPlaying;
             const uint32_t len = h->length - h->length % d->fmt.nBlockAlign;
             h->flags = (h->flags & ~kWhdrDone) | kWhdrInQueue;
-            if (!len || !h->data) { wave_complete(d, a[1]); return kMmNoError; }
+            if (!len || !h->data) { wave_complete(d.get(), a[1]); return kMmNoError; }
             uint64_t seq;
             {
                 std::lock_guard<std::mutex> lk(d->mu);
@@ -312,22 +351,26 @@ inline void RegisterWaveBeds(Machine& m)
             b.pContext = (void*)(uintptr_t)seq;
             if (FAILED(d->voice->SubmitSourceBuffer(&b))) {
                 { std::lock_guard<std::mutex> lk(d->mu); d->inflight.erase(seq); }
-                wave_complete(d, a[1]);                               // dropped, but the guest gets it back
+                wave_complete(d.get(), a[1]);                               // dropped, but the guest gets it back
             }
             return kMmNoError;
         });
 
     GH_X86_NBED(R, "winmm.dll", "waveOutPause", 4,
         [](Machine&, const uint32_t* a) -> uint64_t {
-            WaveDev* d = wave_dev(a[0]);
+            auto d = wave_dev(a[0]);
             if (!d) return kMmInvalHandle;
+            std::lock_guard<std::mutex> operation(d->voiceMu);
+            if (!d->voice) return kMmInvalHandle;
             d->voice->Stop(0); d->paused = true;
             return kMmNoError;
         });
     GH_X86_NBED(R, "winmm.dll", "waveOutRestart", 4,
         [](Machine&, const uint32_t* a) -> uint64_t {
-            WaveDev* d = wave_dev(a[0]);
+            auto d = wave_dev(a[0]);
             if (!d) return kMmInvalHandle;
+            std::lock_guard<std::mutex> operation(d->voiceMu);
+            if (!d->voice) return kMmInvalHandle;
             d->voice->Start(0); d->paused = false;
             return kMmNoError;
         });
@@ -335,8 +378,10 @@ inline void RegisterWaveBeds(Machine& m)
     // Every queued header comes back done, in order, and the position goes to 0.
     GH_X86_NBED(R, "winmm.dll", "waveOutReset", 4,
         [](Machine&, const uint32_t* a) -> uint64_t {
-            WaveDev* d = wave_dev(a[0]);
+            auto d = wave_dev(a[0]);
             if (!d) return kMmInvalHandle;
+            std::lock_guard<std::mutex> operation(d->voiceMu);
+            if (!d->voice) return kMmInvalHandle;
             // A new voice rather than FlushSourceBuffers, which keeps the buffer
             // that is playing: the guest refills a header the moment it is
             // back, and the old voice would go on reading it.
@@ -362,25 +407,26 @@ inline void RegisterWaveBeds(Machine& m)
                 for (auto& kv : d->inflight) back.push_back(kv.second);
                 d->inflight.clear();
             }
-            for (uint32_t h : back) wave_complete(d, h);
+            for (uint32_t h : back) wave_complete(d.get(), h);
             if (!d->paused) d->voice->Start(0);
             return kMmNoError;
         });
 
     GH_X86_NBED(R, "winmm.dll", "waveOutClose", 4,
         [](Machine& m, const uint32_t* a) -> uint64_t {
-            WaveDev* d = wave_dev(a[0]);
+            auto d = wave_dev(a[0]);
             if (!d) return kMmInvalHandle;
-            { std::lock_guard<std::mutex> lk(d->mu); if (!d->inflight.empty()) return kWaveStillPlaying; }
+            {
+                std::lock_guard<std::mutex> operation(d->voiceMu);
+                if (!d->voice) return kMmInvalHandle;
+                { std::lock_guard<std::mutex> lk(d->mu); if (!d->inflight.empty()) return kWaveStillPlaying; }
+                d->stopVoice();
+            }
             { WaveState& s = wave_state(); std::lock_guard<std::mutex> lk(s.mu); s.devs.erase(d->handle); }
-            d->voice->DestroyVoice();                 // waits for its callbacks
-            if (d->pump) {
-                { std::lock_guard<std::mutex> lk(d->mu); d->closing = true; }
-                SetEvent(d->wake);
+            if (d->pump && GetThreadId(d->pump) != GetCurrentThreadId()) {
                 // Bounded: a waveOutProc that waits on the thread closing the
                 // device would otherwise hang both.
                 if (WaitForSingleObject(d->pump, 2000) != WAIT_OBJECT_0) log("X86 waveOutClose: the pump did not stop");
-                CloseHandle(d->pump);
             }
             if (d->cb_type == kCbFunction) {
                 const uint32_t args[5] = { d->handle, kWomClose, d->inst, 0, 0 };
@@ -388,8 +434,6 @@ inline void RegisterWaveBeds(Machine& m)
             } else if (d->cb_type == kCbEvent && d->cb) {
                 SetEvent((HANDLE)(intptr_t)(int32_t)d->cb);
             }
-            if (d->wake) CloseHandle(d->wake);
-            delete d;
             return kMmNoError;
         });
 
@@ -397,10 +441,12 @@ inline void RegisterWaveBeds(Machine& m)
     // asks for a format we do not keep.
     GH_X86_NBED(R, "winmm.dll", "waveOutGetPosition", 12,
         [](Machine&, const uint32_t* a) -> uint64_t {
-            WaveDev* d = wave_dev(a[0]);
+            auto d = wave_dev(a[0]);
             if (!d) return kMmInvalHandle;
+            std::lock_guard<std::mutex> operation(d->voiceMu);
+            if (!d->voice) return kMmInvalHandle;
             if (!a[1] || a[2] < 8) return kMmInvalParam;
-            const uint64_t s = wave_samples(d);
+            const uint64_t s = wave_samples(d.get());
             uint32_t* t = (uint32_t*)(uintptr_t)a[1];
             switch (t[0]) {
             case 1:  t[1] = (uint32_t)(s * 1000 / d->fmt.nSamplesPerSec); break;     // TIME_MS
@@ -413,8 +459,10 @@ inline void RegisterWaveBeds(Machine& m)
     // Low word left, high word right; one gain for the voice is enough here.
     GH_X86_NBED(R, "winmm.dll", "waveOutSetVolume", 8,
         [](Machine&, const uint32_t* a) -> uint64_t {
-            WaveDev* d = wave_dev(a[0]);
+            auto d = wave_dev(a[0]);
             if (!d) return a[0] ? kMmInvalHandle : kMmNoError;
+            std::lock_guard<std::mutex> operation(d->voiceMu);
+            if (!d->voice) return kMmInvalHandle;
             d->volume = a[1];
             const float g = ((a[1] & 0xFFFF) + (a[1] >> 16)) / (2.0f * 0xFFFF);
             d->voice->SetVolume(g);
@@ -422,8 +470,12 @@ inline void RegisterWaveBeds(Machine& m)
         });
     GH_X86_NBED(R, "winmm.dll", "waveOutGetVolume", 8,
         [](Machine&, const uint32_t* a) -> uint64_t {
-            WaveDev* d = wave_dev(a[0]);
-            if (a[1]) put32(a[1], d ? d->volume : 0xFFFFFFFFu);
+            auto d = wave_dev(a[0]);
+            if (d) {
+                std::lock_guard<std::mutex> operation(d->voiceMu);
+                if (!d->voice) return kMmInvalHandle;
+                if (a[1]) put32(a[1], d->volume);
+            } else if (a[1]) put32(a[1], 0xFFFFFFFFu);
             return kMmNoError;
         });
     GH_X86_NBED(R, "winmm.dll", "waveOutGetID", 8,
@@ -442,5 +494,5 @@ inline void RegisterWaveBeds(Machine& m)
 }   // namespace ghx86
 
 #else
-namespace ghx86 { namespace native { inline void RegisterWaveBeds(Machine&) {} } }
+namespace ghx86 { namespace native { inline void RegisterWaveBeds(Machine&) {} inline void StopSessionWaveVoices() {} } }
 #endif
