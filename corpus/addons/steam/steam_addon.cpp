@@ -415,6 +415,7 @@ static int Acquire(const GhAddonRow* row, int mode)
         if (GH_HOST_HAS(g_host, status)) { g_host->status(L"Sign in to Steam first to download."); Sleep(2000); }
         return 0;
     }
+    if (HostCancelled()) { Scrub(c.token); return 0; }
     wchar_t dir[MAX_PATH] = {};
     if (!GH_HOST_HAS(g_host, installDir) || !g_host->installDir(row->app, dir, MAX_PATH)) {
         Log("acquire app=" + std::to_string(row->app) + ": host gave no install folder");
@@ -626,6 +627,8 @@ extern "C" __declspec(dllexport) int GhAddonInit(const GhHostApi* host, uint32_t
         out->reportsDownloadIo = 1;
     if (out->size >= offsetof(GhAddonApi, backgroundGameDownloads) + sizeof(out->backgroundGameDownloads))
         out->backgroundGameDownloads = 1;
+    if (out->size >= offsetof(GhAddonApi, simultaneousGameDownloads) + sizeof(out->simultaneousGameDownloads))
+        out->simultaneousGameDownloads = 1;
     Log(std::string("GhAddonInit ok (host ") + (GH_HOST_HAS(host, signInScreen) ? "has" : "LACKS") + " signInScreen)");
     return 0;
 }

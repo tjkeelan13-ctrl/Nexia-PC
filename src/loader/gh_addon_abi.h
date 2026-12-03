@@ -215,6 +215,7 @@ typedef struct GhAddonApi {
     /* Acquire may run on one dedicated host thread concurrently with enumeration
      * and Workshop. Only that acquire thread calls progress and cancelRequested. */
     uint64_t backgroundGameDownloads;
+    uint64_t simultaneousGameDownloads;  // independent per-app policy and concurrent acquire callbacks
 } GhAddonApi;
 
 enum { GH_WS_SORT_POPULAR = 0, GH_WS_SORT_NEWEST = 1, GH_WS_SORT_TRENDING = 3, GH_WS_SORT_SUBSCRIBED = 9 };

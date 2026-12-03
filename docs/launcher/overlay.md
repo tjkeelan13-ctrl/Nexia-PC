@@ -10,8 +10,9 @@ Note on names: `src/loader/gh_ovl.h` is not this overlay. It is a file overlay t
 In the experimental Steam build, press **Menu + View**, then **X Downloads**.
 Select another owned title and press **A** to install or resume it. **B** returns
 to the guide and **B** again returns to gameplay. The worker continues while
-Nexia PC stays active. Reopen Downloads to see its progress. One transfer can
-run at a time. If the list is empty, the signed-in library has no other games
+Nexia PC stays active. Up to two games download at once. Additional games
+wait in order for an available slot. Reopen Downloads to see each game’s progress
+or select a game and press **X** to stop its transfer. If the list is empty, the signed-in library has no other games
 available for installation through its background-capable Steam provider.
 
 ## Opening it

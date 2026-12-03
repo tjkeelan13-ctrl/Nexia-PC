@@ -297,6 +297,68 @@ static void exercise_small_files(Origin& origin) {
     origin.expect({0, 0, 0, 0});
 }
 
+static void exercise_concurrent_games(Origin& first) {
+    Origin second(first.port);
+    first.begin(L"game-a");
+    second.begin(L"game-b");
+    ghdownload::BackgroundDownload<int> queue;
+    auto install = [&](Origin& origin, int index, const wchar_t* folder, uint32_t app) {
+        require(CreateDirectoryW(folder, nullptr) != 0, "cannot create concurrent install directory");
+        return queue.Start(app, true, 0, [&, index, folder, app](auto& job) {
+            const std::vector<FileEntry> files = {
+                make_entry({origin.samples[index]}, "shared-name.bin"),
+                make_entry({origin.samples[index + 1]}, "second.bin")};
+            Download download(origin, 2, 2);
+            if (!write_install_marker(folder, app, false) ||
+                download_small_file_batch(files, 0, folder, download.repair) != 2 ||
+                download.files != 2 || download.failures || download.bytes != files[0].size + files[1].size)
+                return false;
+            job.Update([&](int& count) { count = download.files; });
+            return write_install_marker(folder, app, true);
+        });
+    };
+    require(install(first, 0, L"game-a", 700) && install(second, 2, L"game-b", 800),
+            "two background installs could not start");
+    const auto deadline = GetTickCount64() + 20000;
+    while (queue.Active() && GetTickCount64() < deadline) Sleep(1);
+    require(queue.Find(700)->Status() == ghdownload::Result::Installed &&
+            queue.Find(800)->Status() == ghdownload::Result::Installed, "concurrent install failed");
+    require(read_file("game-a/shared-name.bin") == first.samples[0].plain &&
+            read_file("game-b/shared-name.bin") == second.samples[2].plain &&
+            read_file("game-a/second.bin") == first.samples[1].plain &&
+            read_file("game-b/second.bin") == second.samples[3].plain, "concurrent game trees mixed");
+    require(completed_install(L"game-a", 700) && completed_install(L"game-b", 800) &&
+            !completed_install(L"game-a", 800), "concurrent game markers mixed");
+    first.expect({1, 1, 0, 0});
+    second.expect({0, 0, 1, 1});
+}
+
+static void exercise_space_reservations() {
+    ULARGE_INTEGER free{};
+    require(GetDiskFreeSpaceExW(L".", &free, nullptr, nullptr) && free.QuadPart > (1u << 24),
+            "space fixture requires at least 16 MiB free");
+    auto reserve = g_dlReserve;
+    g_dlReserve = 0;
+    const uint64_t need = free.QuadPart / 10 * 8;
+    uint64_t available = 0, missing = 0;
+    bool measured = false;
+    {
+        InstallSpace first, second;
+        first.Add(L"game-a/missing.bin", need);
+        second.Add(L"game-b/missing.bin", need);
+        require(first.Reserve(L".", missing, available, measured) && measured && missing == need,
+                "first install could not reserve space");
+        require(!second.Reserve(L".", missing, available, measured) && measured && missing == need,
+                "two pending installs overcommitted the same free space");
+    }
+    InstallSpace later;
+    later.Add(L"game-b/missing.bin", need);
+    later.Add(L"game-b/shared-name.bin", 1); // Existing manifest payload contributes up to its planned size.
+    require(later.Reserve(L".", missing, available, measured) && measured && missing == need,
+            "finished install retained a space claim");
+    g_dlReserve = reserve;
+}
+
 static void exercise_large_chunks(Origin& origin) {
     origin.loadSample(0, "large");
     for (bool hasSize : {true, false}) {
@@ -372,9 +434,11 @@ int main(int argc, char** argv) {
         exercise_duplicates();
         exercise_file(origin);
         exercise_small_files(origin);
+        exercise_concurrent_games(origin);
+        exercise_space_reservations();
         exercise_large_chunks(origin);
         exercise_markers();
-        std::puts("PASS: Windows Steam parallel download, integrity, resume, cancel, ZIP/large chunks, background installs, small files, install markers and path merging");
+        std::puts("PASS: Windows Steam parallel download, integrity, resume, cancel, ZIP/large chunks, two concurrent game installs, space reservations, small files, install markers and path merging");
         return 0;
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "Transfer fixture failed: %s\n", ex.what());

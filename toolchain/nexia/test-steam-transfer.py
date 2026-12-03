@@ -48,17 +48,24 @@ def run(work, command):
 
     requests = Counter()
     second_served = threading.Event()
+    games = {name: threading.Event() for name in ("game-a", "game-b")}
     lock = threading.Lock()
 
     class Origin(BaseHTTPRequestHandler):
         def do_GET(self):
-            match = re.fullmatch(r"/(fresh|resume|bad|repair|cancel|after-cancel|small|large)/([0-3])", self.path)
+            match = re.fullmatch(r"/(fresh|resume|bad|repair|cancel|after-cancel|small|large|game-a|game-b)/([0-3])", self.path)
             if not match:
                 self.send_error(404)
                 return
             scenario, index = match.groups()
             with lock:
                 requests[(scenario, index)] += 1
+            if scenario in games:
+                games[scenario].set()
+                other = "game-b" if scenario == "game-a" else "game-a"
+                if not games[other].wait(5):
+                    self.send_error(503, "the other game never overlapped")
+                    return
             if scenario == "fresh" and index == "0" and not second_served.wait(5):
                 self.send_error(503, "second chunk never overlapped")
                 return
