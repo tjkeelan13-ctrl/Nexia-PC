@@ -278,14 +278,6 @@ bool gh_shim_load_credentials(char* acctOut, size_t acctSz, unsigned long long* 
     return good;
 }
 
-void gh_shim_clear_credentials() {
-#ifdef GH_SHIM_INERT
-    return;
-#endif
-    DeleteFileA(gh_cred_path());
-    gh_logf("[gh-shim]   cached credentials cleared");
-}
-
 // ---- Lazy engine bring-up --------------------------------------------------
 // Called on the first SteamAPI_Init*/SteamInternal_SteamAPI_Init entrypoint.
 // Kept out of DllMain (which is restricted from calling LoadLibrary of DLLs
@@ -297,6 +289,7 @@ void gh_shim_clear_credentials() {
 // When set, the engine thread performs the QR device-auth upgrade (anon -> real
 // user) after anon login. Real login is REQUIRED for matchmaking (lobbies).
 static uint64_t g_gh_real_steamid = 0;
+static volatile LONG g_gh_cached_game_login = 0;
 static void gh_test_create_lobby();   // fwd (defined below)
 static void gh_test_networking();     // fwd (defined below)
 static void gh_start_presence_heartbeat();  // CS(Online)+AddClientGame pump (defined below)
@@ -317,6 +310,9 @@ static DWORD WINAPI gh_engine_thread(LPVOID) {
         gh_start_presence_heartbeat();
         return 0;
     }
+    // Game launch already attempted the private, saved account. A game
+    // allowed to continue offline must not start an invisible QR flow.
+    if (InterlockedCompareExchange(&g_gh_cached_game_login, 0, 0)) return 0;
     // If the LOADER already created the session before Mono (g_gh_client_user set via
     // GhBringUpEngineNow), the corruptor (CreateLocalUser) already ran safely pre-Mono. Here we
     // only do the DEFERRED LOGIN — after the menu is up — so the game boots in faker mode and
@@ -830,7 +826,10 @@ static void gh_enumerate_owned_games(uint64_t sid) {
 // let the launcher UI poll progress. The refresh token stays inside gh_qr_upgrade
 // (saved to gh_cred.txt for next-launch cache); it is never surfaced here.
 static volatile LONG g_gh_login_done = 0;   // 1 once the launcher login attempt has finished
-static DWORD WINAPI gh_launcher_login_thread(LPVOID) {
+static LONG g_gh_launch_attempted = 0;
+typedef void (*GhLoginProgress)(void*, int);
+
+static DWORD gh_run_launcher_login(bool cachedOnly, GhLoginProgress progress, void* context) {
 #ifndef GH_DISABLE_ENGINE
     gh_log("[gh-shim] launcher login: bringing up engine + anon login");
     int rc = gh_steam_engine_init(/*waitMs=*/60000);
@@ -838,10 +837,10 @@ static DWORD WINAPI gh_launcher_login_thread(LPVOID) {
     if (rc == 0) {
         gh_logf("[gh-shim] launcher login: app-context (anon, no track) -> %d",
                 (int)gh_fix_app_context(g_gh_engine_dll, /*track=*/false));
-        gh_log("[gh-shim] launcher login: starting QR upgrade (cache hit skips the scan)");
-        uint64_t real = gh_qr_upgrade(/*runSeconds=*/1800);
-        gh_logf("[gh-shim] launcher login: QR upgrade -> real_steamid=%llu", (unsigned long long)real);
+        if (progress) progress(context, 1);
+        uint64_t real = gh_qr_upgrade(cachedOnly ? 0 : 1800);
         if (real) {
+            if (progress) progress(context, 2);
             gh_acquire_game_interfaces(g_gh_engine_dll);
             gh_logf("[gh-shim] launcher login: app-context (real, no track) -> %d",
                     (int)gh_fix_app_context(g_gh_engine_dll, /*track=*/false));
@@ -861,11 +860,24 @@ static DWORD WINAPI gh_launcher_login_thread(LPVOID) {
     return 0;
 }
 
+static DWORD WINAPI gh_launcher_login_thread(LPVOID) { return gh_run_launcher_login(false, nullptr, nullptr); }
+
+// The launcher runs this entry on its own worker. Play only uses the saved
+// sign-in. Interactive device authorization belongs to the library provider.
+extern "C" __declspec(dllexport) int GhRunCachedGameLogin(GhLoginProgress progress, void* context) {
+    if (InterlockedCompareExchange(&g_gh_launch_attempted, 1, 0) != 0) return 0;
+    InterlockedExchange(&g_gh_cached_game_login, 1);
+    gh_log_truncate();
+    AddVectoredExceptionHandler(1, gh_veh);
+    gh_run_launcher_login(true, progress, context);
+    if (g_gh_real_steamid) gh_start_presence_heartbeat();
+    return g_gh_real_steamid != 0;
+}
+
 // Kick off the launcher login on a background thread (returns immediately so the
 // launcher UI thread keeps rendering the QR + polling state). Idempotent.
 extern "C" __declspec(dllexport) void GhStartQrLoginAsync() {
-    static LONG once = 0;
-    if (InterlockedCompareExchange(&once, 1, 0) != 0) return;
+    if (InterlockedCompareExchange(&g_gh_launch_attempted, 1, 0) != 0) return;
     gh_log_truncate();
     AddVectoredExceptionHandler(1 /*first*/, gh_veh);
     // Leave the lazy guard alone: the game's later SteamAPI_Init still spawns its engine
@@ -875,6 +887,7 @@ extern "C" __declspec(dllexport) void GhStartQrLoginAsync() {
     gh_log("[gh-shim] GhStartQrLoginAsync: spawning launcher login worker");
     HANDLE h = CreateThread(nullptr, 0, gh_launcher_login_thread, nullptr, 0, nullptr);
     if (h) CloseHandle(h);
+    else InterlockedExchange(&g_gh_login_done, 1);
     // CS(Online) can fire as soon as login lands (picker shows you Online). AddClientGame
     // waits for the guest's AdvertiseGame so we register the launched title, not Cheese.
     gh_start_presence_heartbeat();
