@@ -2128,6 +2128,8 @@ template <int K> static bool LuiAddonAcquire(const LauncherItem& it, int mode)
     g_luiAddonAcqTid = GetCurrentThreadId();
     g_luiAddonAcquiring = true;
     const bool ok = transfer.acquire(&r, m) != 0;
+    if (!ok && !(cancels && g_luiAddonCancel))
+        GhRecordDiagnostic(ghdiag::InstallFailure(g_dlProg.phase));
     if (g_dlProg.fastSteamAcquire) {
         Diag("LAUNCHER fast Steam download callbacks=" + std::to_string(g_dlProg.progressCallbacks) +
              " presents=" + std::to_string(g_dlProg.progressPresents));
@@ -2557,6 +2559,8 @@ static LuiStartDl LuiStartTransfer(LauncherItem it, bool resume, const std::stri
             try { awake = Request(); awake.RequestActive(); } catch (...) { awake = nullptr; }
             auto row = LuiItemToAddonRow(it);
             const bool ok = api->acquire(&row, resume ? GH_ACQ_RESUME : GH_ACQ_NEW) != 0;
+            if (!ok && !job.stop.load())
+                GhRecordDiagnostic(ghdiag::InstallFailure(job.Read().second.phase));
             if (awake) { try { awake.RequestRelease(); } catch (...) {} }
             uint32_t cancel = it.app;
             g_remCancelApp.compare_exchange_strong(cancel, 0);
@@ -2606,6 +2610,7 @@ static void LuiShowTransfer()
         previous = buttons;
         if (pressed & XINPUT_GAMEPAD_B) return;
         auto [result, p] = job->Read();
+        if (result == ghdownload::Result::Installed) return; // The caller refreshes the library.
         if (result == ghdownload::Result::Running) {
             if (pressed & XINPUT_GAMEPAD_X) {
                 // Never automatically restart an explicitly stopped download.
@@ -2615,8 +2620,7 @@ static void LuiShowTransfer()
             p.hint = job->stop.load() ? L"Stopping…   B  Back" : L"B  Continue in background     X  Stop download";
         } else {
             p.hint = L"B  Back";
-            if (result == ghdownload::Result::Installed) p.phase = L"Installed";
-            else if (result == ghdownload::Result::Stopped) p.phase = L"Stopped · resume from the library";
+            if (result == ghdownload::Result::Stopped) p.phase = L"Stopped · resume from the library";
             else p.head = L"Download failed · " + p.name;
         }
         LuiDrawProgress(p);

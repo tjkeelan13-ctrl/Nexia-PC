@@ -238,6 +238,13 @@ static void exercise_file(Origin& origin) {
     require(serialStats.diskReadBytes == expected.size() && serialStats.installedBytes == 0,
             "serial per-chunk verification miscounted disk activity");
 
+    write_file("damaged-same-size.bin", damaged);
+    Download serialRetry(origin, 1, 4);
+    serialRetry.repair.pipeline = nullptr;
+    require(!write_or_repair_file(chunkOnly, L"damaged-same-size.bin", serialRetry.repair, false) &&
+            serialRetry.files == 0 && serialRetry.chunks == 3 && serialRetry.failures > 0,
+            "serial resume accepted damaged same-length data without a repair source");
+
     TransferMetrics truncated(GetTickCount64());
     uint8_t hash[20]{};
     require(!sha1_path_range(L"game.bin", 17, expected.size(), hash, nullptr, nullptr, &truncated),
@@ -318,6 +325,105 @@ static void exercise_large_chunks(Origin& origin) {
     }
 }
 
+// A depot contains directory records alongside payload files. Even ten directory
+// records after the last file must leave the counter at exactly one of one.
+static void exercise_file_accounting(Origin& origin) {
+    Bytes payload;
+    auto add = [&](const std::string& name, uint32_t flags) {
+        Bytes mapping;
+        pb_str(mapping, 1, name);
+        pb_u32(mapping, 3, flags);
+        pb_bytes(payload, 1, mapping);
+    };
+    add("empty.bin", 0);
+    for (unsigned i=0; i<10; ++i) add("assets/dir" + std::to_string(i) + "/", FLAG_DIRECTORY);
+    add("unused-link", FLAG_SYMLINK);
+
+    auto envelope = [](const Bytes& payload) {
+        Bytes manifest;
+        auto word = [&](uint32_t value) {
+            for (unsigned i=0; i<4; ++i) manifest.push_back(static_cast<uint8_t>(value >> (i*8)));
+        };
+        word(0x71F617D0u);
+        word(static_cast<uint32_t>(payload.size()));
+        manifest.insert(manifest.end(), payload.begin(), payload.end());
+        word(0x32C415ABu);
+        return manifest;
+    };
+    bool encrypted = false;
+    std::vector<FileEntry> files;
+    auto manifest = envelope(payload);
+    require(parse_manifest(manifest, files, encrypted) && !encrypted &&
+            prepare_manifest_names(files, encrypted, {}), "valid fixture manifest was rejected");
+    const int total = static_cast<int>(std::count_if(files.begin(), files.end(), installable_file));
+    require(files.size() == 12 && total == 1, "directory or link counted as a payload file");
+    require(ensure_manifest_directory(L"counts"), "cannot create accounting fixture folder");
+    for (const auto& file : files)
+        if (file.flags & FLAG_DIRECTORY)
+            require(ensure_manifest_directory(L"counts\\" + towide(file.name)), "missing required directory");
+
+    for (bool parallel : {false, true}) {
+        const auto dir = parallel ? L"counts\\fast" : L"counts\\serial";
+        require(ensure_manifest_directory(dir), "cannot create fixture install");
+        const auto path = std::wstring(dir) + L"\\empty.bin";
+        require(write_install_marker(dir, 7, false), "cannot start fixture install");
+        auto final = [&](int files, int chunks, bool stopped=false) {
+            return finalize_install(dir, 7, files, total, chunks, 0, 0, false, stopped);
+        };
+        require(final(0, 0).failures && final(1, 1).failures && final(1, 0, true).failures &&
+                !completed_install(dir, 7), "partial or stopped transfer incorrectly marked complete");
+
+        Download create(origin, total, 0);
+        if (!parallel) create.repair.pipeline = nullptr;
+        require(write_or_repair_file(files.front(), path, create.repair, false) &&
+                existing_size(path) == 0 && create.files == 1, "missing zero-byte file was never created");
+        require(!final(create.files, create.chunks).failures && completed_install(dir, 7),
+                "complete install never promoted its marker");
+
+        write_file(parallel ? "counts/fast/empty.bin" : "counts/serial/empty.bin", Bytes{1,2,3});
+        Download retry(origin, total, 0);
+        if (!parallel) retry.repair.pipeline = nullptr;
+        require(write_or_repair_file(files.front(), path, retry.repair, false) && existing_size(path) == 0 &&
+                retry.files == 1 && !retry.failures, "retry failed to truncate stale empty file");
+    }
+    auto invalid = [&](Bytes data) {
+        std::vector<FileEntry> rejected;
+        require(!parse_manifest(data, rejected, encrypted), "incomplete manifest accepted");
+    };
+    manifest.pop_back();
+    invalid(manifest);
+    payload.pop_back(); // Section is complete but its final protobuf field is truncated.
+    invalid(envelope(payload));
+    require(!prepare_manifest_names(files, true, {}), "encrypted filenames accepted without decryption");
+}
+
+static void exercise_depot_overlays(Origin& origin) {
+    auto first = make_entry({origin.samples[0]}, "game.dll");
+    auto second = make_entry({origin.samples[1]}, "GAME.dll");
+    FileEntry stub;
+    stub.name = second.name;
+    for (int scenario=0; scenario<3; ++scenario) {
+        // Two different keys make an ownership mix-up observable.
+        const bool firstWins = scenario == 0;
+        std::vector<DepotWork> work{
+            {11, firstWins ? origin.key : Bytes(32, 0xff), {scenario == 1 ? stub : first}},
+            {12, firstWins ? Bytes(32, 0xff) : origin.key, {scenario == 0 ? stub : second}},
+        };
+        resolve_depot_overlays(work);
+        require(work[firstWins ? 1 : 0].files.empty(), "shadowed entry still scheduled");
+        const auto& selected = work[firstWins ? 0 : 1];
+        require(selected.files.size() == 1, "missing winning depot mapping");
+        origin.begin(L"resume");
+        Download job(origin, 1, 1);
+        job.repair.key = &selected.key;
+        job.repair.depot = selected.depot;
+        auto path = "overlay" + std::to_string(scenario) + ".dll";
+        require(write_or_repair_file(selected.files.front(), towide(path), job.repair, false) &&
+                job.files == 1 && job.chunks == 1 && job.failures == 0 &&
+                read_file(path) == origin.samples[firstWins ? 0 : 1].plain, "wrong overlay payload installed");
+    }
+}
+
 static void exercise_markers() {
     require(!write_install_marker(L"missing", 7, true), "succeeded writing marker into absent folder");
     require(CreateDirectoryW(L"markers", nullptr) != 0, "cannot create marker folder");
@@ -369,6 +475,8 @@ int main(int argc, char** argv) {
         const int port = std::stoi(argv[1]);
         require(port > 0 && port <= 65535, "invalid loopback port");
         Origin origin(static_cast<INTERNET_PORT>(port));
+        exercise_file_accounting(origin);
+        exercise_depot_overlays(origin);
         exercise_duplicates();
         exercise_file(origin);
         exercise_small_files(origin);
