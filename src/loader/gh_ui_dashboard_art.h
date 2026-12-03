@@ -92,7 +92,11 @@ inline void GhMetroTileGlyph(const D2D1_RECT_F& area, GhMetroGlyph kind, bool da
         const float y = darkInk ? 1386.f : 1290.f;
         const float left = (area.left + area.right - side) * .5f;
         const float top = (area.top + area.bottom - side) * .5f;
+        // Bilinear sampling reaches outside a cell at fractional sizes. Trim a
+        // transparent texel on each side to keep the feature art above row one
+        // out of enlarged icons. Symmetric insets preserve the glyph center.
+        const auto cell = D2D1::RectF(x + 1, y + 1, x + 95, y + 95);
         g_ghUi.dc->DrawBitmap(image, D2D1::RectF(left, top, left + side, top + side), 1.f,
-                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1::RectF(x, y, x + 96, y + 96));
+                              D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, cell);
     }
 }
