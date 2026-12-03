@@ -1136,7 +1136,7 @@ static const char* kPages[] = {
     "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-games", "dashboard-system", "dashboard-library", "title", "title-owned", "title-wall",
     "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
-    "entry", "crash", "report", "report-fail", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "themes", "themes-big",
+    "entry", "crash", "report", "report-fail", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
     "onboard1", "onboard4",
     "guide", "guide-input", "guide-profiles", "guide-downloads", "guide-leave",
 };
@@ -1344,6 +1344,10 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     if (page == "crash")     { PaintCrashFixture(); return true; }
     if (page == "report")      { GhUiPageModal(MakeReportFixture()); return true; }
     if (page == "report-fail") { GhUiPageModal(MakeReportFailFixture()); return true; }
+    if (page == "inbox-sharing") {
+        ghreportmetro::Sharing(1,false,L"Armed",L"Disarm next launch",false);
+        return true;
+    }
     if (page == "inbox-ready" || page == "inbox-sending" || page == "inbox-sent" || page == "inbox-retry") {
         using State = ghcollect::DeliveryState;
         ghcollect::DeliveryView view;

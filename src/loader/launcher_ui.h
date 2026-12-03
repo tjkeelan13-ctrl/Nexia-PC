@@ -5140,7 +5140,25 @@ static void LuiCrashCollectionSettings(std::atomic<ULONGLONG>* crashHeartbeat)
                 capture = LuiLaunchCaptureStatus();
             }
         }
-        struct Settings { bool sharing; Capture capture; } settings{sharing, capture};
+        const wchar_t* captureState = L"Off";
+        switch (capture) {
+        case Capture::Off: break;
+        case Capture::Armed: captureState = L"Armed"; break;
+        case Capture::Sending: captureState = L"Sending"; break;
+        case Capture::Confirmed: captureState = L"Checkpoint received"; break;
+        case Capture::Failed: captureState = L"Unconfirmed"; break;
+        }
+        if (GhDashboardSteelTheme()) {
+            const wchar_t* captureAction = capture == Capture::Sending ? L"Sending checkpoint" :
+                capture == Capture::Armed ? L"Disarm next launch" : L"Arm next launch";
+            g_lui.dc->BeginDraw();
+            ghreportmetro::Sharing(selected,sharing,captureState,captureAction,failed);
+            g_lui.dc->EndDraw();
+            LuiPresent();
+            Sleep(16);
+            continue;
+        }
+        struct Settings { bool sharing; const wchar_t* capture; } settings{sharing, captureState};
         GhUiListVM vm;
         vm.chrome.title.set(L"Sharing settings");
         vm.chrome.addHint(GH_GLYPH_UPDOWN, L"Move");
@@ -5158,13 +5176,7 @@ static void LuiCrashCollectionSettings(std::atomic<ULONGLONG>* crashHeartbeat)
                 item.right.set(s.sharing ? L"On" : L"Off");
             } else {
                 item.title.set(L"Capture next launch");
-                switch (s.capture) {
-                case Capture::Off: item.right.set(L"Off"); break;
-                case Capture::Armed: item.right.set(L"Armed"); break;
-                case Capture::Sending: item.right.set(L"Sending"); break;
-                case Capture::Confirmed: item.right.set(L"Checkpoint received"); break;
-                case Capture::Failed: item.right.set(L"Unconfirmed"); break;
-                }
+                item.right.set(s.capture);
             }
         };
         if (failed) vm.chrome.status.set(L"Could not save that change.");
@@ -5258,7 +5270,8 @@ static void LuiShowPrivateReport(std::atomic<ULONGLONG>* crashHeartbeat = nullpt
         const Menu menu(Describe(view).send != nullptr, exportEnabled);
         const WORD pressed = LuiPadPressed(previous);
         if (pressed & XINPUT_GAMEPAD_B) return;
-        const int step = (pressed & XINPUT_GAMEPAD_DPAD_LEFT) ? -1 : (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : 0;
+        const int step = (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_UP)) ? -1 :
+            (pressed & (XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_DPAD_DOWN)) ? 1 : 0;
         selected = menu.Move(selected, step);
         const bool select = (pressed & XINPUT_GAMEPAD_A) != 0;
         if ((pressed & XINPUT_GAMEPAD_X) || (select && selected == Action::Sharing)) {
