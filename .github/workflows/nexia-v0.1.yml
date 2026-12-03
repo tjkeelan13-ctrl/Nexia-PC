@@ -48,6 +48,10 @@ jobs:
         timeout-minutes: 12
         shell: bash
         run: |
+          if [[ -x /usr/lib/llvm-19/bin/clang-cl && -x /usr/lib/llvm-19/bin/lld-link && -x /usr/lib/llvm-19/bin/llvm-dlltool ]]; then
+            echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+            exit 0
+          fi
           if ! { command -v clang-19 && command -v lld-link-19 && command -v llvm-dlltool-19; } >/dev/null; then
             opts=(-o Acquire::Retries=1 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o DPkg::Lock::Timeout=90)
             # These three packages come from Ubuntu. Refreshing unrelated runner
@@ -56,6 +60,17 @@ jobs:
               opts+=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
             fi
             packages=(clang-19 lld-19 llvm-19)
+            # This runner's Azure mirror can keep a connection alive at 48 KiB/s.
+            # Time-box only downloads so a slow transfer can never interrupt dpkg.
+            if ! sudo timeout --kill-after=8s 100s apt-get "${opts[@]}" --download-only install -y --no-install-recommends "${packages[@]}"; then
+              mirror=/etc/apt/apt-mirrors.txt
+              if [[ -f "$mirror" ]] && grep -Fqs "file:$mirror" /etc/apt/sources.list.d/ubuntu.sources; then
+                sudo cp "$mirror" "$RUNNER_TEMP/nexia-original-mirrors"
+                trap 'sudo cp "$RUNNER_TEMP/nexia-original-mirrors" "$mirror"' EXIT
+                # Keep the existing signed index and switch only the transport for its .debs.
+                printf '%s\n' https://archive.ubuntu.com/ubuntu/ | sudo tee "$mirror" >/dev/null
+              fi
+            fi
             if ! sudo apt-get "${opts[@]}" install -y --no-install-recommends "${packages[@]}"; then
               sudo apt-get "${opts[@]}" update -q
               sudo apt-get "${opts[@]}" install -y --no-install-recommends "${packages[@]}"
