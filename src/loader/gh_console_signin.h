@@ -187,23 +187,22 @@ inline bool Transform(bool protect, const Bytes& input, Bytes& output)
             struct Uninit { ~Uninit() { winrt::uninit_apartment(); } } uninit;
             using DP = DataProtection::DataProtectionProvider;
             auto source = CryptographicBuffer::CreateFromByteArray(winrt::array_view<const uint8_t>(input));
-            struct Wipe {
-                winrt::Windows::Storage::Streams::IBuffer buffer;
-                ~Wipe() noexcept {
-                    try { if (buffer && buffer.Length()) SecureZeroMemory(buffer.data(), buffer.Length()); } catch (...) {}
-                }
-            };
-            // These operations consume their input asynchronously. On timeout
-            // cancel and leave its immutable input alone until the OS releases it.
+            // OS-owned IBuffer data may be read-only. Copy through the
+            // documented WinRT API and erase only the caller-owned byte arrays.
             auto op = protect ? DP(L"LOCAL=user").ProtectAsync(source) : DP().UnprotectAsync(source);
             if (op.wait_for(std::chrono::seconds(5)) != winrt::Windows::Foundation::AsyncStatus::Completed) {
                 op.Cancel(); return;
             }
-            Wipe original{source};
-            Wipe result{op.GetResults()};
-            const size_t length = result.buffer.Length();
+            const auto result = op.GetResults();
+            const size_t length = result.Length();
             if (!length || length > (protect ? maxEnvelope : maxSession)) return;
-            output.assign(result.buffer.data(), result.buffer.data() + length);
+            struct Copy {
+                winrt::com_array<uint8_t> bytes;
+                ~Copy() { if (!bytes.empty()) SecureZeroMemory(bytes.data(), bytes.size()); }
+            } copy;
+            CryptographicBuffer::CopyToByteArray(result, copy.bytes);
+            if (copy.bytes.size() != length) return;
+            output.assign(copy.bytes.begin(), copy.bytes.end());
             ok = true;
         } catch (...) {}
     });
