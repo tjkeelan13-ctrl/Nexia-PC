@@ -2,7 +2,9 @@
 # Build a publisher input for the signed Greenhouse package repository.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-[[ $# == 1 ]] || { echo "Usage: $0 NEW_OUTPUT_DIRECTORY" >&2; exit 2; }
+[[ $# -ge 1 && $# -le 2 ]] || { echo "Usage: $0 NEW_OUTPUT_DIRECTORY [ZLIB_ARCHIVE]" >&2; exit 2; }
+archive_source=""
+if [[ $# == 2 ]]; then archive_source=$(realpath -- "$2"); fi
 output=$(realpath -m -- "$1")
 [[ ! -e "$output" && ! -L "$output" ]] || { echo "Output already exists: $output" >&2; exit 1; }
 mkdir -p -- "$(dirname "$output")"
@@ -13,8 +15,12 @@ mkdir result
 
 # The original add-on uses this zlib release from the msix-packaging tree.
 archive=zlib-1.3.1.tar.gz
-curl --fail --silent --show-error --location --retry 3 --max-time 90 \
-  "https://zlib.net/fossils/$archive" -o "$archive"
+if [[ -n "$archive_source" ]]; then
+  cp -- "$archive_source" "$archive"
+else
+  curl --fail --silent --show-error --location --retry 3 --max-time 90 \
+    "https://zlib.net/fossils/$archive" -o "$archive"
+fi
 printf '%s  %s\n' 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23 "$archive" | sha256sum -c -
 tar -xzf "$archive"
 GH_ZLIB_SOURCE="$work/zlib-1.3.1" "$root/toolchain/build-addon.sh" --steam \

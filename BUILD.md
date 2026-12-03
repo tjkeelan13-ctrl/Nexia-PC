@@ -63,3 +63,5 @@ The workflow also publishes the bundled DLL, its checksum, corresponding sources
 | PRI, pack and signing tools | Microsoft.Windows.SDK.BuildTools 10.0.26100.6584 x64 tools from NuGet. |
 
 The documented fetch flag accepts the Microsoft SDK terms used by xwin. The fetch scripts check vendor archive SHA-256 values and put licensed build inputs and generated binaries in ignored paths. Use the official Microsoft packages under their terms. See [third-party notices](THIRD-PARTY-NOTICES.md) for redistribution and [known issues](KNOWN_ISSUES.md) for the legacy build gaps.
+
+The experimental signing pipeline builds the bundled Steam provider a second time from a differently named checkout and compares both DLLs byte for byte. The second build reuses the SHA-256-verified zlib source archive. Signing runs after the comparison succeeds.

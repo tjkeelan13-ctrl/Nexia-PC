@@ -2,6 +2,8 @@
 
 ## Experimental integration builds
 
+- The bundled Steam provider now builds identically under different checkout paths. CI independently rebuilds and compares the DLL before signing each experimental MSIX.
+
 - Install a Steam game from its own page and keep reading or watching trailers while it downloads and verifies. The page shows cumulative disk reads and small rates in B/s or kB/s. Fresh installs can show **Idle** for disk reads while chunks are verified in memory.
 - Home shows the last-played game's description and trims overflow with an ellipsis. **Settings** groups Appearance, Controller and Diagnostics. **Updates** shows package status and prevents reinstalling a current version. Press **X** on an installed library game to open its uninstall confirmation.
 - The controller editor supports per-game and per-player mappings, two-button combinations, mouse-wheel ticks, and adjustable pointer sensitivity and deadzone. Use the D-pad for supported game menus or the right stick for a hollow precision cursor. Dashboard tiles have a small additional click margin. Half-Life and Garry's Mod get a classic FPS preset. Existing Half-Life 2 controls keep their prior default.

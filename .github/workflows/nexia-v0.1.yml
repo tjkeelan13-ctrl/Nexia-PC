@@ -91,6 +91,9 @@ jobs:
           if [[ "$BUILD_TRACK" == baseline ]]; then repeat=(--repeat); fi
           if [[ "$STAGE_PROFILE" == steam-library ]]; then archive+=(steam-addon/zlib-1.3.1.tar.gz); fi
           python3 toolchain/nexia/stage-verified.py "$MSIX_VERSION" "$RUNNER_TEMP/nexia-build" --profile "$STAGE_PROFILE" "${repeat[@]}"
+          if [[ "$STAGE_PROFILE" == steam-library ]]; then
+            bash toolchain/nexia/test-steam-reproducibility.sh "$RUNNER_TEMP/nexia-build/steam-addon"
+          fi
           tar -C "$RUNNER_TEMP/nexia-build" -czf "$RUNNER_TEMP/launcher-stage.tar.gz" "${archive[@]}"
           cp "$RUNNER_TEMP/nexia-build/"{PAYLOAD-SHA256SUMS.txt,BUILD-TOOLS.txt} "$RUNNER_TEMP/"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
