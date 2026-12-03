@@ -75,7 +75,8 @@ inline void GhUiGamePage(const GhUiModalVM& vm, GhTitleListing& listing,
     const float cardsY = next;
     const float stride = cardH + gap;
     next += stride * static_cast<float>(listing.trailers.size());
-    scroll.Build(next + gap * .5f, viewport, cardsY, stride, static_cast<int>(listing.trailers.size()));
+    scroll.Build(next + gap * .5f, viewport, cardsY, stride, static_cast<int>(listing.trailers.size()),
+                 listing.description.empty() ? -1.f : aboutY, listing.rating.empty() ? -1.f : reviewsY);
     const auto focus = scroll.Current();
     const float offset = scroll.Offset(GetTickCount64(), animate && g_ghUiMotionEnabled);
     const float origin = view.top - offset;
@@ -163,7 +164,7 @@ inline void GhUiGamePage(const GhUiModalVM& vm, GhTitleListing& listing,
         GhUiParagraph(listing.trailers[i].c_str(), GH_TYPE_ITEM, rect(tx, y + gap*.5f, right - gap, y + cardH - smallH - gap), ink);
         const auto action = rect(tx, y + cardH - smallH - gap, right - gap, y + cardH - gap*.5f);
         float x = action.left;
-        x += GhUiGlyphDraw(GH_GLYPH_A, x, (action.top + action.bottom)*.5f, ink) + gap*.65f;
+        if (selected) x += GhUiGlyphDraw(GH_GLYPH_A, x, (action.top + action.bottom)*.5f, ink) + gap*.65f;
         GhUiTextDraw(playing ? video.action : L"Watch trailer", GH_TYPE_SMALL,
                      D2D1::RectF(x, action.top, action.right, action.bottom), ink);
         if (selected) GhUiStroke(card, GH_ROLE_ACCENT, 0, 3.f * s);

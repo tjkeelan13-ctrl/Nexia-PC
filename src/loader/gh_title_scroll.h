@@ -3,13 +3,14 @@
 #pragma once
 #include "gh_ui_motion.h"
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace ghtitle {
 struct Stop { float offset; int trailer; };
 struct Scroll {
     std::vector<Stop> stops;
-    int index = 0;
+    int index = 0, aboutIndex = 0, reviewIndex = 0;
     float from = 0.f, target = 0.f;
     uint64_t since = 0;
     float Offset(uint64_t now, bool animate) {
@@ -20,18 +21,27 @@ struct Scroll {
         if (wanted != target) { from = current; target = wanted; since = now; }
         return current;
     }
-    void Build(float height, float viewport, float firstTrailer, float stride, int count) {
+    void Build(float height, float viewport, float firstTrailer, float stride, int count,
+               float about = -1.f, float reviews = -1.f) {
         const float end = (std::max)(0.f, height - viewport);
         const float step = (std::max)(1.f, viewport * 0.58f);
         stops.clear();
         stops.push_back({0, -1});
         auto append = [&](float y, int trailer) {
             y = std::clamp(y, stops.back().offset, end);
-            while (y - stops.back().offset > step + 1.f)
-                stops.push_back({stops.back().offset + step, -1});
+            const float start = stops.back().offset;
+            const int segments = static_cast<int>(std::ceil((y - start) / step));
+            for (int part = 1; part < segments; ++part)
+                stops.push_back({start + (y - start) * part / segments, -1});
             if (trailer >= 0 || y > stops.back().offset + 1.f)
                 stops.push_back({y, trailer});
         };
+        // Land just above section headings. Inside a long section, distribute
+        // the scroll increments evenly so a tiny last move cannot look stuck.
+        if (about >= 0) append(about - .05f * viewport, -1);
+        aboutIndex = static_cast<int>(stops.size()) - 1;
+        if (reviews >= 0) append(reviews - .05f * viewport, -1);
+        reviewIndex = static_cast<int>(stops.size()) - 1;
         for (int i = 0; i < count; ++i)
             append(firstTrailer + stride * i - (std::max)(0.f, (viewport - stride) * .35f), i);
         append(end, -1);
