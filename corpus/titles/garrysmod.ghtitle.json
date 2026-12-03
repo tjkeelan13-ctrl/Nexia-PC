@@ -16,7 +16,7 @@
     ]
   },
   "args": "-condebug --single-process --no-sandbox",
-  "input": "builtin-wasd",
+  "input": "builtin-source",
   "knobs": {
     "gh_dsound": 1
   }
