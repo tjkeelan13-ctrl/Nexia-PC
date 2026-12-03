@@ -36,9 +36,10 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
       const req = new Request('https://example.invalid/'+path, {method, headers:{'Content-Type':'application/json'},body:value===undefined ? undefined : JSON.stringify(value)});
       return (await worker.fetch(req, {DB})).status;
     }
+    assert.equal(validReport({...r,outcome:'unknown',reason:'missing_exit_evidence'}),true);
     assert.equal(await call('v1/crashes','GET'),405);
     assert.equal(await call('reports','GET'),404);
-    for (const invalid of [{...r,log:'arbitrary'},{...r,title:'local path'},{...r,packageVersion:'0.0.0.65536'},{...r,outcome:'clean_exit'},{...r,exceptionCode:-1},{...r,missingApi:1}]) {
+    for (const invalid of [{...r,log:'arbitrary'},{...r,title:'local path'},{...r,packageVersion:'0.0.0.65536'},{...r,outcome:'clean_exit'},{...r,outcome:'unknown',reason:'none'},{...r,packageVersion:'0.1.2.8\n'},{...r,exceptionCode:-1},{...r,missingApi:1}]) {
       assert.equal(validReport(invalid),false);
       assert.equal(await call('v1/crashes','POST',invalid),400);
     }

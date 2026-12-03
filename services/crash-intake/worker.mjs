@@ -3,7 +3,7 @@ const retentionSeconds = 3 * 24 * 3600;
 const maxBodyBytes = 1024;
 const fields = ['schema', 'packageVersion', 'title', 'outcome', 'phase', 'architecture', 'reason', 'exitCode', 'exceptionCode', 'missingApi'];
 const titles = new Set(['other', 'half-life', 'geometry-dash']);
-const outcomes = new Set(['interrupted', 'error_exit', 'launch_failed', 'runtime_failed', 'crash']);
+const outcomes = new Set(['interrupted', 'error_exit', 'launch_failed', 'runtime_failed', 'crash', 'unknown']);
 const phases = new Set(['starting', 'resolving_executable', 'reading_executable', 'mapping_image', 'guest_execution', 'frame_presented']);
 const architectures = new Set(['unknown', 'x86_interpreter', 'x86_native', 'x64']);
 const reasons = new Set(['none', 'title_initialization', 'unreadable_executable', 'invalid_executable', 'unsupported_image', 'image_allocation', 'image_mapping', 'runtime_failure', 'guest_exception', 'missing_exit_evidence']);
@@ -16,9 +16,9 @@ export function validReport(r) {
   return r !== null && typeof r === 'object' && !Array.isArray(r) &&
     Object.keys(r).length === fields.length && fields.every(k => Object.hasOwn(r, k)) &&
     r.schema === 'nexia.session-outcome/1' && typeof r.packageVersion === 'string' &&
-    /^\d{1,5}(\.\d{1,5}){3}$/.test(r.packageVersion) && r.packageVersion.split('.').every(s => Number(s) <= 65535) &&
+    /^\d{1,5}(\.\d{1,5}){3}$/.test(r.packageVersion) && r.packageVersion.split('.').every(s => String(Number(s)) === s && Number(s) <= 65535) &&
     titles.has(r.title) && outcomes.has(r.outcome) && phases.has(r.phase) && architectures.has(r.architecture) &&
-    reasons.has(r.reason) && code(r.exitCode) && code(r.exceptionCode) && typeof r.missingApi === 'boolean';
+    reasons.has(r.reason) && (r.outcome !== 'unknown' || r.reason === 'missing_exit_evidence') && code(r.exitCode) && code(r.exceptionCode) && typeof r.missingApi === 'boolean';
 }
 
 async function parseBody(request) {
