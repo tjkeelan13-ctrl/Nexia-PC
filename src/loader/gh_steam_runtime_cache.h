@@ -192,11 +192,33 @@ Failure PrepareRuntime(const std::wstring& root, std::span<const Member> members
                        std::wstring& selected)
 {
     selected.clear();
+    if (cancel) return Failure::Cancelled;
     auto dir = root + kDirectory;
+    const auto repair = root + kRepairDirectory;
+    if (Directory(repair) && ExpectedFiles(repair, members)) {
+        // A previous session may have repaired into the sibling. Keep using
+        // its verified files even if the original directory disappeared.
+        const auto complete = [&](const std::wstring& path) {
+            return std::all_of(members.begin(), members.end(), [&](const Member& m) {
+                return !cancel && Verified(path + ghrepo::Widen(m.name), m);
+            });
+        };
+        if (Directory(dir) && ExpectedFiles(dir, members) && complete(dir)) {
+            selected = dir;
+            return Failure::None;
+        }
+        if (complete(repair)) {
+            selected = repair;
+            return Failure::None;
+        }
+        if (cancel) return Failure::Cancelled;
+        previous.insert(previous.begin(), repair);
+    }
     auto failure = Prepare(dir, members, previous, cancel, fetch);
     if (failure == Failure::CacheContents) {
         previous.insert(previous.begin(), dir);
-        dir = root + kRepairDirectory;
+        dir = repair;
+        std::erase(previous, repair); // never try to repair a staging file from its own directory
         failure = Prepare(dir, members, previous, cancel, fetch);
     }
     if (failure == Failure::None) selected = std::move(dir);
