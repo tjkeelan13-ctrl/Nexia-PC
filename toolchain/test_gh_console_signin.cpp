@@ -38,6 +38,7 @@ int wmain(int argc, wchar_t** argv)
     assert(perform(Action::Restore) == Result::Absent && !HasReceipt(local.wstring()));
     assert(RunBound(Action::Restore, local.wstring(), (base / L"unmounted").wstring(), access) == Result::Unavailable);
     assert(HasReceipt(local.wstring()) && !CanSignOut(Result::Unavailable, true));
+    assert(Mark(Receipt(local.wstring())));
     fs::remove(Receipt(local.wstring()));
     const std::string synthetic = "offline-fixture\n42\ndummy-value-for-local-storage-test\n";
     auto read = [](const fs::path& path) {
