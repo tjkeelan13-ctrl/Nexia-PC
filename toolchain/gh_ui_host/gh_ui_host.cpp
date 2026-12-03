@@ -405,8 +405,7 @@ static GhUiListVM MakePickerFixture(unsigned dashboardVariant = FixtureDashboard
     vm.chrome.status.set(L"signed in");
     vm.chrome.statusRole = GH_ROLE_ACCENT;
     vm.chrome.statusDot = true;
-    vm.chrome.addBadge(L"UPDATE", GH_ROLE_ACCENT, false);
-    vm.chrome.addAction(GH_GLYPH_LB, L"Themes");
+    if (!dashboardVariant) vm.chrome.addAction(GH_GLYPH_LB,L"Settings");
 
     // The drawers, and the breadcrumb for the one in front. Three, not four:
     // there is no "Updates" drawer because nothing reports a game update.
@@ -422,7 +421,8 @@ static GhUiListVM MakePickerFixture(unsigned dashboardVariant = FixtureDashboard
     vm.chrome.addHint(GH_GLYPH_ARROWS, L"Move");
     vm.chrome.addHint(GH_GLYPH_A,      L"Open");
     vm.chrome.addHint(GH_GLYPH_Y,      L"Search");
-    vm.chrome.addHint(GH_GLYPH_START,  L"Updates · 2 updates");
+    if (dashboardVariant) vm.chrome.addHint(GH_GLYPH_B,L"Dashboard");
+    else vm.chrome.addHint(GH_GLYPH_START,L"Updates · 2 updates");
 
     vm.count = kPickRowCount;
     vm.sel = 2;
@@ -1135,7 +1135,7 @@ static void PaintTokenSheet(const GhTheme& t)
 // review before a deploy: every page the launcher draws, in one theme, in one
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
-    "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-games", "dashboard-system", "dashboard-library", "settings", "settings-dropdown", "settings-diagnostics", "title", "title-owned", "title-wall",
+    "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-transition", "dashboard-system", "dashboard-library", "settings", "settings-dropdown", "settings-diagnostics", "title", "title-owned", "title-wall",
     "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "title-install", "title-install-trailer", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "workshop-item", "entry", "crash", "report", "report-fail", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
@@ -1196,13 +1196,17 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     }
     if (page == "dashboard-library") { GhUiPageGrid(MakePickerFixture(1)); return true; }
     if (page == "dashboard" || page == "dashboard-recent" || page == "dashboard-cover" ||
-        page == "dashboard-games" || page == "dashboard-system") {
+        page == "dashboard-transition" || page == "dashboard-games" || page == "dashboard-system") {
         const bool cover = page == "dashboard-cover";
         const bool recent = cover || page == "dashboard-recent" || page == "dashboard-games";
         GhDashboardMenu menu(true);
         GhMetroMenu metro(true);
         metro.SetRecent(recent);
-        if (page == "dashboard-games") metro.SelectHub(GhMetroHub::Games,false);
+        // Keep the old dashboard-games fixture as an alias for the merged Home.
+        if (page == "dashboard-transition") {
+            ghmetro::PointerFrame(metro);
+            metro.StepHub(1);
+        }
         if (page == "dashboard-system") metro.SelectHub(GhMetroHub::System,false);
         menu.SetRecent(recent);
         if (recent) menu.Apply(ghinput::Up);
@@ -1212,7 +1216,15 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
                                     cover ? L"Orbital Relay" : recent ? L"Half-Life 2" : nullptr,
                                     cover ? L"Find your way through the abandoned relay, restore its power and bring the missing survey crew home." : recent ? L"Played today" : nullptr,
                                     cover ? 1u : 0u, &metro};
-        GhUiPageDashboard(data);
+        if (page == "dashboard-transition") {
+            // Pause a real hub transition partway through for a reviewable frame.
+            const auto clock = g_ghUiMotionClockPin;
+            g_ghUiMotionClockPin = 0;
+            ghmetro::PointerFrame(metro);
+            g_ghUiMotionClockPin = 50;
+            GhUiPageDashboard(data);
+            g_ghUiMotionClockPin = clock;
+        } else GhUiPageDashboard(data);
         return true;
     }
     // The title screen, which is a MODAL with `titlePage` -- see MakeTitleFixture.

@@ -73,7 +73,10 @@ inline void Header(D2D1_RECT_F& frame, const GhUiChrome& c)
     // At large type on a short display an entire second header row can
     // consume the space needed for a readable cover. Share a line whenever
     // the measured title, status and controls fit without clipping.
-    const float titleW = GhUiMeasure(c.title.c_str(), GH_TYPE_TITLE);
+    const wchar_t* heading = c.title.c_str();
+    if (c.search && std::wstring_view(heading) == L"NEXIA PC") heading = L"My games";
+    else if (std::wstring_view(heading) == L"UPDATES") heading = L"Updates";
+    const float titleW = GhUiMeasure(heading, GH_TYPE_TITLE);
     float metaW = GhUiMeasure(c.status.c_str(), GH_TYPE_SMALL) + (c.showDot() ? 20.f * s : 0.f);
     if (c.actionCount) metaW += GhUiHintsWidth(c.actions, c.actionCount) + pad;
     for (int i = 0; i < c.badgeCount; ++i)
@@ -82,15 +85,16 @@ inline void Header(D2D1_RECT_F& frame, const GhUiChrome& c)
                         titleW + metaW + 4.f * pad <= GhUiW(frame);
     const auto head = GhUiCutTop(frame, (single ? (std::max)(titleH, metaH) : titleH + metaH) + 8.f * s);
     GhUiFill(head, GH_ROLE_PANEL, 0.f);
-    GhUiTaperedFill(D2D1::RectF(head.left, head.top, head.left + GhUiW(head) * 0.67f,
-                             head.bottom - 4.f * s), GH_ROLE_PANEL_ALT, 38.f * s);
+    // The slim focus-blue rail leaves the title and status on a single quiet
+    // surface, including when the larger text setting needs a second line.
+    GhUiFill(D2D1::RectF(head.left,head.top,head.left+4.f*s,head.bottom),GH_ROLE_ACCENT,0);
     GhUiSteelFins(D2D1::RectF(head.right - GhUiW(head) * .25f, head.top,
                               head.right, head.top + titleH), s);
     Rule(head.left, head.right, head.bottom);
     if (!c.title.empty()) {
         const auto title = D2D1::RectF(head.left + pad, head.top + 2.f * s,
                                       head.right - pad, head.top + titleH);
-        GhUiTextDraw(c.title.c_str(), GH_TYPE_TITLE, title, c.titleRole);
+        GhUiTextDraw(heading, GH_TYPE_TITLE, title, c.titleRole);
     }
     if (metadata) {
         const float top = single ? head.top : head.top + titleH;

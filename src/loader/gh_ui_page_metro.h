@@ -5,7 +5,13 @@
 
 namespace ghmetro {
 enum class Type { Tab, Tile, Feature, Detail, Brand, Hint, CurrentTab };
-constexpr unsigned ink = 0x163549, softInk = 0x3A5C70, white = 0xFFFFFF;
+constexpr unsigned white = 0xFFFFFF;
+inline unsigned Color(int role) { return GhThemeCurrent().color[role]; }
+inline unsigned Mix(unsigned a, unsigned b, unsigned percent)
+{
+    auto component = [&](int shift) { return ((((a>>shift)&255)*(100-percent) + ((b>>shift)&255)*percent)/100)<<shift; };
+    return component(16)|component(8)|component(0);
+}
 
 inline D2D1_RECT_F Rect(GhMetroRect r) { return D2D1::RectF(r.l,r.t,r.r,r.b); }
 inline GhMetroFrame Frame()
@@ -102,24 +108,58 @@ inline void Summary(const wchar_t* copy, const D2D1_RECT_F& box)
     Text(ui.dashboardSummaryRest.c_str(),Type::Detail,D2D1::RectF(box.left,mid,box.right,box.bottom),0xCCE7EB);
 }
 
+// The selection edge, chrome and subtler tile surfaces all come from the active
+// theme. A single reusable diagonal sheen gives the mosaic a glass finish.
+inline void Panel(const D2D1_RECT_F& rect, unsigned tone, float unit)
+{
+    // Bake opaque endpoints. Some WIC render targets treat transparent
+    // gradient stops as opaque white; the console and host must agree.
+    auto& surfaces = g_ghUi.dashboardSurfaces;
+    auto found = std::find_if(surfaces.begin(),surfaces.end(),[&](const auto& item) { return item.first == tone; });
+    if (found == surfaces.end()) {
+        GhCom<ID2D1LinearGradientBrush> brush;
+        D2D1_GRADIENT_STOP stops[] = {{0,D2D1::ColorF(Mix(tone,white,8))},
+                                      {1,D2D1::ColorF(Mix(tone,Color(GH_ROLE_BG),35))}};
+        GhCom<ID2D1GradientStopCollection> palette;
+        if (SUCCEEDED(g_ghUi.dc->CreateGradientStopCollection(stops,2,palette.put())))
+            g_ghUi.dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
+                D2D1::Point2F(),D2D1::Point2F(1,1)),palette.get(),brush.put());
+        surfaces.emplace_back(tone,std::move(brush));
+        found = surfaces.end()-1;
+    }
+    auto* gloss = found->second.get();
+    if (gloss) {
+        gloss->SetStartPoint(D2D1::Point2F(rect.left,rect.top));
+        gloss->SetEndPoint(D2D1::Point2F(rect.right,rect.bottom));
+        g_ghUi.dc->FillRectangle(rect,gloss);
+    } else Fill(rect,tone);
+    Stroke(GhUiInset(rect,.6f*unit,.6f*unit),Mix(tone,white,14),unit);
+}
+inline void Focus(const D2D1_RECT_F& rect, float unit)
+{
+    Stroke(GhUiInset(rect,1.6f*unit,1.6f*unit),Color(GH_ROLE_TEXT_ON_SEL),3.f*unit);
+    Stroke(GhUiInset(rect,4.3f*unit,4.3f*unit),Color(GH_ROLE_ACCENT),2.f*unit);
+}
+
 struct Face {
     const wchar_t* label;
     GhMetroGlyph glyph;
-    unsigned color;
+    unsigned tint;
 };
 inline Face TileFace(GhDashboardAction a)
 {
     using enum GhDashboardAction;
     switch (a) {
-    case Library:     return {L"My games", GhMetroGlyph::Library, 0x155C78};
-    case Recent:      return {L"Last played", GhMetroGlyph::Recent, 0x204657};
-    case Available:   return {L"Ready to install", GhMetroGlyph::Downloads, 0x177B2C};
-    case Installed:   return {L"Installed", GhMetroGlyph::Installed, 0x147C2C};
-    case Updates:     return {L"Updates", GhMetroGlyph::Packages, 0x117D30};
-    case Settings:    return {L"Settings", GhMetroGlyph::Settings, 0x167F37};
-    case Search:      return {L"Search", GhMetroGlyph::Search, 0x0B8329};
-    case Manage:      return {L"Manage", GhMetroGlyph::Manage, 0x0B8030};
-    default:          return {L"", GhMetroGlyph::Home, 0x1D4B5D};
+    case Library:     return {L"My games", GhMetroGlyph::Library, 20};
+    case Recent:      return {L"Last played", GhMetroGlyph::Recent, 10};
+    case Available:   return {L"Ready to install", GhMetroGlyph::Downloads, 18};
+    case Installed:   return {L"Installed", GhMetroGlyph::Installed, 25};
+    case Updates:     return {L"Updates", GhMetroGlyph::Packages, 13};
+    case Settings:    return {L"Settings", GhMetroGlyph::Settings, 19};
+    case Search:      return {L"Search", GhMetroGlyph::Search, 7};
+    case Diagnostics: return {L"Diagnostics", GhMetroGlyph::Diagnostics, 8};
+    case Manage:      return {L"Manage", GhMetroGlyph::Manage, 22};
+    default:          return {L"", GhMetroGlyph::Home, 8};
     }
 }
 inline void Caption(const D2D1_RECT_F& r, float textTop, bool gameArt)
@@ -143,19 +183,20 @@ inline void Caption(const D2D1_RECT_F& r, float textTop, bool gameArt)
     gradient->SetOpacity(gameArt ? 1.f : .90f);
     g_ghUi.dc->FillRectangle(r,gradient.get());
 }
-inline void Tile(const GhDashboardPageContext& vm, const GhMetroFrame& f, const GhMetroTile& tile)
+inline void Tile(const GhDashboardPageContext& vm, const GhMetroFrame& f, const GhMetroTile& tile, bool active = true)
 {
     using enum GhDashboardAction;
     const auto r = Rect(f.Tile(tile));
     const auto face = TileFace(tile.action);
     const float s = f.unit, fs = g_ghUi.textScale*s;
-    const bool selected = vm.metro->Focus() == tile.action;
-    GhUiFocusPaint anim(ghuimotion::Part::Home, unsigned(tile.action), r, selected);
-    Fill(r,face.color);
+    const bool selected = active && vm.metro->Focus() == tile.action;
+    GhUiFocusPaint anim(ghuimotion::Part::Home, unsigned(tile.action), r, selected, active);
+    const auto tone = Mix(Color(GH_ROLE_SELECTION),Color(GH_ROLE_ACCENT),face.tint);
+    Panel(r,tone,s);
     const float pad = (tile.feature ? 21.f : 16.f)*s;
     if (tile.feature) {
         const bool recent = tile.action==Recent;
-        const bool art = recent && vm.recentApp &&
+        const bool art = recent && active && vm.recentApp &&
             (GhUiArtDraw(r,vm.recentApp,GH_ART_HERO,1.f,.48f) ||
              GhUiArtDraw(r,vm.recentApp,GH_ART_COVER,1.f,.40f));
         const float detailH = (recent ? 63.f : 36.f)*fs, titleH = 56.f*fs;
@@ -171,6 +212,20 @@ inline void Tile(const GhDashboardPageContext& vm, const GhMetroFrame& f, const 
         const auto detailBox = D2D1::RectF(r.left+pad,textTop+titleH,r.right-pad,r.bottom-6.f*s);
         if (recent) Summary(vm.recentDetail,detailBox);
         else Text(detail.c_str(),Type::Detail,detailBox,0xCCE7EB);
+    } else if (tile.action == Settings && tile.h > 1) {
+        const float size = (std::min)(GhUiH(r)*.60f,GhUiW(r)*.36f);
+        const float x = r.right-GhUiW(r)*.30f, y = r.top+GhUiH(r)*.38f;
+        g_ghUi.dc->PushAxisAlignedClip(r,D2D1_ANTIALIAS_MODE_ALIASED);
+        if (auto* edge = Brush(Color(GH_ROLE_TEXT_ON_SEL),.14f)) {
+            for (float k : {.69f,.93f,1.14f})
+                g_ghUi.dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x,y),k*size,k*size),edge,1.5f*s);
+        }
+        GhMetroTileGlyph(D2D1::RectF(x-size*.5f,y-size*.5f,x+size*.5f,y+size*.5f),face.glyph);
+        g_ghUi.dc->PopAxisAlignedClip();
+        const auto label = D2D1::RectF(r.left+22.f*s,r.bottom-115.f*fs,r.right-22.f*s,r.bottom-56.f*fs);
+        Text(face.label,Type::Feature,label,Color(GH_ROLE_TEXT_ON_SEL));
+        Text(L"Appearance and controls",Type::Detail,D2D1::RectF(label.left,label.bottom,
+            label.right,r.bottom-16.f*s),Color(GH_ROLE_TEXT_ON_SEL));
     } else {
         const bool updates = tile.action == Updates;
         const float labelH = 46.f*fs;
@@ -186,16 +241,13 @@ inline void Tile(const GhDashboardPageContext& vm, const GhMetroFrame& f, const 
             GhMetroTileGlyph(D2D1::RectF(x,y,x+edge,y+edge),face.glyph);
         }
         Text(tile.action == Available ? L"To install" : face.label,Type::Tile,
-             D2D1::RectF(labelLeft,labelTop,r.right-pad,labelTop+labelH),white);
+             D2D1::RectF(labelLeft,labelTop,r.right-pad,labelTop+labelH),Color(GH_ROLE_TEXT_ON_SEL));
         if (updates) {
             const auto status = GhDashboardPackagesStatus(vm.updates);
-            Text(status.c_str(),Type::Detail,D2D1::RectF(labelLeft,labelTop+labelH,r.right-pad,r.bottom-5.f*s),0xE5F3E9);
+            Text(status.c_str(),Type::Detail,D2D1::RectF(labelLeft,labelTop+labelH,r.right-pad,r.bottom-5.f*s),Color(GH_ROLE_TEXT_ON_SEL));
         }
     }
-    if (selected) {
-        Stroke(GhUiInset(r,1.9f*s,1.9f*s),white,3.8f*s);
-        Stroke(GhUiInset(r,5.f*s,5.f*s),0xC7F55C,2.f*s);
-    }
+    if (selected) Focus(r,s);
 }
 inline void Hint(float& x, const D2D1_RECT_F& bar, float fontScale, const wchar_t* key,
                  const wchar_t* label, unsigned color, float labelWidth)
@@ -209,8 +261,34 @@ inline void Hint(float& x, const D2D1_RECT_F& bar, float fontScale, const wchar_
     }
     Text(key, Type::Hint, badge, white, DWRITE_TEXT_ALIGNMENT_CENTER);
     x += width + 10.f * fontScale;
-    Text(label, Type::Hint, D2D1::RectF(x, bar.top, x + labelWidth * fontScale, bar.bottom), ink);
+    Text(label, Type::Hint, D2D1::RectF(x, bar.top, x + labelWidth * fontScale, bar.bottom), Color(GH_ROLE_TEXT_ON_BG));
     x += (labelWidth + 27.f) * fontScale;
+}
+
+// Model geometry is also the click target. Offset only the travelling board;
+// the tab headings, safe margins and neighboring-hub hit area are stationary.
+inline GhMetroFrame PointerFrame(const GhMetroMenu& menu)
+{
+    static ghuimotion::HubSlide slide;
+    auto f = Frame();
+    const uint64_t now = g_ghUiMotionClockPin >= 0 ? uint64_t(g_ghUiMotionClockPin) : GetTickCount64();
+    const float offset = slide.Offset(menu.Revision(),menu.SelectionDirection(),now,
+                                      g_ghUiInteractive && g_ghUiMotionEnabled);
+    const float dx = offset*(f.peek.l-f.board.l);
+    f.board.l += dx; f.board.r += dx;
+    return f;
+}
+
+inline void PaintBoard(const GhDashboardPageContext& vm, const GhMetroBoard& tiles,
+                       const GhMetroFrame& frame, D2D1_RECT_F clip, bool active)
+{
+    g_ghUi.dc->PushAxisAlignedClip(clip,D2D1_ANTIALIAS_MODE_ALIASED);
+    for (int i=0; i<tiles.count; ++i) {
+        const auto rect=frame.Tile(tiles.tiles[i]);
+        if (rect.r>clip.left && rect.l<clip.right)
+            Tile(vm,frame,tiles.tiles[i],active);
+    }
+    g_ghUi.dc->PopAxisAlignedClip();
 }
 
 inline void Page(const GhDashboardPageContext& vm)
@@ -218,7 +296,7 @@ inline void Page(const GhDashboardPageContext& vm)
     const auto f = Frame();
     const float s = f.unit, fs = s*g_ghUi.textScale;
     if (s<=0.f || !g_ghUi.dc || !g_ghUi.dw) return;
-    constexpr const wchar_t* pages[] = {L"Home", L"Games", L"System"};
+    constexpr const wchar_t* pages[GhMetroHubCount] = {L"Home",L"System"};
     GhUiBeginMotionFrame(pages[int(vm.metro->Hub())]);
     PrepareType(fs);
     GhMetroBackdrop(GhUiScreen());
@@ -227,26 +305,51 @@ inline void Page(const GhDashboardPageContext& vm)
     const float end = brand.right-47.f*s;
     // Nexia's N is built from the same three strokes as its app tile.
     const auto mark = D2D1::RectF(end+9.f*s,cy-19.f*s,brand.right,cy+19.f*s);
-    Fill(mark,0x173D4F);
-    if (auto* b=Brush(0xC4EE68)) {
+    Fill(mark,Color(GH_ROLE_SELECTION));
+    if (auto* b=Brush(Color(GH_ROLE_ACCENT))) {
         const float a=mark.left+10.f*s, z=mark.right-10.f*s, hi=mark.top+9.f*s, lo=mark.bottom-9.f*s;
         const auto line=[&](float x,float y,float x2,float y2) {
             g_ghUi.dc->DrawLine(D2D1::Point2F(x,y),D2D1::Point2F(x2,y2),b,3.f*s);
         };
         line(a,lo,a,hi); line(a,hi,z,lo); line(z,lo,z,hi);
     }
-    Text(L"nexia pc",Type::Brand,D2D1::RectF(brand.left,brand.top,end-5.f*s,brand.bottom),ink,DWRITE_TEXT_ALIGNMENT_TRAILING);
-    constexpr const wchar_t* names[] = {L"home",L"games",L"system"};
-    for (int i=0;i<3;++i) {
+    Text(L"nexia pc",Type::Brand,D2D1::RectF(brand.left,brand.top,end-5.f*s,brand.bottom),Color(GH_ROLE_TEXT_ON_BG),DWRITE_TEXT_ALIGNMENT_TRAILING);
+    constexpr const wchar_t* names[GhMetroHubCount] = {L"home",L"system"};
+    for (int i=0;i<GhMetroHubCount;++i) {
         const auto r=Rect(f.tabs[i]);
         const bool active=i==int(vm.metro->Hub());
         GhUiFocusPaint anim(ghuimotion::Part::Home, 32+i, r, active && vm.metro->OnTabs());
-        Text(names[i],active ? Type::CurrentTab : Type::Tab,r,active ? ink : softInk);
-        if (active && vm.metro->OnTabs())
-            Fill(D2D1::RectF(r.left,r.bottom-6.f*s,r.left+45.f*s,r.bottom-2.f*s),0x147940);
+        Text(names[i],active ? Type::CurrentTab : Type::Tab,r,Color(active ? GH_ROLE_TEXT_ON_BG : GH_ROLE_TEXT_DIM_ON_BG));
+        if (active)
+            Fill(D2D1::RectF(r.left,r.bottom-6.f*s,r.left+45.f*s,r.bottom-2.f*s),Color(GH_ROLE_ACCENT));
     }
-    const auto board = vm.metro->Board();
-    for (int i=0;i<board.count;++i) Tile(vm,f,board.tiles[i]);
+    const auto active = PointerFrame(*vm.metro);
+    const float stride = f.peek.l - f.board.l;
+    const auto clip = D2D1::RectF(f.board.l-6.f*s,f.board.t-8.f*s,f.peek.r,f.board.b+6.f*s);
+    auto neighbor = *vm.metro;
+    neighbor.StepHub(1);
+    const auto adjacent = neighbor.Board();
+    for (float side : {-1.f,1.f}) {
+        auto frame = active;
+        frame.board.l += side*stride; frame.board.r += side*stride;
+        if (frame.board.r <= clip.left || frame.board.l >= clip.right) continue;
+        // Dim the neighboring page as it leaves focus, without requesting
+        // store metadata, game art or any network work for the preview.
+        PaintBoard(vm,adjacent,frame,clip,false);
+        const auto dim = D2D1::RectF((std::max)(clip.left,frame.board.l),f.board.t,
+                                    (std::min)(clip.right,frame.board.r),f.board.b);
+        Fill(dim,Color(GH_ROLE_BG),.44f);
+    }
+    PaintBoard(vm,vm.metro->Board(),active,clip,true);
+    if (std::abs(active.board.l-f.board.l) < 1.f) {
+        const auto peek = Rect(f.peek);
+        const float cx = (peek.left+peek.right)*.5f, cy=(peek.top+peek.bottom)*.5f;
+        GhUiFocusPaint hover(ghuimotion::Part::Tab,120,peek,false);
+        if (auto* b = Brush(Color(GH_ROLE_TEXT_ON_BG),.94f)) {
+            g_ghUi.dc->DrawLine(D2D1::Point2F(cx-5*s,cy-10*s),D2D1::Point2F(cx+5*s,cy),b,2.4f*s);
+            g_ghUi.dc->DrawLine(D2D1::Point2F(cx+5*s,cy),D2D1::Point2F(cx-5*s,cy+10*s),b,2.4f*s);
+        }
+    }
 
     const auto bar = Rect(f.footer);
     float x = bar.left;

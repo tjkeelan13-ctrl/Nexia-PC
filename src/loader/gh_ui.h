@@ -91,6 +91,8 @@ struct GhUiState {
 
     GhCom<ID2D1SolidColorBrush> dashboardInk;
     GhCom<ID2D1LinearGradientBrush> dashboardCaption;
+    std::vector<std::pair<unsigned,GhCom<ID2D1LinearGradientBrush>>> dashboardSurfaces;
+    GhCom<ID2D1RadialGradientBrush> consoleGlow;
     GhCom<IDWriteTextFormat> dashboardFormats[7];
     float dashboardFontScale = 0.f;
     std::wstring dashboardSummaryText, dashboardSummaryFirst, dashboardSummaryRest;
@@ -229,6 +231,8 @@ inline bool GhUiApply(const GhTheme& t)
     g_ghUi.dashboardInk.reset();
     g_ghUi.dashboardSummaryWidth = 0.f;
     g_ghUi.dashboardCaption.reset();
+    g_ghUi.dashboardSurfaces.clear();
+    g_ghUi.consoleGlow.reset();
     g_ghUi.dashboardFontScale = 0.f;
     for (auto& format : g_ghUi.dashboardFormats) format.reset();
     for (int i = 0; i < GH_ROLE_COUNT; ++i) {
@@ -307,6 +311,22 @@ inline bool GhUiApply(const GhTheme& t)
             g_ghUi.dc->CreateLinearGradientBrush(
                 D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(0, g_ghUi.canvasH)),
                 sc.get(), g_ghUi.gradBg.put());
+    }
+
+    if (std::strcmp(t.layout, "nexia-console") == 0) {
+        const auto accent = GhUiColorOf(t,GH_ROLE_ACCENT);
+        auto lit = GhUiColorOf(t,GH_ROLE_BG);
+        lit.r += (accent.r-lit.r)*.12f;
+        lit.g += (accent.g-lit.g)*.12f;
+        lit.b += (accent.b-lit.b)*.12f;
+        D2D1_GRADIENT_STOP stops[] = {{0,lit},{1,D2D1::ColorF(t.bg2,1.f)}};
+        GhCom<ID2D1GradientStopCollection> stopsRef;
+        if (SUCCEEDED(g_ghUi.dc->CreateGradientStopCollection(stops,2,stopsRef.put()))) {
+            const float w = g_ghUi.canvasW, h = g_ghUi.canvasH;
+            g_ghUi.dc->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(
+                D2D1::Point2F(.82f*w,-.10f*h),D2D1::Point2F(),.74f*w,1.02f*h),
+                stopsRef.get(),g_ghUi.consoleGlow.put());
+        }
     }
 
     // A theme's background image. Decoded here, once per apply, rather than at
@@ -590,9 +610,15 @@ struct GhUiFocusPaint {
         if (value <= 0.f) return;
         g_ghUi.dc->GetTransform(&original);
         auto m = original;
-        const float dy = -2.f * g_ghUi.textScale * value;
-        m._31 += dy * original._21;
-        m._32 += dy * original._22;
+        // Cap the enlargement in screen pixels so broad panels stay in their
+        // gutters while a small control can grow enough to recognize on a TV.
+        const float gain = ghuimotion::FocusGrowth(GhUiW(box),GhUiH(box),g_ghUi.textScale,value);
+        const float dx = -gain*(box.left+box.right)*.5f;
+        const float dy = -gain*(box.top+box.bottom)*.5f - 1.5f*g_ghUi.textScale*value;
+        m._11 *= 1.f+gain; m._12 *= 1.f+gain;
+        m._21 *= 1.f+gain; m._22 *= 1.f+gain;
+        m._31 += dx*original._11 + dy*original._21;
+        m._32 += dx*original._12 + dy*original._22;
         g_ghUi.dc->SetTransform(m);
         lifted = true;
     }
@@ -741,9 +767,8 @@ inline void GhUiBeginMotionFrame(const wchar_t* page)
         g_ghUiMotionItems.Begin(g_ghUiMotionClockPin >= 0 ? uint64_t(g_ghUiMotionClockPin) : GetTickCount64(), page);
 }
 
-inline void GhUiBackground(const wchar_t* page = L"")
+inline void GhUiDrawBackground()
 {
-    GhUiBeginMotionFrame(page);
     if (!g_ghUi.dc) return;
     const GhTheme& t = GhThemeCurrent();
     if (t.bgKind == GH_BG_IMAGE && g_ghUi.bgBitmap) {
@@ -761,6 +786,8 @@ inline void GhUiBackground(const wchar_t* page = L"")
             g_ghUi.dc->DrawBitmap(g_ghUi.bgBitmap.get(), D2D1::RectF(x, y, x + w, y + h), 1.f,
                                   D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         }
+    } else if (g_ghUi.consoleGlow && t.bgKind == GH_BG_VGRADIENT) {
+        g_ghUi.dc->FillRectangle(GhUiScreen(),g_ghUi.consoleGlow.get());
     } else if (g_ghUi.gradBg && (t.bgKind == GH_BG_VGRADIENT || t.bgKind == GH_BG_IMAGE)) {
         // No SetStartPoint here either: the brush is built in GhUiApply with
         // the canvas height it will be used at, and GhUiApply runs again if the
@@ -770,6 +797,13 @@ inline void GhUiBackground(const wchar_t* page = L"")
     } else {
         g_ghUi.dc->Clear(GhUiColorOf(t, GH_ROLE_BG));
     }
+
+}
+
+inline void GhUiBackground(const wchar_t* page = L"")
+{
+    GhUiBeginMotionFrame(page);
+    GhUiDrawBackground();
 }
 
 // Dim the page behind a modal.

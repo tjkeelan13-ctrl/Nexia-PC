@@ -92,7 +92,7 @@ inline bool HardwarePhoto(const D2D1_RECT_F& area, float captionTop)
 
 // Crop in source space so wide TV canvases and differently shaped feature tiles
 // retain circular rings and the intended proportions of the controller.
-inline void Cover(const D2D1_RECT_F& area, D2D1_RECT_F source, unsigned fallback)
+inline void Cover(const D2D1_RECT_F& area, D2D1_RECT_F source, unsigned fallback, float opacity = 1.f)
 {
     if (!g_ghUi.dc || GhUiW(area) <= 0 || GhUiH(area) <= 0) return;
     if (auto* image = Atlas()) {
@@ -103,10 +103,10 @@ inline void Cover(const D2D1_RECT_F& area, D2D1_RECT_F source, unsigned fallback
         source.right -= cropX;
         source.top += cropY;
         source.bottom -= cropY;
-        g_ghUi.dc->DrawBitmap(image, area, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, source);
+        g_ghUi.dc->DrawBitmap(image, area, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, source);
     } else {
         GhCom<ID2D1SolidColorBrush> brush;
-        if (SUCCEEDED(g_ghUi.dc->CreateSolidColorBrush(D2D1::ColorF(fallback), brush.put())))
+        if (SUCCEEDED(g_ghUi.dc->CreateSolidColorBrush(D2D1::ColorF(fallback,opacity), brush.put())))
             g_ghUi.dc->FillRectangle(area, brush.get());
     }
 }
@@ -115,7 +115,11 @@ inline void Cover(const D2D1_RECT_F& area, D2D1_RECT_F source, unsigned fallback
 
 inline void GhMetroBackdrop(const D2D1_RECT_F& fullScreen)
 {
-    ghmetroart::Cover(fullScreen, D2D1::RectF(0, 0, 1440, 810), 0xc2e1eb);
+    GhUiDrawBackground();
+    // Keep the original dashboard ribbons behind the navy theme, quiet enough
+    // for TV text. Other installed themes retain their configured backgrounds.
+    if (std::strcmp(GhThemeCurrent().layout,"nexia-console") == 0 && GhThemeCurrent().bgKind != GH_BG_IMAGE)
+        ghmetroart::Cover(fullScreen, D2D1::RectF(0, 0, 1440, 810), 0x1B3449, .075f);
 }
 
 inline void GhMetroFeatureArt(const D2D1_RECT_F& area, bool library = true, float captionTop = 0.f)

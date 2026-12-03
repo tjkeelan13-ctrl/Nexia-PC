@@ -2,28 +2,28 @@
   "schema": "greenhouse.theme/1",
   "id": "nexia-console",
   "name": "Nexia Console",
-  "desc": "Deep ocean blue, steel panels and a lime focus blade for controller navigation.",
+  "desc": "Midnight navy, blue glass tiles and ice-blue controller focus.",
   "layout": "nexia-console",
   "colors": {
-    "bg": "#071421",
-    "panel": "#0D2135",
-    "panelAlt": "#152F46",
-    "edge": "#5A758F",
-    "text": "#EAF3FA",
-    "textDim": "#9EB5C8",
-    "textOnSel": "#F4F9FC",
-    "textOnBg": "#EAF3FA",
-    "textDimOnBg": "#AFC4D5",
-    "accent": "#C5FC57",
-    "selection": "#25445B",
-    "warn": "#FFAC9C"
+    "bg": "#192F43",
+    "panel": "#172A3A",
+    "panelAlt": "#203B51",
+    "edge": "#547188",
+    "text": "#EFF7FF",
+    "textDim": "#B2C5D5",
+    "textOnSel": "#FFFFFF",
+    "textOnBg": "#EFF7FF",
+    "textDimOnBg": "#B4C9DA",
+    "accent": "#77D9FF",
+    "selection": "#245678",
+    "warn": "#FFB29D"
   },
   "font": {
     "families": ["Segoe UI", "Aptos", "Arial", "DejaVu Sans", "Liberation Sans"],
     "sizes": { "title": 56, "item": 33, "small": 25, "log": 22, "key": 21 },
-    "weights": { "title": 700, "item": 600, "small": 400, "key": 700 }
+    "weights": { "title": 600, "item": 500, "small": 400, "key": 700 }
   },
   "metrics": { "radius": 2, "rowH": 84, "rowGap": 10, "gutter": 28, "stroke": 1.2, "safePct": 2 },
-  "background": { "kind": "gradient", "to": "#102B42" },
+  "background": { "kind": "gradient", "to": "#0A1521" },
   "motifs": { "innerEdge": true, "keycaps": true }
 }
