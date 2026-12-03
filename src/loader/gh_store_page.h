@@ -18,6 +18,7 @@ static void LuiBrowseStore(const LauncherItem& it)
     ghstore::Request(it.app);
     int section = 0;
     float scroll = 0.f;
+    bool scrollHint = false;
     WORD prev = 0xffff;
     bool stickReady = false;
     std::unique_ptr<ghstore::Movie> movie;
@@ -73,14 +74,13 @@ static void LuiBrowseStore(const LauncherItem& it)
                                   movie->paused ? L"Resume" : L"Pause");
         else {
             if (count > 1) chrome.addHint(GH_GLYPH_LEFTRIGHT, L"Section");
-            if (section == 0 && data && !data->description.empty()) chrome.addHint(GH_GLYPH_UPDOWN, L"Scroll");
             if (section >= 2) chrome.addHint(GH_GLYPH_A, L"Watch trailer");
         }
-        chrome.addHint(GH_GLYPH_B, L"Back");
         g_lui.dc->BeginDraw();
         ghart::BeginFrame();
-        auto body = GhUiPageChrome(chrome);
         if (movie && movie->HasFrame() && !movie->Failed()) {
+            chrome.addHint(GH_GLYPH_B, L"Back");
+            auto body = GhUiPageChrome(chrome);
             GhUiFill(body, GH_ROLE_BLACK, 0);
             movie->Draw(body);
         } else {
@@ -105,7 +105,7 @@ static void LuiBrowseStore(const LauncherItem& it)
                     L"The media player could not play this trailer. Open the Steam store to watch in the browser.";
                 else copy = L"Opening trailer…";
             }
-            GhUiStoreText(body, it.app, heading.c_str(), copy.c_str(), scroll);
+            GhUiStoreTextPage(chrome, it.app, heading.c_str(), copy.c_str(), scroll, scrollHint, !movie);
         }
         g_lui.dc->EndDraw();
         LuiPresent();
