@@ -251,14 +251,34 @@ void gh_shim_save_credentials(const char* account, unsigned long long steamid, c
     SecureZeroMemory(buf, sizeof(buf));
 }
 
-// Returns true and fills the caller's buffers when a cached credential exists. tokOut is written
-// straight into the caller's buffer for immediate hand-off to SetLoginToken; the caller must scrub it.
-bool gh_shim_load_credentials(char* acctOut, size_t acctSz, unsigned long long* sidOut,
-                              char* tokOut, size_t tokSz) {
+// Read only the complete private record. The owner scrubs this buffer after
+// use, including every failure path. Steam authentication owns its contents.
+static bool gh_read_saved_record(HANDLE h, char (&data)[ghcachedlogin::MaxRecord + 1], ghcachedlogin::Record& record) {
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER length{};
+    DWORD read = 0;
+    const bool ok = GetFileSizeEx(h, &length) && length.QuadPart > 0 &&
+                    length.QuadPart <= ghcachedlogin::MaxRecord &&
+                    ReadFile(h, data, static_cast<DWORD>(length.QuadPart), &read, nullptr) &&
+                    read == length.QuadPart;
+    CloseHandle(h);
+    return ok && ghcachedlogin::Parse(data, read, record);
+}
+
+static bool gh_read_saved_id(const wchar_t* path, uint64_t& id) {
+    char bytes[ghcachedlogin::MaxRecord + 1]{};
+    ghcachedlogin::Record record;
+    const bool ok = gh_read_saved_record(CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr), bytes, record);
+    id = ok ? record.sid : 0;
+    SecureZeroMemory(bytes, sizeof(bytes));
+    return ok;
+}
+
+bool gh_shim_load_credentials(char (&data)[ghcachedlogin::MaxRecord + 1], ghcachedlogin::Record& record) {
 #ifdef GH_SHIM_INERT
-    (void)acctSz; (void)tokSz; return false;
-#endif
-    if (!acctOut || !sidOut || !tokOut) return false;
+    (void)data; (void)record; return false;
+#else
 #ifdef GH_STEAM_LAUNCHER_ACCOUNT
     if (!g_gh_private_login_file) return false;
     HANDLE h = CreateFileW(g_gh_private_login_file, GENERIC_READ, FILE_SHARE_READ, nullptr,
@@ -269,35 +289,8 @@ bool gh_shim_load_credentials(char* acctOut, size_t acctSz, unsigned long long* 
     HANDLE h = CreateFileA(file, GENERIC_READ, FILE_SHARE_READ, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 #endif
-    if (h == INVALID_HANDLE_VALUE) return false;
-    char buf[2048]; DWORD rd = 0;
-    BOOL ok = ReadFile(h, buf, sizeof(buf) - 1, &rd, nullptr);
-    CloseHandle(h);
-    if (!ok || rd == 0) return false;
-    buf[rd] = 0;
-
-    // Split the three lines in place; any malformed field just means "no cached login".
-    bool good = false;
-    char* line[3] = { nullptr, nullptr, nullptr };
-    int nlines = 0;
-    for (char* p = buf; *p && nlines < 3; ) {
-        line[nlines++] = p;
-        char* nl = strchr(p, '\n');
-        if (!nl) break;
-        *nl = 0;
-        p = nl + 1;
-    }
-    if (nlines == 3 && *line[0] && *line[2]) {
-        unsigned long long sid = _strtoui64(line[1], nullptr, 10);
-        if (sid) {
-            strcpy_s(acctOut, acctSz, line[0]);
-            strcpy_s(tokOut, tokSz, line[2]);
-            *sidOut = sid;
-            good = true;
-        }
-    }
-    SecureZeroMemory(buf, sizeof(buf));
-    return good;
+    return gh_read_saved_record(h, data, record);
+#endif
 }
 
 // ---- Lazy engine bring-up --------------------------------------------------
@@ -855,20 +848,19 @@ static void gh_enumerate_owned_games(uint64_t sid) {
 // (saved to gh_cred.txt for next-launch cache); it is never surfaced here.
 static volatile LONG g_gh_login_done = 0;   // 1 once the launcher login attempt has finished
 static LONG g_gh_launch_attempted = 0;
-typedef void (*GhLoginProgress)(void*, int);
 
-static DWORD gh_run_launcher_login(bool cachedOnly, GhLoginProgress progress, void* context) {
+static DWORD gh_run_launcher_login(bool cachedOnly, GhLoginProgress progress, void* context, uint64_t expected = 0) {
 #ifndef GH_DISABLE_ENGINE
+    if (progress) progress(context, static_cast<int>(ghcachedlogin::Stage::StartingEngine));
     gh_log("[gh-shim] launcher login: bringing up engine + anon login");
     int rc = gh_steam_engine_init(/*waitMs=*/60000);
     gh_logf("[gh-shim] launcher login: engine_init -> %d (client_user=%p state=%d)", rc, g_gh_client_user, g_gh_engine_state);
     if (rc == 0) {
         gh_logf("[gh-shim] launcher login: app-context (anon, no track) -> %d",
                 (int)gh_fix_app_context(g_gh_engine_dll, /*track=*/false));
-        if (progress) progress(context, 1);
-        uint64_t real = gh_qr_upgrade(cachedOnly ? 0 : 1800);
+        uint64_t real = gh_qr_upgrade(cachedOnly ? 0 : 1800, progress, context, expected);
         if (real) {
-            if (progress) progress(context, 2);
+            if (progress) progress(context, static_cast<int>(ghcachedlogin::Stage::Preparing));
             gh_acquire_game_interfaces(g_gh_engine_dll);
             gh_logf("[gh-shim] launcher login: app-context (real, no track) -> %d",
                     (int)gh_fix_app_context(g_gh_engine_dll, /*track=*/false));
@@ -880,8 +872,9 @@ static DWORD gh_run_launcher_login(bool cachedOnly, GhLoginProgress progress, vo
             (void)&gh_enumerate_owned_games;
         }
         g_gh_real_steamid = real;
-    }
+    } else if (progress) progress(context, static_cast<int>(ghcachedlogin::Stage::EngineInit));
 #else
+    if (progress) progress(context, static_cast<int>(ghcachedlogin::Stage::EngineInit));
     gh_log("[gh-shim] launcher login: ENGINE DISABLED build — no-op");
 #endif
     InterlockedExchange(&g_gh_login_done, 1);
@@ -897,15 +890,37 @@ extern "C" __declspec(dllexport) int GhRunCachedGameLogin(GhLoginProgress progre
     const size_t size = privateFile ? wcslen(privateFile) : 0;
     const size_t tail = _countof(suffix) - 1;
     if (size < tail + 3 || privateFile[1] != L':' || privateFile[2] != L'\\' ||
-        _wcsicmp(privateFile + size - tail, suffix) != 0) return 0;
+        _wcsicmp(privateFile + size - tail, suffix) != 0) {
+        if (progress) progress(context, static_cast<int>(ghcachedlogin::Stage::LocalRecord));
+        return 0;
+    }
+    // Fail locally before starting the anonymous engine session. A corrected
+    // private record can then retry without a process restart.
+    uint64_t expected = 0;
+#ifdef GH_SHIM_INERT
+    if (progress) progress(context, static_cast<int>(ghcachedlogin::Stage::EngineInit));
+    return 0;
+#endif
+    if (progress) progress(context, static_cast<int>(ghcachedlogin::Stage::Reading));
+    if (!gh_read_saved_id(privateFile, expected)) {
+        if (progress) progress(context, static_cast<int>(ghcachedlogin::Stage::LocalRecord));
+        return 0;
+    }
+    if (InterlockedCompareExchange(&g_gh_launch_attempted, 1, 0) != 0) {
+        // Keep the active worker's thread-local path intact. Only reuse a
+        // completed, already-bound login for the same requested account.
+        if (!InterlockedCompareExchange(&g_gh_login_done, 0, 0) || !g_gh_real_steamid) return 0;
+        if (expected == g_gh_real_steamid) return 1;
+        if (progress) progress(context, static_cast<int>(ghcachedlogin::Stage::AccountMismatch));
+        return 0;
+    }
     g_gh_private_login_file = privateFile;
     struct ResetPath { ~ResetPath() { g_gh_private_login_file = nullptr; } } reset;
 
-    if (InterlockedCompareExchange(&g_gh_launch_attempted, 1, 0) != 0) return 0;
     InterlockedExchange(&g_gh_cached_game_login, 1);
     gh_log_truncate();
     gh_enable_fault_trace();
-    gh_run_launcher_login(true, progress, context);
+    gh_run_launcher_login(true, progress, context, expected);
     if (g_gh_real_steamid) gh_start_presence_heartbeat();
     return g_gh_real_steamid != 0;
 }

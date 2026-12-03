@@ -95,7 +95,10 @@ int main()
     assert(!ghcollect::SteamSetupReport(70, Reason::GuestException, 1, now, true));
     for (auto failure : {Reason::SteamSetupBridgeMissing, Reason::SteamSetupStorage,
                          Reason::SteamSetupCacheContents, Reason::SteamSetupDownload, Reason::SteamSetupIntegrity,
-                         Reason::SteamSetupMemory, Reason::SteamSetupWorker, Reason::SteamSetupBridgeLoad}) {
+                         Reason::SteamSetupMemory, Reason::SteamSetupWorker, Reason::SteamSetupBridgeLoad,
+                         Reason::SteamLoginRuntime, Reason::SteamLoginLocalRecord, Reason::SteamLoginDisconnect,
+                         Reason::SteamLoginConnect, Reason::SteamLoginConfirmation, Reason::SteamLoginAccountMismatch,
+                         Reason::SteamLoginServices, Reason::SteamLoginUnfinished}) {
         const auto issue = ghcollect::SteamSetupReport(70, failure, 1, now, true);
         assert(issue && ghcollect::Reportable(*issue) && issue->title == ghsession::Title::HalfLife);
         assert(issue->phase == ghsession::Phase::Starting && issue->architecture == ghsession::Architecture::Unknown);
@@ -106,26 +109,28 @@ int main()
         invalid.phase = ghsession::Phase::GuestExecution;
         assert(!ghcollect::Reportable(invalid));
     }
-    for (bool automatic : {false, true}) {
-        const auto setup = ghcollect::SteamSetupReport(12345678, Reason::SteamSetupStorage, 1, now, automatic);
-        assert(setup && setup->title == ghsession::Title::Other);
-        CrashOutbox setupBox;
-        std::string journal;
-        const auto persist = [&](const std::string& data) { journal = data; return true; };
-        setupBox.Observe(*setup, trace, id, false);
-        assert(setupBox.View(now).state == DeliveryState::Ready && journal.empty());
-        assert(setupBox.Queue(automatic ? consent : 0, now, false, persist) == automatic);
-        if (!automatic) {
-            assert(journal.empty() && !setupBox.Begin(0, now));
-            assert(setupBox.Queue(0, now, true, persist));
+    for (auto reason : {Reason::SteamSetupStorage, Reason::SteamLoginConfirmation}) {
+        for (bool automatic : {false, true}) {
+            const auto setup = ghcollect::SteamSetupReport(12345678, reason, 1, now, automatic);
+            assert(setup && setup->title == ghsession::Title::Other);
+            CrashOutbox setupBox;
+            std::string journal;
+            const auto persist = [&](const std::string& data) { journal = data; return true; };
+            setupBox.Observe(*setup, trace, id, false);
+            assert(setupBox.View(now).state == DeliveryState::Ready && journal.empty());
+            assert(setupBox.Queue(automatic ? consent : 0, now, false, persist) == automatic);
+            if (!automatic) {
+                assert(journal.empty() && !setupBox.Begin(0, now));
+                assert(setupBox.Queue(0, now, true, persist));
+            }
+            CrashOutbox loaded;
+            assert(loaded.Restore(bytes(journal), automatic ? consent : 0, now));
+            auto ready = loaded.Begin(automatic ? consent : 0, now);
+            assert(ready && ready->id == id && !ready->trace.Size() && !ready->trace.LauncherSite());
+            const auto body = ghcollect::WithTrace(ghsession::ToJson(ready->report), ready->trace);
+            assert(body.find(ghsession::Name(reason, ghsession::ReasonNames)) != body.npos && body.find("events") == body.npos &&
+                   body.find("12345678") == body.npos && body.find("\"exceptionCode\":null") != body.npos);
         }
-        CrashOutbox loaded;
-        assert(loaded.Restore(bytes(journal), automatic ? consent : 0, now));
-        auto ready = loaded.Begin(automatic ? consent : 0, now);
-        assert(ready && ready->id == id && !ready->trace.Size() && !ready->trace.LauncherSite());
-        const auto body = ghcollect::WithTrace(ghsession::ToJson(ready->report), ready->trace);
-        assert(body.find("steam_setup_storage") != body.npos && body.find("events") == body.npos &&
-               body.find("12345678") == body.npos && body.find("\"exceptionCode\":null") != body.npos);
     }
 
     // Simulate process loss between a confirmed launcher fault and journaling the

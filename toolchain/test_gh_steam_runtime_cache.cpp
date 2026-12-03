@@ -1,6 +1,7 @@
 // Source-built Windows fixture. Runtime input consists solely of test strings.
 #define NOMINMAX
 #include "gh_steam_runtime_cache.h"
+#include "../corpus/shims/gh_cached_login_status.h"
 #include <cassert>
 
 int wmain(int argc, wchar_t** argv) {
@@ -192,6 +193,23 @@ int wmain(int argc, wchar_t** argv) {
         assert(login && done && app && !done() && app(nullptr) == 0);
         assert(!login(nullptr, nullptr, L"gh_cred.txt") && !done());
         assert(!login(nullptr, nullptr, L"C:\\unrelated\\gh_cred.txt") && !done());
+        // Deliberately use an isolated directory inside this fixture. A missing
+        // or malformed record is a local failure before any Steam/network call.
+        const auto fakeLocal = root + L"Packages\\Greenhouse.Launcher_mgw46vk3ppz9w\\LocalState\\";
+        assert(ghrepo::MakeDirs(fakeLocal));
+        const auto fakeRecord = fakeLocal + L"gh_cred.txt";
+        std::vector<int> stages;
+        auto progress = [](void* p, int stage) { static_cast<std::vector<int>*>(p)->push_back(stage); };
+        auto localFailure = [&] {
+            stages.clear();
+            assert(!login(progress, &stages, fakeRecord.c_str()) && !done());
+            using ghcachedlogin::Stage;
+            assert((stages == std::vector<int>{static_cast<int>(Stage::Reading), static_cast<int>(Stage::LocalRecord)}));
+        };
+        localFailure();
+        assert(ghrepo::WriteFileAtomic(fakeRecord, "fixture\r\n42junk\r\ninvalid-test-value\r\n"));
+        localFailure();
+        assert(DeleteFileW(fakeRecord.c_str()));
         assert(SetEnvironmentVariableW(L"SteamAppId", L"42") && app(nullptr) == 42);
         assert(FreeLibrary(bridge));
         puts("Bundled Steam bridge keeps sign-in private and uses the selected title");

@@ -80,8 +80,9 @@ static void ghq_write_url(const char* url){ gh_shim_write_qr_url(url); }
 // Cached-credential store, also implemented in steam_api64.cpp (it owns the LocalState path).
 // The token passes through these calls only; it is never logged by either side.
 void gh_shim_save_credentials(const char* account, unsigned long long steamid, const char* token);
-bool gh_shim_load_credentials(char* acctOut, size_t acctSz, unsigned long long* sidOut,
-                              char* tokOut, size_t tokSz);
+#include "gh_cached_login.h"
+using GhLoginProgress = void(*)(void*, int);
+bool gh_shim_load_credentials(char (&data)[ghcachedlogin::MaxRecord + 1], ghcachedlogin::Record& record);
 
 // SEH-isolated: IClientUnifiedMessages = engine vtbl slot [52]. Kept in its own
 // function so gh_qr_upgrade has NO inline __try (an inline __try followed by a
@@ -104,34 +105,48 @@ static void* ghq_get_ium(void* engine){
 //
 // The token is read into a local, handed straight to SetLoginToken, and scrubbed. It is never logged —
 // the login result is sufficient for diagnostics.
-__declspec(noinline) static uint64_t ghq_try_cached_login(void* clientUser, void** cuvt){
-    char acct[128] = {0}; char tok[2048] = {0}; unsigned long long sid = 0;
-    if (!gh_shim_load_credentials(acct, sizeof(acct), &sid, tok, sizeof(tok))) {
-        GH_ENGINE_LOG("GHQR no cached credentials — QR scan required\n");
+__declspec(noinline) static uint64_t ghq_try_cached_login(void* clientUser, void** cuvt,
+                                                        GhLoginProgress progress, void* context, uint64_t expected) {
+    using namespace ghcachedlogin;
+    auto notify = [&](Stage stage) { if (progress) progress(context, static_cast<int>(stage)); };
+    struct PrivateRecord {
+        char data[MaxRecord + 1]{};
+        Record fields;
+        ~PrivateRecord() { SecureZeroMemory(data, sizeof(data)); }
+    } saved;
+    notify(Stage::Reading);
+    if (!gh_shim_load_credentials(saved.data, saved.fields)) {
+        notify(Stage::LocalRecordChanged);
         return 0;
     }
-    GH_ENGINE_LOG("GHQR trying saved sign-in\n");
 
-    ghq_iu_logoff(clientUser);
-    for(int w=0; w<40;  ++w){ if(gh_call_i(clientUser,cuvt[5],"GetLogonState")==0) break; Sleep(100); }
-    int ec = gh_call_i(clientUser,cuvt[8],"EConnect"); (void)ec;
-    for(int w=0; w<100; ++w){ if(gh_call_i(clientUser,cuvt[6],"BConnected")==1) break; Sleep(100); }
-    ghq_iu_set_acct(clientUser, acct, true);
-    ghq_iu_set_token(clientUser, tok, acct);
-    SecureZeroMemory(tok, sizeof(tok));           // scrub before the blocking wait
-    gh_iu_logon(clientUser, sid);
+    if (expected && saved.fields.sid != expected) {
+        notify(Stage::AccountMismatch);
+        return 0;
+    }
 
-    uint64_t got = 0;
-    for(int w=0; w<150; ++w){ if(gh_call_i(clientUser,cuvt[4],"BLoggedOn")==1){ got = gh_iu_getsteamid(clientUser); break; } Sleep(100); }
-    if (got) { GH_ENGINE_LOG("GHQR saved sign-in accepted\n"); return got; }
-
-    // BLoggedOn supplies no rejection reason. A slow or offline CM must not
-    // erase the library provider's saved sign-in.
-    GH_ENGINE_LOG("GHQR saved sign-in did not complete\n");
-    return 0;
+    struct Engine {
+        void* user;
+        void** vt;
+        PrivateRecord& saved;
+        bool LoggedOn() const { return gh_call_i(user, vt[4], "BLoggedOn") == 1; }
+        uint64_t AccountId() const { return gh_iu_getsteamid(user); }
+        void LogOff() const { ghq_iu_logoff(user); }
+        bool Disconnected() const { return gh_call_i(user, vt[5], "GetLogonState") == 0; }
+        void Connect() const { (void)gh_call_i(user, vt[8], "EConnect"); }
+        bool Connected() const { return gh_call_i(user, vt[6], "BConnected") == 1; }
+        void Submit() const {
+            ghq_iu_set_acct(user, saved.fields.account, true);
+            ghq_iu_set_token(user, saved.fields.token, saved.fields.account);
+            SecureZeroMemory(saved.data, sizeof(saved.data));
+            gh_iu_logon(user, saved.fields.sid);
+        }
+        void SleepPoll() const { Sleep(100); }
+    } engine{clientUser, cuvt, saved};
+    return Resume(engine, saved.fields.sid, notify);
 }
 
-__declspec(noinline) static uint64_t gh_qr_upgrade(int runSeconds){
+__declspec(noinline) static uint64_t gh_qr_upgrade(int runSeconds, GhLoginProgress progress = nullptr, void* context = nullptr, uint64_t expected = 0){
 #ifdef GH_STEAM_LAUNCHER_ACCOUNT
     // The signed library add-on owns pairing, including when the player skipped
     // sign-in. A later guest-initiated SteamAPI_Init has no QR screen of its own.
@@ -139,11 +154,14 @@ __declspec(noinline) static uint64_t gh_qr_upgrade(int runSeconds){
 #endif
     void* engine = g_gh_engine;
     void* clientUser = g_gh_client_user;
-    if (!engine || !clientUser) return 0;
+    if (!engine || !clientUser) {
+        if (progress) progress(context, static_cast<int>(ghcachedlogin::Stage::EngineInit));
+        return 0;
+    }
     void** cuvt = *(void***)clientUser;
 
     // Try the stored token first — a successful cache hit skips the QR entirely.
-    uint64_t cached = ghq_try_cached_login(clientUser, cuvt);
+    uint64_t cached = ghq_try_cached_login(clientUser, cuvt, progress, context, expected);
     if (cached || runSeconds == 0) return cached;
 
     void* ium = ghq_get_ium(engine);

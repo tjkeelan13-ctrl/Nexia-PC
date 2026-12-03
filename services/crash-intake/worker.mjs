@@ -21,7 +21,9 @@ const accessFaults = new Set(['access_read', 'access_write', 'access_execute',
   'read_launcher_startup', 'read_launcher_window', 'read_launcher_input', 'read_launcher_graphics',
   'read_launcher_file', 'read_launcher_module', 'read_launcher_api']);
 const steamSetupFailures = new Set(['steam_setup_bridge_missing', 'steam_setup_storage', 'steam_setup_cache_contents',
-  'steam_setup_download', 'steam_setup_integrity', 'steam_setup_memory', 'steam_setup_worker', 'steam_setup_bridge_load']);
+  'steam_setup_download', 'steam_setup_integrity', 'steam_setup_memory', 'steam_setup_worker', 'steam_setup_bridge_load',
+  'steam_login_runtime', 'steam_login_local_record', 'steam_login_disconnect', 'steam_login_connect',
+  'steam_login_confirmation', 'steam_login_account_mismatch', 'steam_login_services', 'steam_login_unfinished']);
 const reasons = new Set(['none', 'title_initialization', 'unreadable_executable', 'invalid_executable',
   'unsupported_image', 'image_allocation', 'image_mapping', 'runtime_failure', 'guest_exception',
   'missing_exit_evidence', ...nativeStops, ...accessFaults, ...steamSetupFailures]);
