@@ -1,22 +1,16 @@
-<h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.png">
-    <img alt="Greenhouse" src="docs/images/logo-light.png" width="360">
-  </picture>
-</h1>
+# Nexia PC
 
-Greenhouse runs unmodified Windows PC games on an Xbox console in Dev Mode.
+Nexia PC runs Windows PC games locally on Xbox Series X in Developer Mode. Browse your library with a controller, install games you own and launch them on the console.
 
-**Website:** [playgreenhouse.app](https://playgreenhouse.app)
+[Signed experimental builds](https://github.com/tjkeelan13-ctrl/Nexia-PC/actions/workflows/nexia-v0.1.yml?query=branch%3Anexia%2Fv1-integration) · [Install and build guide](https://github.com/tjkeelan13-ctrl/Nexia-PC/blob/nexia/v1-integration/BUILD.md) · [Xbox compatibility](https://github.com/tjkeelan13-ctrl/Nexia-PC/blob/nexia/v1-integration/COMPATIBILITY.md) · [Roadmap](https://github.com/tjkeelan13-ctrl/Nexia-PC/blob/nexia/v1-integration/ROADMAP.md)
 
-**Nexia PC fork** · Start with the [v0.1 roadmap](ROADMAP.md),
-[MSIX build and download instructions](BUILD.md), and
-[Xbox Series X qualification status](COMPATIBILITY.md).
-The upstream Greenhouse overview and developer references follow.
+## Original project credits
+
+Nexia PC is a fork of **Greenhouse**, created by **eanjohnson**. Greenhouse supplied the Windows compatibility loader, console launcher, Steam integration, graphics and input implementations, and the original compatibility research. Credit for that work belongs to the upstream author and contributors. The fork keeps their Git history and GPL-2.0-or-later licensing. [Original Greenhouse repository](https://github.com/eanjohnson/greenhouse) · [Upstream contributors](https://github.com/eanjohnson/greenhouse/graphs/contributors) · [Greenhouse website](https://playgreenhouse.app) · [Third-party notices](THIRD-PARTY-NOTICES.md)
 
 It is an ordinary UWP app. It does not modify the console, does not need an exploit
 and does not leave retail mode's protections disabled: Dev Mode is Microsoft's own
-supported way to run your own apps. Inside its app container, Greenhouse maps a
+supported way to run your own apps. Inside its app container, Nexia PC maps a
 game's executable into its own process and supplies the parts of Windows the
 container does not provide.
 
@@ -60,39 +54,13 @@ Honest limits:
   along with every other assumption.
 - Details: [docs/reference/known-limits.md](docs/reference/known-limits.md).
 
-## Requirements
+## Install on Xbox Series X
 
-- An Xbox One, Series S or Series X **in Dev Mode** (requires a Microsoft developer
-  account).
-- **Your own legally owned games.** Greenhouse includes no games and no way to
-  obtain games you do not own.
-- A Linux machine to build on: LLVM (`clang-cl`, `lld-link`), Python 3,
-  `osslsigncode`, the Windows SDK fetched with `xwin`, and `makemsix` built from
-  Microsoft's msix-packaging sources.
-- The Microsoft VC++ runtime and DirectX Shader Compiler DLLs in `corpus/redist/`
-  (downloaded from Microsoft; see [docs/building.md](docs/building.md#corpusredist)).
-- The console and the build machine on the same network.
+1. Enable Developer Mode on your Xbox Series X.
+2. Open a successful experimental build on the integration branch. Download the artifact ending in `x64-experimental-test` and extract the MSIX and matching public test certificate. [GitHub Actions builds](https://github.com/tjkeelan13-ctrl/Nexia-PC/actions/workflows/nexia-v0.1.yml?query=branch%3Anexia%2Fv1-integration)
+3. Install the package through Xbox Device Portal and open **Nexia PC**. The package family and signing subject still identify Greenhouse so the console can recognize an update to an existing install. [Package installation and updates](https://github.com/tjkeelan13-ctrl/Nexia-PC/blob/nexia/v1-integration/BUILD.md)
 
-## Quick start
-
-```
-# 1. Fetch the prerequisites that are not in the repository (Windows SDK,
-#    makemsix, corpus/redist/, the stage directory, your signing key, and the
-#    helpers in $GH_TOOLS): see docs/building.md
-
-# 2. Build, pack and sign, without touching a console
-export GH_TOOLS=<dir with gen_steamdef.py>   # see docs/building.md, known gap
-export GH_XBOX=<console-ip>:11443
-export GH_PFX_PASS=<your signing key passphrase>
-GH_PACK_ONLY=1 GH_BUNDLE_FIRSTPARTY=0 toolchain/iterate-launcher.sh 0.1.0.0 0.0.0.0
-
-# 3. Install artifacts/GreenhouseLauncher.signed.msix through the console's
-#    Device Portal (https://<console-ip>:11443), then start "Greenhouse".
-```
-
-Then sign in to Steam from the launcher by scanning the QR code with the Steam
-mobile app, pick a game you own, and install it. Full instructions:
-[docs/building.md](docs/building.md) and [docs/deploying.md](docs/deploying.md).
+Use your own games and Steam account. The integration branch contains the current experimental source. The pinned baseline branch preserves the original build. [Experimental source](https://github.com/tjkeelan13-ctrl/Nexia-PC/tree/nexia/v1-integration) · [Pinned baseline](https://github.com/tjkeelan13-ctrl/Nexia-PC/tree/nexia/stable-baseline)
 
 ## Documentation
 
@@ -123,7 +91,7 @@ material, credentials, or anything aimed at DRM or anti-cheat.
 
 ## Legal
 
-- Greenhouse is an independent project. It is **not affiliated with, endorsed by or
+- Nexia PC is an independent project. It is **not affiliated with, endorsed by or
   sponsored by Microsoft, Xbox, Valve, Steam**, or any game publisher or developer.
   Product names are trademarks of their owners and are used only to describe
   compatibility.
@@ -131,7 +99,7 @@ material, credentials, or anything aimed at DRM or anti-cheat.
   components that belong to other companies are obtained by the user from the
   vendor, or fetched on the console from the vendor's own servers; they are not
   redistributed here.
-- Greenhouse **does not circumvent DRM or anti-cheat**. Games that depend on such
+- Nexia PC **does not circumvent DRM or anti-cheat**. Games that depend on such
   protection do not run and are listed as such.
 - Use it only with software you have the right to run, and in accordance with the
   agreements that apply to your console and your accounts. You are responsible for
@@ -140,7 +108,7 @@ material, credentials, or anything aimed at DRM or anti-cheat.
 
 ## License
 
-Greenhouse is free software, licensed under the **GNU General Public License, version 2 or (at your option)
+Nexia PC and Greenhouse are free software, licensed under the **GNU General Public License, version 2 or (at your option)
 any later version** (GPL-2.0-or-later). See [LICENSE](LICENSE).
 
 Third-party code in the tree keeps its own licence: the QR code generator
