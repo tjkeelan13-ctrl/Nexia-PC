@@ -1711,10 +1711,10 @@ static void LuiSrcInstalledScan(std::vector<LauncherItem>& out, const std::wstri
         const std::wstring folder = gameDir + sub + L"\\";
         const auto install = ghdl::read_install_marker(folder, app);
         const auto* title = LuiSteamInstallTitle(app);
-        const bool updateBranch = title && !title->previousSteamBranch.empty() &&
-                                  !LuiSteamBranchMatches(folder, *title);
+        const bool trackBranch = title && !title->previousSteamBranch.empty();
+        const bool updateBranch = trackBranch && !LuiSteamBranchMatches(folder, *title);
         std::wstring exe = title ? title->launch : L"";
-        if (exe.empty() || (!updateBranch && install == ghdl::InstallState::Missing && LuiFileSize(folder + exe) < 64))
+        if (exe.empty() || (!trackBranch && install == ghdl::InstallState::Missing && LuiFileSize(folder + exe) < 64))
             exe = LuiPickExe(folder, sub);
         if (exe.empty()) exe = sub + L".exe";
         LauncherItem it;
@@ -1729,13 +1729,16 @@ static void LuiSrcInstalledScan(std::vector<LauncherItem>& out, const std::wstri
             wchar_t fb[48]; swprintf(fb, 48, L"Unnamed game %u", app); it.display = fb;
         }
         DWORD gsz = LuiFileSize(it.guest);
-        if (gsz < 64 && !updateBranch && (!app || install == ghdl::InstallState::Missing)) continue;    // Empty or abandoned folders are not games.
+        if (gsz < 64 && !trackBranch && (!app || install == ghdl::InstallState::Missing)) continue;    // Empty or abandoned folders are not games.
         if (updateBranch) {
             it.sub = L"branch update";
             it.updateBranch = GhUtf8ToW(title->steamBranch);
             it.incomplete = true;
-        } else if (install == ghdl::InstallState::Incomplete || gsz < 64) { it.sub = L"incomplete"; it.incomplete = true; }
-        else it.sub = L"installed";
+        } else if (install == ghdl::InstallState::Incomplete ||
+                   (trackBranch && install != ghdl::InstallState::Complete) || gsz < 64) {
+            it.sub = L"incomplete";
+            it.incomplete = true;
+        } else it.sub = L"installed";
         Diag(std::string("LAUNCHER slot '") + LuiNarrow(it.display) + "' " + LuiNarrow(tag) +
              " folder='" + LuiNarrow(sub) + "' exe='" + LuiNarrow(exe) +
              "' app=" + std::to_string(app) + " sub=" + LuiNarrow(it.sub));
