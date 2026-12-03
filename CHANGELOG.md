@@ -2,6 +2,14 @@
 
 ## Experimental integration builds
 
+- Home and System now form a two-tab dashboard. Move the left stick or D-pad past a tile at either horizontal edge to change tabs. The next board peeks in at the screen edge. Manage, Updates, appearance and diagnostics live under System.
+- The Nexia Console theme uses a shared Steam-inspired navy and blue palette, typography and focus treatment. Tiles enlarge on hover or controller focus and the boards slide between tabs. My games displays original photo-style artwork of a Series X, Series S and controller.
+- Original synthesized sounds distinguish focus, selection, Back and tab changes. Switch them off under System → Settings → Controls → Dashboard sounds.
+- Closing a game page restores the selected title, library drawer, search query and grid position. Removing a game selects a nearby tile. Held buttons and old pointer positions no longer immediately move focus on return.
+- Automatic private reports now include launch checkpoints. Manual **Arm next launch** is disabled while automatic reporting is enabled. A sent Nexia report shows a matching inbox receipt. A separately confirmed upstream submission identifies its own destination.
+- Runtime setup repairs read-only partial files and damaged cached libraries when possible. A failed installation shows the stage that failed and can be retried without an unnecessary Steam process restart. [Steam startup and recovery](docs/steam/sign-in.md)
+
+
 - The bundled Steam provider now builds identically under different checkout paths. CI independently rebuilds and compares the DLL before signing each experimental MSIX. The game-page, controller and Workshop changes shipped in the [0.1.2.19 release](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/v0.1.2.19).
 
 - Install a Steam game from its own page and keep reading or watching trailers while it downloads and verifies. The page shows cumulative disk reads and small rates in B/s or kB/s. Fresh installs can show **Idle** for disk reads while chunks are verified in memory.

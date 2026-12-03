@@ -150,6 +150,8 @@ On 0.1.2.13 a native x86 report confirmed that the game called a missing import 
 
 On 0.1.2.14 a report again reached native x86 guest execution. It identified a missing C runtime (CRT) import. The report contains no function name, exit code or exception code. Testing the signed package found that 232 of 234 declared x86 CRT exports failed to resolve. With the forwarding DLLs rebuilt, the same test resolved all 234 and executed a forwarded function. Half-Life still needs a Series X retest.
 
+The private inbox later received a 0.1.2.18 native x86 Half-Life report with exit code 3 after a frame had been presented. It contains no separate host exception or evidence identifying a keyboard settings action.
+
 After the 0.1.2.18 release, the player reported that Half-Life started on Series X and ran smoothly. Overwriting controller or keyboard bindings in the game still caused a crash. The player also confirmed trailer playback on game pages. They supplied no measured FPS or exact installed package number for this follow-up. Garry’s Mod is joining the next hardware test cycle.
 
 [HL-004](KNOWN_ISSUES.md#hl-004--half-life-session-ended)
@@ -167,7 +169,7 @@ On 0.1.2.13 two opt-in sessions recorded matching x64 read access violations dur
 
 On 0.1.2.14 Nexia closed after the player pressed Play. The inbox received one x64 read access violation (`0xC0000005`) at an instruction inside the launcher and one interrupted x64 session. Both reached guest execution. The reports lack a function name and independent evidence of why the launcher process ended.
 
-The latest private Geometry Dash report reviewed was from 0.1.2.17. It recorded an x64 read access violation inside the launcher during guest execution. The player reported another startup crash after the 0.1.2.18 release. The inbox contained no corresponding 0.1.2.18 terminal report at review time. Neither observation locates the failing function.
+The private inbox received another Geometry Dash report from 0.1.2.18. The x64 guest entered its executable before a read access violation inside the launcher. The record does not identify a specific function or the cause of the separate Steam setup retry. At review time the inbox had no terminal report from 0.1.2.21.
 
 [NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
 

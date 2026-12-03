@@ -230,6 +230,10 @@ fault type together. On 0.1.2.11 the player saw “Game stopped during execution
 The corresponding native x86 report reached guest execution and recorded a generic runtime failure.
 It carried no exit or exception code and did not flag a missing API. Later code distinguishes native setup, wait, dispatch and unreported-thread failures and gives the runner its own wait handle. The 0.1.2.14 hardware report narrows the missing x86 import to the C runtime. The specific function and Xbox retest are pending.
 
+## NXP-STEAM-SETUP-001 — Steam runtime asks to retry setup
+
+**Open on hardware.** A Series X player reported a startup installation retry and failure. The installed version and failing step were not confirmed. The private inbox contained no matching 0.1.2.21 terminal report at review time. The loader can now replace read-only partial files and distinguish a provisioning failure from an account change that requires a fresh process. Runtime download, storage and validation failures still need a console retest.
+
 ## NXP-GD-001
 
 **Open · Launch blocker.** Geometry Dash closed at startup on Series X. An opt-in 0.1.2.11 report identified an x64 access violation during guest execution (`0xC0000005`). The launcher had not recorded a presented frame. No missing API indicator or exit code was present. The report alone cannot identify the faulting component.
