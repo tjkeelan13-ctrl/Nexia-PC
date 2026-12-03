@@ -162,6 +162,9 @@ clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link "${PATHMAP[@]}" \
 # so without this an "exec 0x0 site=...+0x509561" costs a guessing session. Resolve
 # one with: toolchain/ghsym.py <ver> 0x509561   (several RVAs per call is fine).
 ls -l "$OUT/p0_spike_host.$NEW.map" 2>/dev/null || echo "WARN: no link map emitted"
+if [[ ${GH_STAGE_PROFILE:-baseline} == steam-library ]]; then
+  python3 "$GH/toolchain/nexia/launcher-sites.py" "$OUT/p0_spike_host.$NEW.map" "$STAGE/launcher-sites.txt"
+fi
 
 # Bump from what the manifest ACTUALLY says, not from $OLD. $OLD is the version
 # on the CONSOLE (used for the GH_CLEAN uninstall); the manifest can be on a

@@ -123,7 +123,7 @@ public:
                 return false;
             at += ghsession::CheckpointBytes;
             const size_t count = bytes[at++];
-            if (count > Trace::Capacity || end - at < count || !DecodeTrace({reinterpret_cast<const char*>(bytes.data() + at), count}, item.trace))
+            if (count > Trace::MaxEncoded || end - at < count || !DecodeTrace({reinterpret_cast<const char*>(bytes.data() + at), count}, item.trace))
                 return false;
             at += count;
             if (!ghsession::Recent(item.report, now)) continue;

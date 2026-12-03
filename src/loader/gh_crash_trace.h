@@ -12,19 +12,22 @@ namespace ghcollect {
 enum class TraceEvent : uint8_t {
     None, SteamBridgeLoaded, SteamEngineBegin, SteamEngineReturned, GuestRead,
     X86Begin, X86Failed, X86Returned, ImageAllocated, ImageRelocated, ImportsBound,
-    ProtectionsSet, TlsCallbacks, EntryCalled, GuestException, EntryReturned, GuestExit
+    ProtectionsSet, TlsCallbacks, EntryCalled, GuestException, EntryReturned, GuestExit, GlContextDeclined
 };
 
 inline constexpr auto TraceNames = std::to_array<std::string_view>({
     "", "steam_bridge_loaded", "steam_engine_begin", "steam_engine_returned", "guest_read",
     "x86_begin", "x86_failed", "x86_returned", "image_allocated", "image_relocated", "imports_bound",
-    "protections_set", "tls_callbacks", "entry_called", "guest_exception", "entry_returned", "guest_exit"
+    "protections_set", "tls_callbacks", "entry_called", "guest_exception", "entry_returned", "guest_exit", "gl_context_declined"
 });
-static_assert(TraceNames.size() == static_cast<size_t>(TraceEvent::GuestExit) + 1);
+static_assert(TraceNames.size() == static_cast<size_t>(TraceEvent::GlContextDeclined) + 1);
 
 class Trace {
 public:
     static constexpr size_t Capacity = 16;
+    static constexpr size_t MaxEncoded = Capacity + 3;
+    uint16_t LauncherSite() const { return site; }
+    void SetLauncherSite(uint16_t id) { site = id; }
     size_t Size() const { return count; }
     TraceEvent operator[](size_t i) const { return events[i]; }
     bool operator==(const Trace&) const = default;
@@ -42,20 +45,34 @@ public:
 private:
     std::array<TraceEvent, Capacity> events{};
     size_t count = 0;
+    uint16_t site = 0;
 };
 
 inline std::string EncodeTrace(const Trace& trace)
 {
     std::string bytes;
     for (size_t i = 0; i < trace.Size(); ++i) bytes.push_back(static_cast<char>(trace[i]));
+    if (const auto site = trace.LauncherSite()) {
+        bytes.push_back(static_cast<char>(0xff));
+        bytes.push_back(static_cast<char>(site & 255));
+        bytes.push_back(static_cast<char>(site >> 8));
+    }
     return bytes;
 }
 
 inline bool DecodeTrace(std::string_view bytes, Trace& result)
 {
     result = {};
-    if (bytes.size() > Trace::Capacity) return false;
+    if (bytes.size() > Trace::MaxEncoded) return false;
     Trace parsed;
+    if (bytes.size() >= 3 && static_cast<unsigned char>(bytes[bytes.size()-3]) == 0xff) {
+        const auto end = reinterpret_cast<const uint8_t*>(bytes.data()+bytes.size());
+        const auto site = uint16_t(end[-2] | (uint16_t(end[-1]) << 8));
+        if (!site) return false;
+        parsed.SetLauncherSite(site);
+        bytes.remove_suffix(3);
+    }
+    if (bytes.size() > Trace::Capacity) return false;
     for (const unsigned char value : bytes) {
         if (!value || value >= TraceNames.size() ||
             (parsed.Size() && parsed[parsed.Size()-1] == static_cast<TraceEvent>(value))) return false;
@@ -69,16 +86,21 @@ inline bool DecodeTrace(std::string_view bytes, Trace& result)
 // previous process can have a valid report without an associated trace.
 inline std::string WithTrace(std::string body, const Trace& trace)
 {
-    if (!trace.Size()) return body;
+    if (!trace.Size() && !trace.LauncherSite()) return body;
     const auto end = body.find_last_not_of(" \t\r\n");
     if (end == std::string::npos || body[end] != '}') return {};
     body.resize(end);
     body += ",\"events\":[";
-    for (size_t i = 0; i < trace.Size(); ++i) {
-        if (i) body += ',';
+    const size_t first = trace.LauncherSite() && trace.Size() == Trace::Capacity ? 1 : 0;
+    for (size_t i = first; i < trace.Size(); ++i) {
+        if (i != first) body += ',';
         body += '"';
         body += TraceNames[static_cast<size_t>(trace[i])];
         body += '"';
+    }
+    if (const auto site = trace.LauncherSite()) {
+        if (trace.Size()) body += ',';
+        body += "{\"launcherSite\":" + std::to_string(site) + '}';
     }
     body += "]}\n";
     return body;
@@ -107,6 +129,12 @@ public:
         if (!worker || worker != Active()) return;
         std::unique_lock lock(mutex, std::try_to_lock);
         if (lock && worker == Active() && worker == generation) trace.Add(event);
+    }
+    void RecordLauncherSite(uint64_t worker, uint16_t site) noexcept
+    {
+        if (!site || !worker || worker != Active()) return;
+        std::unique_lock lock(mutex, std::try_to_lock);
+        if (lock && worker == Active() && worker == generation) trace.SetLauncherSite(site);
     }
     Trace Snapshot(uint64_t run) noexcept
     {
