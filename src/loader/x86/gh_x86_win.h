@@ -2852,16 +2852,15 @@ struct Machine {
     // Resolves one import of a mapped guest DLL: another guest DLL's export
     // first, then a bed. Returns a guest-callable address either way.
     uint32_t resolve_for_module(const std::string& dll, const std::string& name,
-                                const std::string& raw = std::string())
+                                const Pe32Import& import)
     {
         if (GuestDll* d = dll_by_name(dll)) {
             // The exact name first: a guest DLL exports what its importer asked
             // for, and undecorate() turns msvcrt's _initterm into "initterm" --
             // SDL2's TLS callback called that and found no such export.
-            if (!raw.empty() && raw != name)
-                if (uint32_t a = export_addr(*d, raw, 0)) return a;
-            uint32_t a = export_addr(*d, name, 0);
-            if (a) return a;
+            if (uint32_t addr = export_addr(*d, import.name, import.ordinal)) return addr;
+            if (!import.name.empty() && import.name != name)
+                if (uint32_t addr = export_addr(*d, name, 0)) return addr;
         }
         const HostFn* fn = registry.find(dll, name);
         // A slot is minted even when nothing implements the name, so calling it
@@ -2884,7 +2883,21 @@ struct Machine {
                 std::string fdll = e.forward.substr(0, dot) + ".dll";
                 for (auto& c : fdll) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
                 std::string fsym = e.forward.substr(dot + 1);
-                if (GuestDll* nd = dll_by_name(fdll)) return export_addr(*nd, fsym, 0, depth + 1);
+                if (fsym.empty()) return 0;
+                if (fsym.front() == '#') {
+                    if (fsym.size() == 1) return 0;
+                    uint32_t number = 0;
+                    for (const char digit : std::string_view(fsym).substr(1)) {
+                        if (digit < '0' || digit > '9') return 0;
+                        number = number * 10 + (digit - '0');
+                        if (number > 65535) return 0;
+                    }
+                    if (GuestDll* nd = dll_by_name(fdll))
+                        return export_addr(*nd, {}, static_cast<uint16_t>(number), depth + 1);
+                    fsym = ordinal_name(fdll, number);
+                } else if (GuestDll* nd = dll_by_name(fdll)) {
+                    return export_addr(*nd, fsym, 0, depth + 1);
+                }
                 const HostFn* fn = registry.find(fdll, fsym);
                 return fn ? make_thunk(fdll, fsym, fn) : 0;
             }
@@ -2967,7 +2980,7 @@ struct Machine {
                 std::wstring dep = resolve_dll_path(std::wstring(idll.begin(), idll.end()), dir_of(path));
                 if (!dep.empty()) load_guest_dll(dep, depth + 1);
             }
-            uint32_t addr = resolve_for_module(idll, iname, imp.name);
+            uint32_t addr = resolve_for_module(idll, iname, imp);
             if (dll_by_name(idll)) from_guest++;
             if (addr && imp.iat_rva && (uint64_t)imp.iat_rva + 4 <= mod.info.image_size)
                 std::memcpy((void*)(uintptr_t)(mod.base + imp.iat_rva), &addr, 4);

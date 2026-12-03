@@ -32,5 +32,26 @@ int main()
     assert(!machine.dispatch_hostcall(&reason) && reason == ghx86::Machine::CallFailure::PointerWidth);
     api.returns_pointer = false;
     assert(machine.dispatch_hostcall(&reason));
-    puts("native dispatch classifications passed");
+    auto& library = machine.dlls.emplace_back();
+    library.name = "fixture.dll";
+    library.base = 0x10000;
+    library.exports.push_back({"", 0x2410, 42, ""});
+    library.exports.push_back({"_Fixture", 0x3700, 43, ""});
+    ghx86::Pe32Import dependency{};
+    dependency.ordinal = 42;
+    assert(machine.resolve_for_module("fixture.dll", "#42", dependency) == 0x12410);
+    dependency.name = "_Fixture";
+    assert(machine.resolve_for_module("fixture.dll", "Fixture", dependency) == 0x13700);
+    auto& forwarder = machine.dlls.emplace_back();
+    forwarder.exports.push_back({"Ordinal", 0, 15, "FIXTURE.#42"});
+    forwarder.exports.push_back({"Named", 0, 16, "FIXTURE._Fixture"});
+    forwarder.exports.push_back({"Missing", 0, 17, "FIXTURE.#99"});
+    forwarder.exports.push_back({"Bad", 0, 18, "FIXTURE.#65536"});
+    forwarder.exports.push_back({"Mixed", 0, 19, "FIXTURE.#42a"});
+    assert(machine.export_addr(forwarder, "Ordinal", 0) == 0x12410);
+    assert(machine.export_addr(forwarder, "Named", 0) == 0x13700);
+    assert(machine.export_addr(forwarder, "Missing", 0) == 0);
+    assert(machine.export_addr(forwarder, "Bad", 0) == 0);
+    assert(machine.export_addr(forwarder, "Mixed", 0) == 0);
+    puts("native dispatch classifications and guest ordinal resolution passed");
 }

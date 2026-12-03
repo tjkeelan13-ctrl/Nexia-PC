@@ -4612,6 +4612,8 @@ inline void RegisterStdBeds(Machine& m)
     GH_X86_BED(R, "kernel32.dll", "GetProcAddress", 8,
         [](Machine& m, const uint32_t* a) -> uint64_t {
             if ((a[1] & 0xFFFF0000u) == 0) {                // imported by ordinal
+                if (Machine::GuestDll* d = m.dll_by_base(a[0]))
+                    return m.export_addr(*d, {}, static_cast<uint16_t>(a[1]));
                 log_capped("gpa#" + std::to_string(a[1]),
                            "X86 GetProcAddress(ordinal #" + std::to_string(a[1]) + ") unsupported");
                 return 0;
