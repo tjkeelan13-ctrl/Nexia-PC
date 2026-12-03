@@ -3,6 +3,7 @@
 ## Experimental integration builds
 
 - Owned Steam games now have one scrolling page for the artwork, playtime, primary action, description, reviews and available trailers. The controller returns from trailer playback to the same position on the page.
+- The experimental launcher can restore a valid Steam session after reinstall on the same console, Windows user and package identity when protected storage is available. Confirmed sign-out clears the recovery copy. [Steam account storage](docs/steam/sign-in.md)
 - The MSIX includes Nexia's Steam game bridge. Play reuses verified runtime files from the development volume, or downloads the three pinned libraries directly from Valve. Game sign-in shows its current step and accepts **B** to return to the library. A timeout preserves the saved account.
 - Rebuilt the 32-bit C runtime forwarders. On the previous signed payload 232 of 234 exports failed the loader's lookup. All 234 resolve with the correction. The x64 crash observer also handles unreadable instruction bytes safely, and the launcher records terminal game outcomes before teardown. [Console reports](COMPATIBILITY.md#half-life-session-end-report)
 
