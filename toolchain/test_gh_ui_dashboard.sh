@@ -12,3 +12,7 @@ trap 'rm -rf "$out"' EXIT
   "$here/test_gh_ui_dashboard.cpp" -o "$out/test-nexia"
 "$out/test-nexia"
 echo "Dashboard navigation, status and labels: passed"
+"${CXX:-g++}" -std=c++20 -Wall -Wextra -Werror -pedantic \
+  "$here/test_gh_library_focus.cpp" -o "$out/test-library-focus"
+"$out/test-library-focus"
+echo "Library focus restoration and held controls: passed"

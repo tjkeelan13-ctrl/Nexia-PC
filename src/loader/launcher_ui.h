@@ -101,6 +101,7 @@ static bool LuiDiagnosticsAvailable() noexcept
 #include "gh_background_download.h"
 #include "../../corpus/downloader/cm_install_marker.h"
 #include "gh_download_speeds.h"
+#include "gh_library_focus.h"
 #include "gh_steam_library_source.h"
 #include "gh_steam_game_login.h"
 #include "gh_ui_layout.h"
@@ -3798,7 +3799,9 @@ static void LauncherMods(const GhTitle& title)
         txt = mode;
         g_pickQuery = init;
         g_pickQueryChanged = false;
-        { std::lock_guard<std::mutex> lk(g_pickKbMu); g_pickKbChars.clear(); g_pickKbBack = 0; g_pickKbClear = false; }
+        { std::lock_guard<std::mutex> lk(g_pickKbMu); g_pickKbChars.clear();
+            g_pickKbBack = 0;
+            g_pickKbClear = false; }
         PickerOskShow();
     };
     auto commit = [&] {
@@ -9450,19 +9453,28 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     LuiWallState ws;
     bool titleOpen = false;
     LuiTitleView titleView;
-    bool titleFromDashboard = false;
+    ghlibrary::PageOrigin titleOrigin;
     bool uninstallAsk = false;
     LauncherItem uninstallIt;
     bool verifyAsk = false;
     LauncherItem verifyIt;
 
-    auto closeTitle = [&]() {
-        titleOpen = false;
-        titleView = {};
-        if (!titleFromDashboard) return;
-        titleFromDashboard = false;
-        showDashboard = true;
-        dashboardInput.Reset();
+    ghlibrary::ReleaseHeld pageInput;
+    auto rawPad = []() -> ghinput::PadSample {
+        std::lock_guard<std::mutex> lock(g_padMutex);
+        return {g_padState.wButtons, g_padState.sThumbLX, g_padState.sThumbLY, g_padConnected || g_synSticky};
+    };
+    auto transition = [&]() {
+        pageInput.Capture(rawPad());
+        prev = 0;
+        lastNav = GetTickCount();
+        g_ghUiPointerX = g_ghUiPointerY = -1.f;
+    };
+    auto openTitle = [&](bool fromDashboard) {
+        titleOrigin = ghlibrary::PageOrigin::Open(items, sel, ws.drawer, g_pickQuery, fromDashboard);
+        titleOpen = true;
+        if (!fromDashboard) LuiDashboardSound(ghdashsound::Cue::Select);
+        transition();
     };
 
     auto applyFilter = [&]() {
@@ -9483,12 +9495,35 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             if (!g_pickQuery.empty() && !LuiContainsI(it.display, g_pickQuery)) continue;
             items.push_back(it);
         }
-        if (items.empty()) { sel = 0; closeTitle(); }
-        else sel = std::clamp(sel, 0, (int)items.size() - 1);
+        sel = items.empty() ? 0 : std::clamp(sel, 0, int(items.size())-1);
+    };
+
+    auto closeTitle = [&]() {
+        if (!titleOpen) return;
+        titleOpen = false;
+        titleView = {};
+        // Mods and other subpages share the OSK. Restore the library's filter
+        // before locating the game (its position or install state may differ).
+        {
+            std::lock_guard<std::mutex> lock(g_pickKbMu);
+            g_pickKbChars.clear(); g_pickKbBack = 0; g_pickKbClear = false;
+        }
+        ws.inDrawers = false;
+        sel = titleOrigin.Return(items, ws.drawer, g_pickQuery, applyFilter);
+        g_pickQueryChanged = false;
+        g_pickSelStart = g_pickSelEnd = int(g_pickQuery.size());
+        if (titleOrigin.home) {
+            showDashboard = true;
+            dashboardInput.Reset();
+            metroShoulders = 0xffff;
+        }
+        LuiDashboardSound(ghdashsound::Cue::Back);
+        transition();
     };
 
     auto rebuild = [&]() {
-        if (titleFromDashboard) closeTitle();
+        const auto selected = titleOpen ? titleOrigin.game : ghlibrary::Focus::Capture(items, sel);
+        if (titleOpen) { ws.drawer = titleOrigin.drawer; g_pickQuery = titleOrigin.query; }
         all = LuiEnumerate();
         if (LuiDashboardEnabled()) {
             dashboardRecent = -1;
@@ -9506,8 +9541,10 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             metro.SetRecent(dashboardRecent >= 0);
             dashboardRecentDetail = dashboardRecent >= 0 ? LuiPlayLine(all[dashboardRecent]) : std::wstring{};
         }
-        sel = 0; prev = 0xFFFF;
         applyFilter();
+        const int exact = selected.Find(items);
+        sel = exact >= 0 ? exact : selected.Neighbour(items);
+        if (titleOpen && exact < 0) closeTitle();
         LuiRemoteMirror(all);           // §66: what a phone sees
     };
     auto download = [&](LauncherItem it, LuiAcquireMode mode) {
@@ -9517,7 +9554,10 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             it.acq->acquire(it, mode);
         } else if (result == LuiStartDl::Started || result == LuiStartDl::Busy) {
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-            if (titleView.Attach(items[sel], it.app)) { titleOpen = true; return; }
+            if (titleView.Attach(items[sel], it.app)) {
+                if (!titleOpen) openTitle(false);
+                return;
+            }
 #else
             LuiShowTransfer(it.app);
 #endif
@@ -9781,25 +9821,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             continue;
         }
 #endif
-        if (!titleOpen && !uninstallAsk && !verifyAsk && g_webLibDirty.exchange(false)) {
-            const auto* selected = sel >= 0 && sel < (int)items.size() ? &items[sel] : nullptr;
-            const uint32_t app = selected ? selected->app : 0;
-            const std::wstring guest = selected ? selected->guest : std::wstring();
-            const int previousIndex = sel;
-            rebuild();
-            if (!items.empty()) sel = std::clamp(previousIndex, 0, (int)items.size() - 1);
-            // Queued games share an empty executable path. Their Steam app ID
-            // stays stable when an install finishes and its executable appears.
-            for (int i = 0; i < (int)items.size(); ++i) {
-                if (app && items[i].app == app) {
-                    sel = i;
-                    if (guest.empty() || items[i].guest == guest) break;
-                } else if (!app && !guest.empty() && items[i].guest == guest) {
-                    sel = i;
-                    break;
-                }
-            }
-        }
+        if (!titleOpen && !uninstallAsk && !verifyAsk && g_webLibDirty.exchange(false)) rebuild();
         {
             std::string rid;
             { std::lock_guard<std::mutex> lk(g_webLaunchMu);
@@ -9829,12 +9851,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         }
 
         if (showDashboard) {
-            ghinput::PadSample pad;
-            {
-                std::lock_guard<std::mutex> lk(g_padMutex);
-                pad = {g_padState.wButtons, g_padState.sThumbLX, g_padState.sThumbLY,
-                       g_padConnected || g_synSticky};
-            }
+            const auto pad = pageInput.Read(rawPad());
             const auto input = dashboardInput.Poll(pad, ghinput::MenuBindings{}, GetTickCount());
             const bool mosaic = GhDashboardSteelTheme();
             const WORD shoulders = pad.buttons & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER);
@@ -9880,7 +9897,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                         for (int i = 0; i < (int)items.size(); ++i) {
                             if (items[i].guest != recent.guest || items[i].app != recent.app) continue;
                             sel = i;
-                            titleOpen = titleFromDashboard = true;
+                            openTitle(true);
                             break;
                         }
                     }
@@ -9956,15 +9973,19 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             g_pickSelStart = g_pickSelEnd = (int)g_pickQuery.size();
             if (g_pickOskOpen) PickerOskNotifyText();
         }
-        if (qdirty) { sel = 0; applyFilter(); }
+        if (titleOpen) {
+            // A physical key or returning subpage must not change the game
+            // underneath an open details page.
+            if (g_pickQuery != titleOrigin.query) {
+                g_pickQuery = titleOrigin.query;
+                g_pickSelStart = g_pickSelEnd = int(g_pickQuery.size());
+            }
+        } else if (qdirty) { sel = 0; applyFilter(); }
 
-        WORD b, ly_hi = 0, ly_lo = 0, lx_hi = 0, lx_lo = 0;
-        { std::lock_guard<std::mutex> lk(g_padMutex);
-          b = g_padState.wButtons;
-          if (g_padState.sThumbLY >  16000) ly_hi = 1;
-          if (g_padState.sThumbLY < -16000) ly_lo = 1;
-          if (g_padState.sThumbLX >  16000) lx_hi = 1;
-          if (g_padState.sThumbLX < -16000) lx_lo = 1; }
+        const auto pad = pageInput.Read(rawPad());
+        const WORD b = pad.buttons;
+        const bool ly_hi = pad.leftY > 16000, ly_lo = pad.leftY < -16000;
+        const bool lx_hi = pad.leftX > 16000, lx_lo = pad.leftX < -16000;
         // Treat left-stick as d-pad, with a simple repeat throttle.
         // Vertical = 1 row; horizontal = jump 5 (faster scrub of a long library).
         WORD synth = b;
@@ -10035,6 +10056,8 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         const bool navDown  = (pressed & XINPUT_GAMEPAD_DPAD_DOWN)  || (ly_lo && navGate);
         const bool navLeft  = (pressed & XINPUT_GAMEPAD_DPAD_LEFT)  || (lx_lo && navGate);
         const bool navRight = (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) || (lx_hi && navGate);
+        const int priorSelection = sel, priorDrawer = ws.drawer;
+        const bool inDrawers = ws.inDrawers;
         if (titleOpen) {
 #ifdef GH_PACKAGED_STEAM_LIBRARY
             if (!g_pickOskOpen) {
@@ -10093,7 +10116,10 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             }
             if (navRight) jump(cols > 1 ? +1 : +5);
         }
-        if (pressed & XINPUT_GAMEPAD_Y) {
+        if (priorDrawer != ws.drawer) LuiDashboardSound(ghdashsound::Cue::Tab);
+        else if (sel != priorSelection || inDrawers != ws.inDrawers) LuiDashboardSound(ghdashsound::Cue::Focus);
+
+        if (!titleOpen && (pressed & XINPUT_GAMEPAD_Y)) {
             if (g_pickOskOpen) PickerOskHide();
             else PickerOskShow();
         }
@@ -10101,18 +10127,23 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             if (g_pickOskOpen) PickerOskHide();
             else if (titleOpen) {
                 closeTitle();
-                if (showDashboard) continue;
-            }
-            else if (ws.inDrawers) ws.inDrawers = false;
-            else if (!g_pickQuery.empty()) {
+                continue;
+            } else if (ws.inDrawers) {
+                ws.inDrawers = false;
+                LuiDashboardSound(ghdashsound::Cue::Back);
+            } else if (!g_pickQuery.empty()) {
                 g_pickQuery.clear();
                 g_pickSelStart = g_pickSelEnd = 0;
                 sel = 0; applyFilter();
+                LuiDashboardSound(ghdashsound::Cue::Back);
             } else if (LuiDashboardEnabled()) {
                 showDashboard = true;
                 dashboardInput.Reset();
-                continue;
+                metroShoulders = 0xffff;
+                LuiDashboardSound(ghdashsound::Cue::Back);
             }
+            transition();
+            continue;
         }
         // Snapshot the selected game before confirming. Revalidate its managed
         // install and transfer ownership at the moment of deletion.
@@ -10169,6 +10200,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         }
         if ((pressed & XINPUT_GAMEPAD_A) && ws.inDrawers) {
             ws.inDrawers = false;       // this drawer it is; back to the wall
+            LuiDashboardSound(ghdashsound::Cue::Select);
         } else if ((pressed & XINPUT_GAMEPAD_A) && !titleOpen) {
             // A on the wall OPENS the title; it does not act on it. One press
             // to see what a cover is, a second to play it -- which is the whole
@@ -10183,7 +10215,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                     continue;
 #endif
                 }
-                titleOpen = true;
+                openTitle(false);
                 Diag("LAUNCHER open [" + std::to_string(sel) + "] '" +
                      LuiNarrow(items[sel].display) + "' app=" + std::to_string(items[sel].app));
             }
@@ -10203,11 +10235,9 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 continue;
             }
             if (g_webLibDirty.exchange(false)) {
-                const auto app = it.app;
+                // Re-read the selected game before acting on a changed model.
+                // If it has left this drawer, return to the neighbouring game.
                 rebuild();
-                closeTitle(); // model may have moved from Not installed to Installed
-                if (app) for (int i = 0; i < (int)items.size(); ++i)
-                    if (items[i].app == app) { sel = i; titleOpen = true; break; }
                 continue;
             }
             if (it.kind == LauncherItem::kAcquire) {
