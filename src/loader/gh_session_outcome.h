@@ -126,15 +126,20 @@ inline Result Finish(Result result, bool userQuit, bool crashed, bool didExit, u
     return result;
 }
 
-inline std::string ToJson(const Result& result)
+inline std::string VersionString(uint64_t packageVersion)
 {
     std::string version;
     for (const unsigned shift : {48u, 32u, 16u, 0u}) {
         if (!version.empty()) version += '.';
-        version += std::to_string((result.packageVersion >> shift) & 0xffffu);
+        version += std::to_string((packageVersion >> shift) & 0xffffu);
     }
+    return version;
+}
+
+inline std::string ToJson(const Result& result)
+{
     std::string json = R"({"schema":"nexia.session-outcome/1","packageVersion":")";
-    json += version;
+    json += VersionString(result.packageVersion);
     const auto field = [&json](std::string_view key, std::string_view value) {
         json += "\",\"";
         json += key;

@@ -1,0 +1,163 @@
+// Exercise the production capture sender with a fake clock, local marker and
+// controllably slow transport. No requests leave this process.
+#include "gh_launch_capture.h"
+#include <cassert>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <utility>
+
+using ULONG = unsigned long;
+struct FILETIME { uint32_t dwLowDateTime, dwHighDateTime; };
+static uint64_t clockSeconds = 10000;
+static void GetSystemTimeAsFileTime(FILETIME* ft) {
+    const auto n = clockSeconds * 10000000;
+    *ft = {uint32_t(n), uint32_t(n >> 32)};
+}
+constexpr wchar_t kLocalState[] = L"fixture/";
+static std::optional<std::string> marker;
+static bool writable = true;
+static bool DeleteFileW(const wchar_t*) {
+    if (!marker || !writable) return false;
+    marker.reset();
+    return true;
+}
+constexpr int ERROR_FILE_NOT_FOUND = 2;
+static int GetLastError() { return marker ? 5 : ERROR_FILE_NOT_FOUND; }
+namespace ghrepo {
+bool ReadFileAll(const std::wstring&, std::vector<uint8_t>& out, size_t limit) {
+    if (!marker || marker->size() > limit) return false;
+    out.assign(marker->begin(), marker->end());
+    return true;
+}
+bool WriteFileAtomic(const std::wstring&, const std::string& value) {
+    if (!writable) return false;
+    marker = value;
+    return true;
+}
+}
+constexpr int BCRYPT_USE_SYSTEM_PREFERRED_RNG = 2;
+static uint8_t generated = 0;
+static int BCryptGenRandom(void*, uint8_t* out, ULONG size, int) {
+    std::memset(out, ++generated, size);
+    return 0;
+}
+static uint32_t g_launcherSelectedApp = 70;
+static uint64_t GhOwnPackageVersion() { return (uint64_t{1} << 32) | (2 << 16) | 18; }
+
+namespace ghcollect {
+std::mutex gate;
+std::condition_variable ready;
+std::vector<std::string> bodies;
+bool blockTransport = false;
+unsigned begun = 0;
+int reply = 204;
+struct Response { int status; };
+Response PostPrivate(std::wstring_view path, std::string_view body, std::string_view id,
+                     bool (*allowed)(uint64_t) noexcept, uint64_t permission) {
+    std::unique_lock lock(gate);
+    assert(path == L"/v1/checkpoints" && id.empty());
+    ++begun;
+    ready.notify_all();
+    assert(ready.wait_for(lock, std::chrono::seconds(3), [] { return !blockTransport; }));
+    if (!allowed(permission)) return {0};
+    bodies.emplace_back(body);
+    return {reply};
+}
+}
+#include "gh_launch_capture_io.h"
+
+static void waitForIdle()
+{
+    for (unsigned n = 0; n < 1000; ++n) {
+        {
+            const std::lock_guard lock(g_luiCaptureMutex);
+            if (!g_luiCaptureRun || !g_luiCaptureRun->worker) return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    assert(false && "capture sender did not finish");
+}
+static void waitForAttempt(unsigned count)
+{
+    std::unique_lock lock(ghcollect::gate);
+    assert(ghcollect::ready.wait_for(lock, std::chrono::seconds(3), [&] {return ghcollect::begun >= count;}));
+}
+
+int main()
+{
+    using ghcapture::Status;
+    using ghsession::Phase;
+    using ghsession::Architecture;
+    assert(ghcapture::ArmTime("nexia.capture-next/1\n10000\n", 10001) == 10000);
+    assert(!ghcapture::ArmTime("nexia.capture-next/1\n10000\n", 9999));
+    assert(!ghcapture::ArmTime("nexia.capture-next/1\n10000\n", 10000 + ghcapture::armLifetime));
+    assert(!ghcapture::ArmTime("nexia.capture-next/1\n10000\n42\n", 10001));
+    assert(!ghcapture::ArmTime("nexia.capture-next/1\nxx\n", 10001));
+    assert(!LuiBeginLaunchCapture() && !LuiCaptureCanRetry());
+    assert(LuiLaunchCaptureArm(true) && marker);
+    { const std::lock_guard lock(g_luiCaptureMutex); g_luiCaptureArmTime = 0; }
+    LuiLoadLaunchCapture(); // a title-specific host restart before guest handoff
+    assert(LuiLaunchCaptureStatus() == Status::Armed);
+    assert(LuiLaunchCaptureArm(false) && !marker && !LuiBeginLaunchCapture());
+
+    assert(LuiLaunchCaptureArm(true));
+    { const std::lock_guard lock(ghcollect::gate); ghcollect::blockTransport = true; }
+    assert(LuiBeginLaunchCapture() && !marker && LuiCaptureCanRetry());
+    waitForAttempt(1);
+    assert(LuiLaunchCaptureStatus() == Status::Sending);
+    LuiCapturePhase(Phase::MappingImage, Architecture::X64); // not shareable
+    LuiCapturePhase(Phase::GuestExecution, Architecture::X64);
+    LuiCapturePhase(Phase::FramePresented, Architecture::X64);
+    LuiCapturePhase(Phase::GuestExecution, Architecture::X86Native); // older phase ignored
+    { const std::lock_guard lock(ghcollect::gate); ghcollect::blockTransport = false; }
+    ghcollect::ready.notify_all();
+    waitForIdle();
+    assert(LuiLaunchCaptureStatus() == Status::Confirmed && ghcollect::bodies.size() == 2);
+    const std::string open =
+        R"({"schema":"nexia.launch-checkpoint/1","run":"01010101010101010101010101010101","packageVersion":"0.1.2.18","title":"half-life","phase":"starting","architecture":"unknown","event":"open"})";
+    assert(ghcollect::bodies[0] == open);
+    assert(ghcollect::bodies[1].find(R"("phase":"frame_presented","architecture":"x64")") != std::string::npos);
+    assert(LuiFinishLaunchCapture(false)); // leave last-known phase after a failed reproduction
+    assert(!LuiFinishLaunchCapture(false) && !LuiCaptureCanRetry());
+    assert(!LuiBeginLaunchCapture() && ghcollect::bodies.size() == 2); // never track the next play
+
+    assert(LuiLaunchCaptureArm(true));
+    ghcollect::reply = 200;
+    assert(LuiBeginLaunchCapture());
+    waitForIdle();
+    assert(LuiLaunchCaptureStatus() == Status::Failed); // only a committed 204 counts
+    ghcollect::reply = 204;
+    LuiRetryCapture();
+    waitForIdle();
+    assert(LuiLaunchCaptureStatus() == Status::Confirmed);
+    assert(ghcollect::bodies[2] == ghcollect::bodies[3] && ghcollect::bodies[2] != open);
+
+    // Cancel while a phase waits for its network request. The sender skips that
+    // open, then erases server-side data with the original run's close capability.
+    { const std::lock_guard lock(ghcollect::gate); ghcollect::blockTransport = true; }
+    LuiCapturePhase(Phase::GuestExecution, Architecture::X86Native);
+    waitForAttempt(5);
+    assert(LuiFinishLaunchCapture(true));
+    { const std::lock_guard lock(ghcollect::gate); ghcollect::blockTransport = false; }
+    ghcollect::ready.notify_all();
+    waitForIdle();
+    assert(LuiLaunchCaptureStatus() == Status::Off && ghcollect::bodies.size() == 5);
+    assert(ghcollect::bodies.back().ends_with(R"("event":"close"})"));
+    assert(ghcollect::bodies.back().find("02020202020202020202020202020202") != std::string::npos);
+
+    assert(LuiLaunchCaptureArm(true));
+    writable = false;
+    assert(LuiBeginLaunchCapture() && LuiLaunchCaptureStatus() == Status::Failed);
+    assert(!LuiCaptureCanRetry() && ghcollect::bodies.size() == 5);
+    writable = true;
+    assert(LuiLaunchCaptureArm(false));
+    assert(LuiLaunchCaptureArm(true));
+    clockSeconds += ghcapture::armLifetime;
+    assert(!LuiBeginLaunchCapture() && !marker && ghcollect::bodies.size() == 5);
+    std::cout << "One-shot consent, phase coalescing, real receipt status, retry, close and expiry passed\n";
+}
