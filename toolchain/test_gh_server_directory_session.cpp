@@ -26,6 +26,8 @@ static void gh_vcallv(void* object, int slot, Args... args) {
 #include "../corpus/shims/gh_steam_server_browser.h"
 
 int main() {
+    assert(gh_is_server_directory("SteamMatchMakingServers002"));
+    assert(!gh_is_server_directory(nullptr) && !gh_is_server_directory("SteamMatchMaking009"));
     void* early = SteamAPI_SteamMatchmakingServers_v002();
     assert(early && !SteamAPI_ISteamMatchmakingServers_RequestInternetServerList(early, 4000, nullptr, 0, nullptr));
     int listener = 0;
