@@ -487,6 +487,7 @@ static void exercise_depot_overlays(Origin& origin) {
 }
 
 static void exercise_markers() {
+    require(read_install_marker(L"missing", 7) == InstallState::Missing, "legacy installation misclassified");
     require(!write_install_marker(L"missing", 7, true), "succeeded writing marker into absent folder");
     require(CreateDirectoryW(L"markers", nullptr) != 0, "cannot create marker folder");
     require(write_install_marker(L"markers", 7, false) && !completed_install(L"markers", 7),
@@ -502,9 +503,14 @@ static void exercise_markers() {
     require(!completed_install(L"markers", 8), "marker accepted another app ID");
     lock = CreateFileW(L"markers\\gh_install.txt", GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
     require(lock != INVALID_HANDLE_VALUE, "cannot lock completed marker");
-    bool readLocked = completed_install(L"markers", 7);
+    const auto readLocked = read_install_marker(L"markers", 7);
     CloseHandle(lock);
-    require(!readLocked, "unreadable marker considered complete");
+    require(readLocked == InstallState::Incomplete, "unreadable marker fell back to legacy EXE detection");
+    for (const std::string damage : {"", "app=7\ncomplete=10\n", "app=7\ncomplete=1", "app=8\ncomplete=1\n"}) {
+        write_file("markers/gh_install.txt", Bytes(damage.begin(), damage.end()));
+        require(read_install_marker(L"markers", 7) == InstallState::Incomplete,
+                "malformed or mismatched marker allowed launching a managed tree");
+    }
 }
 
 static void exercise_duplicates() {

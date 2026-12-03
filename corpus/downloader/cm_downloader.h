@@ -37,6 +37,7 @@
 #include "cm_chunk_pipeline.h"
 #include "cm_transfer_metrics.h"
 #include "cm_saved_login.h"
+#include "cm_install_marker.h"
 #include "zlib.h"
 
 #pragma comment(lib, "ws2_32.lib")
@@ -1172,16 +1173,7 @@ inline bool sha1_path_range(const std::wstring& path, uint64_t off, uint64_t len
     return ok;
 }
 inline bool completed_install(const std::wstring& outdir, uint32_t app) {
-    const std::wstring path = outdir + L"\\gh_install.txt";
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    char text[81];
-    DWORD size = 0;
-    bool read = ReadFile(file, text, sizeof(text), &size, nullptr) != FALSE;
-    CloseHandle(file);
-    const std::string expected = "app=" + std::to_string(app) + "\ncomplete=1\n";
-    return read && size == expected.size() && memcmp(text, expected.data(), size) == 0;
+    return read_install_marker(outdir, app) == InstallState::Complete;
 }
 // Keep the previous marker visible until the replacement is complete. A failed
 // final update therefore still identifies the game as resumable to the launcher.
