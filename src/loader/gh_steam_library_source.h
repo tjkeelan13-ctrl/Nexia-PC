@@ -5,6 +5,7 @@
 #include <cstring>
 #include <vector>
 #include <cwchar>
+#include <string>
 
 namespace ghsteamlib {
 
@@ -49,6 +50,23 @@ inline RuntimeRoute CheckPlay(bool steamGame, bool required, bool verified, bool
     if (mappedDifferent) return RuntimeRoute::Restart;
     if (verified) return loginFailed ? RuntimeRoute::LoginUnavailable : RuntimeRoute::Play;
     return required ? RuntimeRoute::RequireInstall : RuntimeRoute::OfferInstall;
+}
+
+// A launch redirected by the Steam recovery path gets exactly one automatic
+// restart across process boundaries. Pending installs and their metadata stay alive.
+enum class RestartAction { WaitForDownloads, Automatic, Manual };
+inline RestartAction RestartForPlay(bool tried, bool downloading) {
+    return downloading ? RestartAction::WaitForDownloads : tried ? RestartAction::Manual : RestartAction::Automatic;
+}
+
+// The packaged bridge and GetModuleFileNameW can spell the same Windows path
+// differently. Keep non-drive namespaces distinct.
+inline std::wstring RuntimePathKey(std::wstring path) {
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    if (path.size() >= 7 && path.starts_with(L"\\\\?\\") && path[5] == L':' && path[6] == L'\\')
+        path.erase(0, 4);
+    while (path.size() > 3 && path.back() == L'\\') path.pop_back();
+    return path;
 }
 
 inline bool CanPlayOffline(RuntimeRoute route, bool required)

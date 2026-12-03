@@ -70,6 +70,13 @@ static void checkSteamPackagesAndPlay() {
     assert(CheckPlay(true, false, false, true) == RuntimeRoute::Restart);
     assert(CheckPlay(true, true, true, false, true) == RuntimeRoute::LoginUnavailable);
     assert(CheckPlay(true, true, true, true, true) == RuntimeRoute::Restart);
+    assert(RestartForPlay(false, false) == RestartAction::Automatic);
+    assert(RestartForPlay(false, true) == RestartAction::WaitForDownloads);
+    assert(RestartForPlay(true, false) == RestartAction::Manual);
+    assert(RestartForPlay(true, true) == RestartAction::WaitForDownloads);
+    assert(RuntimePathKey(LR"(\\?\D:\cache\steam\)") == RuntimePathKey(L"D:/cache/steam"));
+    assert(RuntimePathKey(LR"(D:\cache\steam-new)") != RuntimePathKey(L"D:/cache/steam"));
+    assert(RuntimePathKey(LR"(\\?\UNC\server\share)") != RuntimePathKey(L"D:/server/share"));
     assert(!CanPlayOffline(RuntimeRoute::LoginUnavailable, true));
     assert(CanPlayOffline(RuntimeRoute::LoginUnavailable, false));
     assert(CanPlayOffline(RuntimeRoute::OfferInstall, false));

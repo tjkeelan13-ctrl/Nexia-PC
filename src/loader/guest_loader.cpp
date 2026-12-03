@@ -1434,13 +1434,17 @@ static BOOL WINAPI Bed_WaitNamedPipeW(LPCWSTR name, DWORD ms)
     return WaitNamedPipeW(GhPipeLocal(name, local) ? local.c_str() : name, ms);
 }
 
+static std::wstring GhResolveGuestFilePath(const wchar_t* name)
+{
+    const std::wstring redirected = name ? RedirectDriveRootSave(name) : L"";
+    return MapToReal(redirected.empty() ? name : redirected.c_str());
+}
+
 static HANDLE WINAPI Bed_CreateFileW(LPCWSTR name, DWORD acc, DWORD share, LPSECURITY_ATTRIBUTES sa,
                                      DWORD disp, DWORD flags, HANDLE tmpl){
     std::wstring pipe;
     if (GhPipeLocal(name, pipe)) return CreateFileW(pipe.c_str(), acc, share, sa, disp, flags, tmpl);
-    std::wstring mapped = name ? RedirectDriveRootSave(name) : L"";
-    const wchar_t* use = mapped.empty() ? name : mapped.c_str();
-    std::wstring real = MapToReal(use);
+    std::wstring real = GhResolveGuestFilePath(name);
     if (GhHidePsoCache(real, acc) || GhHideCrashpad(real) || GhHideSymbolProbe(real, acc)){
         VfsTrace("CreateFileW[HIDDEN]", name, real);
         SetLastError(ERROR_FILE_NOT_FOUND);
@@ -1785,9 +1789,8 @@ static BOOL WINAPI Hook_MoveFileExW(LPCWSTR a, LPCWSTR b, DWORD flags)
     LPCWSTR pb = rb.empty() ? b : rb.c_str();
     if ((!ra.empty() || !rb.empty()) && pb) {
         EnsureParentOf(pb);
-        static int n=0; if(++n<=10) Diag(std::string("HOOK MoveFileExW ") +
-            (a?std::string(std::wstring(a).begin(),std::wstring(a).end()):"") + " -> " +
-            (pb?std::string(std::wstring(pb).begin(),std::wstring(pb).end()):""));
+        static std::atomic<unsigned> reports{0};
+        if (reports.fetch_add(1, std::memory_order_relaxed) < 10) Diag("HOOK MoveFileExW redirected save");
     }
     if (!g_realMoveFileExW) return FALSE;
     return g_realMoveFileExW(pa, pb, flags);
@@ -39910,7 +39913,7 @@ static std::vector<std::wstring>* g_titleEarly = nullptr;   // title knobs read 
 static std::vector<const GhTitle*>* g_earlyFrom = nullptr;
 // §55. gh_launch_title.txt: the restarted host launches this game, and takes
 // early knobs from its title alone. Read once, with the titles; id "-" = none.
-struct GhLaunchMarker { bool have = false; std::string id; std::wstring guest; uint32_t app = 0; };
+struct GhLaunchMarker { bool have = false, steamRetry = false, vanilla = false; std::string id; std::wstring guest; uint32_t app = 0; };
 static GhLaunchMarker g_launchMarker;
 
 static std::wstring GhUtf8ToW(const std::string& s)
@@ -40167,7 +40170,7 @@ static void GhTitlesLoadDir(const std::wstring& dir, const char* where, std::vec
 
 static std::wstring GhLaunchMarkerPath() { return std::wstring(kLocalState) + L"gh_launch_title.txt"; }
 
-// Three lines: title id ("-" for none), guest path (UTF-8), Steam app id.
+// Title id, UTF-8 guest path, app id, and an optional one-shot Steam restart reason.
 static GhLaunchMarker GhLaunchMarkerRead()
 {
     GhLaunchMarker m;
@@ -40193,6 +40196,8 @@ static GhLaunchMarker GhLaunchMarkerRead()
     if (n > 0) MultiByteToWideChar(CP_UTF8, 0, ln[1].data(), (int)ln[1].size(), &m.guest[0], n);
     m.app = (uint32_t)strtoul(ln[2].c_str(), nullptr, 10);
     m.have = !m.guest.empty();
+    m.steamRetry = ln.size() == 4 && (ln[3] == "steam-retry" || ln[3] == "steam-retry-vanilla");
+    m.vanilla = m.steamRetry && ln[3] == "steam-retry-vanilla";
     return m;
 }
 
@@ -40479,21 +40484,25 @@ static bool GhEarlyNeedsRelaunch(const std::wstring& guest, std::string* why)
     return false;
 }
 
-static bool GhLaunchMarkerWrite(const std::wstring& guest, uint32_t app)
+static bool GhLaunchMarkerWrite(const std::wstring& guest, uint32_t app, bool steamRetry = false)
 {
     const GhTitle* t = GhTitleForGuest(guest);
     std::string g;
     const int n = WideCharToMultiByte(CP_UTF8, 0, guest.data(), (int)guest.size(), nullptr, 0, nullptr, nullptr);
     g.resize(n > 0 ? n : 0);
     if (n > 0) WideCharToMultiByte(CP_UTF8, 0, guest.data(), (int)guest.size(), &g[0], n, nullptr, nullptr);
-    const std::string body = (t ? t->id : std::string("-")) + "\r\n" + g + "\r\n" + std::to_string(app) + "\r\n";
-    HANDLE f = CreateFileW(GhLaunchMarkerPath().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    std::string body = (t ? t->id : std::string("-")) + "\r\n" + g + "\r\n" + std::to_string(app) + "\r\n";
+    if (steamRetry) body += g_modsSkipOnce ? "steam-retry-vanilla\r\n" : "steam-retry\r\n";
+    if (g.empty() || body.size() >= 2048) return false;
+    const auto path = GhLaunchMarkerPath(), pending = path + L".tmp";
+    HANDLE f = CreateFileW(pending.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE){ Diag("TITLE relaunch marker write failed err=" + Hex(GetLastError())); return false; }
     DWORD wr = 0;
-    const BOOL ok = WriteFile(f, body.data(), (DWORD)body.size(), &wr, nullptr) && wr == body.size();
+    const bool saved = WriteFile(f, body.data(), (DWORD)body.size(), &wr, nullptr) && wr == body.size() && FlushFileBuffers(f);
     CloseHandle(f);
-    if (!ok) DeleteFileW(GhLaunchMarkerPath().c_str());
-    return ok != FALSE;
+    if (saved && MoveFileExW(pending.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    DeleteFileW(pending.c_str());
+    return false;
 }
 
 // The marker's game, once, for the first pick of the process it started.
@@ -55709,11 +55718,15 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             // §52: a Start-without-mods relaunch, or a modded start that took the
             // process down, comes before the picker.
             std::wstring picked;
+            bool steamRestarted = false;
             if (firstPick){
                 firstPick = false;
                 picked = LuiModsRecoverAtStart();
-                if (picked.empty()) picked = GhLaunchMarkerConsume();
-                else DeleteFileW(GhLaunchMarkerPath().c_str());
+                if (picked.empty()) {
+                    picked = GhLaunchMarkerConsume();
+                    steamRestarted = !picked.empty() && g_launchMarker.steamRetry;
+                    if (steamRestarted && g_launchMarker.vanilla) g_modsSkipOnce = true;
+                } else DeleteFileW(GhLaunchMarkerPath().c_str());
 #ifdef GH_PACKAGED_STEAM_LIBRARY
                 // Recovery launches bypass the picker. One pre-guest enumeration
                 // serves both the guide and any transfer interrupted by restart.
@@ -55765,18 +55778,12 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                     DeleteFileW(GhLaunchMarkerPath().c_str());
                 }
             }
-            // A title-specific host restart above re-enters with the same game
-            // and app id. Start its engine once, in the process that will play.
+            // Both the title and Steam gates can hand off to a fresh process.
+            // Consume the one-shot hardware capture only after those decisions.
+            if (!LuiSteamBeforePlay(picked, steamRestarted)) { LuiShaderBakeStart(); continue; }
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
             if (!LuiPrepareLaunchCapture()) { LuiShaderBakeStart(); continue; }
 #endif
-            if (!LuiSteamBeforePlay(picked)) {
-#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-                LuiFinishLaunchCapture(true);   // setup cancelled; no guest was launched
-#endif
-                LuiShaderBakeStart();
-                continue;
-            }
             OverlayRebakeMenuIfStale();
             g_launcherSelectedGuest = picked;
             Diag("LAUNCHER handoff guest='" + std::string(g_launcherSelectedGuest.begin(), g_launcherSelectedGuest.end()) + "'");

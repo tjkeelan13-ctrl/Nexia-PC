@@ -4,6 +4,7 @@
 #include <windows.h>
 #include "x86/jit/gh_jit_stubs.h"
 #include "x86/gh_x86_win.h"
+#include "x86/gh_x86_file_commit.h"
 #include <cassert>
 #include <cstdio>
 #include <filesystem>
@@ -81,10 +82,73 @@ static bool CheckPackagedCrt(const std::filesystem::path& directory, const std::
     return true;
 }
 
+static std::filesystem::path fixtureRoot;
+static std::wstring FixtureFile(const wchar_t* guest)
+{
+    const std::wstring prefix = L"Q:\\fixture\\";
+    std::wstring path(guest);
+    assert(path.rfind(prefix, 0) == 0);
+    return (fixtureRoot / path.substr(prefix.size())).wstring();
+}
+
+static void CheckGuestConfigCommit(ghx86::Machine& machine)
+{
+    namespace fs = std::filesystem;
+    fixtureRoot = fs::temp_directory_path() /
+        (L"nexia-x86-commit-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    assert(fs::create_directory(fixtureRoot));
+    const auto source = fixtureRoot / L"bindings.tmp", destination = fixtureRoot / L"bindings.cfg";
+    const auto backup = fixtureRoot / L"previous.cfg";
+    std::ofstream(source) << '1';
+    std::ofstream(destination) << '0';
+
+    // Place both encodings at actual 32-bit guest addresses. Exercise the same
+    // registrations and stack layouts that win32 imports and the guest CRT use.
+    auto* page = static_cast<char*>(ghx86::low_reserve(4096));
+    assert(page && VirtualAlloc(page, 4096, MEM_COMMIT, PAGE_READWRITE));
+    auto address = [page](size_t offset) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(page + offset)); };
+    auto store = [page](size_t offset, const auto& path) { std::memcpy(page + offset, path, sizeof(path)); };
+    store(0, "Q:\\fixture\\bindings.tmp");
+    store(256, "Q:\\fixture\\bindings.cfg");
+    store(512, "Q:\\fixture\\previous.cfg");
+    store(768, L"Q:\\fixture\\bindings.tmp");
+    store(1024, L"Q:\\fixture\\bindings.cfg");
+    store(1280, L"Q:\\fixture\\pr\u00e9vious.cfg");
+
+    ghx86::FileCommitBeds<FixtureFile>::Register(machine.registry);
+    auto call = [&](const char* name, std::initializer_list<uint32_t> args) {
+        const auto* api = machine.registry.find("kernel32.dll", name);
+        assert(api && api->stack_bytes == args.size() * 4);
+        return api->invoke(machine, args.begin()) != 0;
+    };
+    assert(!call("MoveFileExA", {address(0), address(256), MOVEFILE_COPY_ALLOWED}));
+    assert(std::ifstream(destination).get() == '0' && fs::exists(source));
+    assert(call("MoveFileExA", {address(0), address(256), MOVEFILE_REPLACE_EXISTING}));
+    assert(std::ifstream(destination).get() == '1' && !fs::exists(source));
+    assert(!call("MoveFileExW", {address(768), address(1024), MOVEFILE_REPLACE_EXISTING}));
+    assert(GetLastError() == ERROR_FILE_NOT_FOUND && std::ifstream(destination).get() == '1');
+
+    std::ofstream(source) << '2';
+    assert(call("ReplaceFileA", {address(256), address(0), address(512), 0, 0, 0}));
+    assert(std::ifstream(destination).get() == '2' && std::ifstream(backup).get() == '1');
+    assert(call("MoveFileA", {address(512), address(0)}));
+    assert(call("ReplaceFileW", {address(1024), address(768), address(1280), 0, 0, 0}));
+    assert(std::ifstream(destination).get() == '1');
+    assert(std::ifstream(fixtureRoot / L"pr\u00e9vious.cfg").get() == '2');
+    assert(call("MoveFileW", {address(1280), address(768)}));
+    assert(call("ReplaceFileW", {address(1024), address(768), 0, 0, 0, 0}));
+    assert(std::ifstream(destination).get() == '2');
+    assert(!call("MoveFileExA", {address(256), 0, MOVEFILE_REPLACE_EXISTING}));
+    assert(fs::exists(destination));
+    VirtualFree(page, 0, MEM_RELEASE);
+    assert(fs::remove_all(fixtureRoot) == 2);
+}
+
 // A synthetic Machine with a bounded byte array and local functions. No guest program is loaded.
 int wmain(int argc, wchar_t** argv)
 {
     ghx86::Machine machine;
+    CheckGuestConfigCommit(machine);
     auto reason = ghx86::Machine::CallFailure::PointerWidth;
     assert(!machine.dispatch_hostcall(&reason) && reason == ghx86::Machine::CallFailure::Frame);
     machine.thunks.emplace_back();
@@ -128,5 +192,5 @@ int wmain(int argc, wchar_t** argv)
     assert(machine.export_addr(forwarder, "Bad", 0) == 0);
     assert(machine.export_addr(forwarder, "Mixed", 0) == 0);
     if (argc > 1 && (argc != 3 || !CheckPackagedCrt(argv[1], argv[2]))) return 1;
-    puts("native dispatch classifications and guest ordinal resolution passed");
+    puts("native dispatch classifications, guest ordinal resolution and atomic configuration overwrites passed");
 }

@@ -386,7 +386,12 @@ generated stubs (`RegisterStubBeds`). Order matters because the first registrati
 
 File beds must call the loader's virtual-filesystem beds (`Bed_CreateFileW` and friends), not
 the raw OS functions, so path redirection applies to 32-bit guests too
-([filesystem-registry.md](filesystem-registry.md)).
+([filesystem-registry.md](filesystem-registry.md)). The packaged CRT implements
+`rename()` using `MoveFileExA`. The ANSI and Unicode move and replace beds map the source,
+destination and optional backup through the same filesystem. The Windows native-dispatch
+fixture exercises repeated binding-file overwrites, backup contents and a failed rename that
+preserves the prior settings.
+
 
 ### Diagnostic signatures of a wrong bed
 
