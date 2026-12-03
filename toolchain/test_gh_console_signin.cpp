@@ -9,6 +9,10 @@ static const char* fixtureStep = "initialization";
 
 int wmain(int argc, wchar_t** argv)
 {
+    // CoreApplication keeps WinRT initialized for the launcher lifetime. Give
+    // the standalone Windows integration fixture the same apartment lifetime.
+    winrt::init_apartment();
+    struct Apartment { ~Apartment() { winrt::uninit_apartment(); } } apartment;
     using namespace ghconsolelogin;
     namespace fs = std::filesystem;
     assert(argc == 2);
