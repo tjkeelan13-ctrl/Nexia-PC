@@ -102,6 +102,7 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
     assert.notEqual(initial[1],checkpoint.run);
     assert.equal(initial[1].length,64);
     assert.equal(await check({phase:'guest_execution',architecture:'x64'}),204);
+    assert.equal(await check({phase:'frame_presented'}),204);
     assert.equal(await check({phase:'frame_presented',architecture:'x64'}),204);
     assert.equal(await check({phase:'guest_execution',architecture:'x64'}),204);
     assert.deepEqual(run([['SELECT received_at,closed,phase,architecture FROM launch_checkpoints',[]]])[0].rows,
