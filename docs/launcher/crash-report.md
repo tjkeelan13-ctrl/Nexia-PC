@@ -1,5 +1,7 @@
 # Crash screen and crash report
 
+The Nexia experimental build also supports **Diagnostics → X Crash sharing**. It can send a bounded session summary after a failure or on the next launch following an interruption. Reports expire after about three days. Sharing is off by default. The upstream, manually confirmed report described below uses its own destination. [Nexia inbox and data fields](../../services/crash-intake/README.md)
+
 What this covers: what the launcher does when a game crashes or fails to start (the crash
 observer, the crash screen, the modded-crash screen drawn by a restarted host and its "Start
 without mods" offer), and the opt-in crash report: what it contains, how the whitelist scrubber

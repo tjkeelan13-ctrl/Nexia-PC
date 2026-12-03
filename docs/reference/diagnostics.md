@@ -13,6 +13,8 @@ loader is built to write that log well. Treat the log as the primary interface.
 
 ## Nexia diagnostics export
 
+In the experimental Nexia Console build, open **Home → Diagnostics → X Crash sharing**. Choose **A Enable sharing** before reproducing a problem. If the launcher itself closes, reopen it to process the previous session. Choose **A Stop sharing** to disable submissions and discard a pending report. The project inbox keeps each structured report for about three days. [Fields and retention](../../services/crash-intake/README.md)
+
 The experimental export is off by default. Set the ASCII file `gh_nexia_diagnostics.txt` to `1`
 in the launcher's LocalState before startup. The startup knob also accepts
 `GH_NEXIA_DIAGNOSTICS`. Open **Diagnostics** with View from the library wall
