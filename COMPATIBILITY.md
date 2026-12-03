@@ -148,7 +148,7 @@ diagnostic evidence.
 
 On 0.1.2.13 a native x86 report confirmed that the game called a missing import during execution. This build did not report its name. The player also saw Nexia PC close after Half-Life failed. There is no separate host exception in the inbox to identify that cause.
 
-On 0.1.2.14 a report again reached native x86 guest execution. It identified a missing C runtime (CRT) import. The report contains no function name, exit code or exception code.
+On 0.1.2.14 a report again reached native x86 guest execution. It identified a missing C runtime (CRT) import. The report contains no function name, exit code or exception code. Testing the signed package found that 232 of 234 declared x86 CRT exports failed to resolve. With the forwarding DLLs rebuilt, the same test resolved all 234 and executed a forwarded function. Half-Life still needs a Series X retest.
 
 [HL-004](KNOWN_ISSUES.md#hl-004--half-life-session-ended)
 
@@ -191,7 +191,7 @@ For the experimental `steam-library` profile, check startup with an empty test p
 |---|---|
 | Start two owned game installs and return to Installed. Open one transfer, then play a different installed title. | Both tiles advance independently. The foreground progress screen closes when its game finishes. Reopening the library shows the correct Play or Resume action for each title. |
 | Turn the active controller off and on at the dashboard and during gameplay. | Confirm the launcher and guest regain input and no button or stick direction stays held. |
-| On an owned Steam title page, use the D-pad to open Game details. | Check description scrolling, review counts and available trailers. Record whether a trailer plays on the console. |
+| Open an owned Steam title page and scroll below the playtime and Play button using the D-pad. | Check description scrolling, review counts and available trailers. Record whether a trailer plays on the console. |
 | Run **Verify files** on Geometry Dash installed by the earlier build, then attempt one launch each of Geometry Dash and Half-Life. | Record verification and game outcomes separately. If a guest fails, check whether the launcher still responds using the controller. |
 
 These checks are pending on Series X.
