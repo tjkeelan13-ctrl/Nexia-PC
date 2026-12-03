@@ -21,22 +21,27 @@ with sqlite3.connect(path) as db:
   results.append({'rows':rows,'results':[dict(zip(names,row)) for row in rows],'meta':{'changes':cursor.rowcount}})
 print(json.dumps(results))`;
 
+function openTestDatabase(dir) {
+  function run(queries) {
+    const p = spawnSync('python3', ['-c', sqlite, join(dir,'test.db')], {input:JSON.stringify(queries),encoding:'utf8'});
+    assert.equal(p.status, 0, p.stderr);
+    return JSON.parse(p.stdout);
+  }
+  for (const migration of ['0000_reports', '0001_inbox_receipts', '0002_memory_experiments']) {
+    const sql = readFileSync(new URL('./drizzle/' + migration + '.sql', import.meta.url), 'utf8');
+    run(sql.split('--> statement-breakpoint').map(s => [s.trim(), []]));
+  }
+  const DB = {
+    prepare(query) { return {bind(...args) { return {query,args,run:() => run([[query,args]])[0]}; }}; },
+    batch(items) { return run(items.map(i => [i.query, i.args])); },
+  };
+  return {DB, run};
+}
+
 test('public ingestion, private reads, bounded schema, capacity and 72-hour expiry', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'nexia-inbox-'));
   try {
-    function run(queries) {
-      const p = spawnSync('python3', ['-c', sqlite, join(dir,'test.db')], {input:JSON.stringify(queries),encoding:'utf8'});
-      assert.equal(p.status, 0, p.stderr);
-      return JSON.parse(p.stdout);
-    }
-    for (const migration of ['0000_reports', '0001_inbox_receipts']) {
-      const sql = readFileSync(new URL('./drizzle/' + migration + '.sql', import.meta.url), 'utf8');
-      run(sql.split('--> statement-breakpoint').map(s => [s.trim(), []]));
-    }
-    const DB = {
-      prepare(query) { return {bind(...args) { return {query,args,run:() => run([[query,args]])[0]}; }}; },
-      batch(items) { return run(items.map(i => [i.query, i.args])); },
-    };
+    const {DB, run} = openTestDatabase(dir);
     const r = {schema:'nexia.session-outcome/1',packageVersion:'0.1.2.8',title:'geometry-dash',outcome:'crash',phase:'guest_execution',architecture:'x86_native',reason:'guest_exception',exitCode:null,exceptionCode:0xc0000005,missingApi:false};
     async function call(path, method, value) {
       const req = new Request('https://example.invalid/'+path, {method, headers:{'Content-Type':'application/json'},body:value===undefined ? undefined : JSON.stringify(value)});
@@ -159,4 +164,95 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
     assert.equal((await send(logged)).status,200); // repeated ACK even at capacity
     assert.equal(count(),2048);
   } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('temporary experiment switch, strict numeric envelope, private receipts and expiry', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'nexia-memory-inbox-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const {DB, run} = openTestDatabase(dir);
+  const url = 'https://example.invalid/v1/memory-experiments';
+  const env = {DB, NEXIA_MEMORY_EXPERIMENT_INTAKE:'1'};
+  const id = '3f3e7324-420c-4a76-816a-59f5b64567fa';
+  const other = '8f7ec3f1-e0c2-4ca9-a842-0dd48a225c9f';
+  const version = '0.1.8.2';
+  const headers = {'Content-Type':'application/json', 'X-Nexia-Report-ID':id, 'X-Nexia-Package-Version':version};
+  const partial = {schema:'nexia.memory-experiment/1', status:'cancelled', logicalTargetBytes:6442450944,
+    evictedBytes:4194304, verifiedBytes:0, storageWrittenBytes:323584, storageReadBytes:0,
+    peakArenaCommitBytes:4194304, bookkeepingBytes:671744, lz4Pages:63, rawPages:1,
+    appUsageBeforeBytes:200000000, sampledPeakAppUsageBytes:215000000, appLimitBytes:5300000000,
+    evictionMs:0, restoreMs:0, slowestVerifiedWindowUs:0};
+  const complete = {...partial, status:'verified', logicalTargetBytes:134217728, evictedBytes:134217728,
+    verifiedBytes:134217728, storageWrittenBytes:10354688, storageReadBytes:10354688,
+    lz4Pages:2016, rawPages:32, evictionMs:297, restoreMs:163, slowestVerifiedWindowUs:5482};
+  function post(body, fields = headers, bindings = env) {
+    return worker.fetch(new Request(url, {method:'POST', headers:fields, body:JSON.stringify(body)}), bindings);
+  }
+  function rows(sql, args = []) { return run([[sql, args]])[0].rows; }
+  const expireDisabled = () => worker.fetch(new Request('https://example.invalid/v1/expire', {method:'POST'}), {DB});
+  const count = () => rows('SELECT count(*) FROM memory_experiments')[0][0];
+
+  assert.equal((await post(partial, headers, {DB})).status, 404);
+  assert.equal((await post(partial, headers, {DB, NEXIA_MEMORY_EXPERIMENT_INTAKE:'0'})).status, 404);
+  assert.equal((await worker.fetch(new Request(url), env)).status, 405);
+  assert.equal((await worker.fetch(new Request(url+'/'+id), env)).status, 404);
+  for (const key of ['X-Nexia-Report-ID', 'X-Nexia-Package-Version']) {
+    const missing = {...headers};
+    delete missing[key];
+    assert.equal((await post(partial, missing)).status, 400);
+  }
+  assert.equal((await post(partial, {...headers,'X-Nexia-Report-ID':id.toUpperCase()})).status, 400);
+  assert.equal((await post(partial, {...headers,'X-Nexia-Package-Version':'65536.0.0.0'})).status, 400);
+  assert.equal((await post(partial, {...headers,'Content-Type':'text/plain'})).status, 415);
+  for (const key of Object.keys(partial)) {
+    const missing = {...partial};
+    delete missing[key];
+    assert.equal((await post(missing)).status, 400);
+  }
+  for (const bad of [{path:'fixture'}, {deviceId:'fixture'}, {pages:[1]}, {status:'restoring'},
+    {schema:'nexia.memory-experiment/2'}, {appLimitBytes:'5300000000'}, {appLimitBytes:1.5},
+    {bookkeepingBytes:2**53}, {evictionMs:-1}, {rawPages:true}, {logicalTargetBytes:4096},
+    {storageReadBytes:partial.storageWrittenBytes+1}, {status:'verified'}, {note:'x'.repeat(2000)}]) {
+    const rejected = await post({...partial,...bad});
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.headers.get('X-Nexia-Receipt'), null);
+  }
+  assert.equal(count(), 0);
+  const accepted = await post(partial);
+  assert.equal(accepted.status, 201);
+  assert.equal(accepted.headers.get('X-Nexia-Receipt'), id);
+  assert.equal(await accepted.text(), '');
+  const fields = rows('SELECT submitting_package_version,status,logical_target_bytes,raw_pages,app_limit_bytes FROM memory_experiments');
+  assert.deepEqual(fields, [[version,'cancelled',6442450944,1,5300000000]]);
+
+  // A resumed send can serialize its fields in another order. It must never
+  // refresh retention, change the measurements, or overwrite their build tag.
+  const old = Math.floor(Date.now()/1000) - 3600;
+  rows('UPDATE memory_experiments SET received_at=?', [old]);
+  const retry = await post(Object.fromEntries(Object.entries(partial).reverse()));
+  assert.equal(retry.status, 200);
+  assert.equal(retry.headers.get('X-Nexia-Receipt'), id);
+  assert.deepEqual(rows('SELECT received_at FROM memory_experiments'), [[old]]);
+  for (const changed of [await post({...partial,rawPages:2}), await post(partial,{...headers,'X-Nexia-Package-Version':'0.1.8.3'})]) {
+    assert.equal(changed.status, 409);
+    assert.equal(changed.headers.get('X-Nexia-Receipt'), null);
+  }
+  assert.equal((await post(complete,{...headers,'X-Nexia-Report-ID':other})).status, 201);
+  // Fill with undeliverable fixture keys without making thousands of HTTP calls.
+  const existingColumns = rows('PRAGMA table_info(memory_experiments)').map(column => column[1]).filter(name => name !== 'receipt');
+  const columns = existingColumns.join(',');
+  rows(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2046)
+    INSERT INTO memory_experiments (receipt,${columns})
+    SELECT 'fixture-'||i,${columns} FROM n, memory_experiments WHERE receipt=?`, [id]);
+  assert.equal(count(), 2048);
+  assert.equal((await post(partial)).status, 200);
+  assert.equal((await post(partial, {...headers,'X-Nexia-Report-ID':'91a4966a-bb95-41d6-88ca-992519a655f9'})).status, 429);
+
+  const cutoff = Math.floor(Date.now()/1000) - 72*3600;
+  rows('UPDATE memory_experiments SET received_at=? WHERE receipt<>?', [cutoff,other]);
+  rows('UPDATE memory_experiments SET received_at=? WHERE receipt=?', [cutoff+120,other]);
+  assert.equal((await expireDisabled()).status, 204);
+  assert.deepEqual(rows('SELECT receipt FROM memory_experiments'), [[other]]);
+  rows('UPDATE memory_experiments SET received_at=?', [cutoff]);
+  assert.equal((await post(partial)).status, 201); // submissions prune their table too
+  assert.deepEqual(rows('SELECT receipt FROM memory_experiments'), [[id]]);
 });
