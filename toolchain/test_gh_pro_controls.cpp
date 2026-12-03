@@ -89,6 +89,13 @@ static void TestProfileScopes()
     for (auto bad : {"","-","+../profile","one","+a/b","+x.txt","++ok","-a\nb"})
         assert(!ReadChoice(bad,id,enabled));
     assert(!ReadChoice(std::string_view("+a\0b",4),id,enabled));
+    for (int vk=1;vk<=255;++vk) {
+        const auto encoded=KeyTarget(vk);
+        assert(encoded.substr(0,4)=="key ");
+        assert(ReadKey(encoded.c_str()+4)==vk);
+    }
+    assert(ReadKey("9")=='9' && ReadKey("a")=='A' && ReadKey("13")==13);
+    assert(ReadKey("0x08")==8 && ReadKey("0x09")==9 && ReadKey("0x")==0);
 }
 
 static void TestPointer()
