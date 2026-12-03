@@ -1,13 +1,14 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Threading.Tasks;
 using Microsoft.Web.WebView2.Core;
 using Windows.ApplicationModel;
+using Windows.Foundation;
 using Windows.Gaming.Input;
 using Windows.UI.Core;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
+using CoreInitializedArgs = Microsoft.UI.Xaml.Controls.CoreWebView2InitializedEventArgs;
 using WebView2 = Microsoft.UI.Xaml.Controls.WebView2;
 
 namespace Nexia.DiscordResearch
@@ -16,6 +17,14 @@ namespace Nexia.DiscordResearch
     {
         private WebView2 browser;
         private SurfaceKind currentKind;
+        private TypedEventHandler<WebView2, CoreInitializedArgs> initialized;
+        private StartupAttempt attempt;
+        private readonly Stopwatch clock = Stopwatch.StartNew();
+        private int displayedSeconds;
+        private string pendingFailure;
+        private int? pendingHresult;
+
+        partial void ReportBrowserStage(BrowserStage stage, BrowserOutcome outcome, int? hresult);
         private ContentDialog confirm;
         private Button returnFocus;
         private readonly DispatcherTimer backPoll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(35) };
@@ -25,14 +34,15 @@ namespace Nexia.DiscordResearch
         public MainPage()
         {
             InitializeComponent();
+            Notice.Text = PreviousBrowserAttempt();
             Loaded += (s, e) => Discord.Focus(FocusState.Programmatic);
             SystemNavigationManager.GetForCurrentView().BackRequested += SystemBack;
             backPoll.Tick += PollBack;
         }
 
-        private async void OpenDiscord(object sender, RoutedEventArgs e) => await OpenAsync(SurfaceKind.Discord, Discord);
-        private async void OpenHeadset(object sender, RoutedEventArgs e) => await OpenAsync(SurfaceKind.Headset, Headset);
-        private async void OpenVideo(object sender, RoutedEventArgs e) => await OpenAsync(SurfaceKind.Video, Video);
+        private void OpenDiscord(object sender, RoutedEventArgs e) => Open(SurfaceKind.Discord, Discord);
+        private void OpenHeadset(object sender, RoutedEventArgs e) => Open(SurfaceKind.Headset, Headset);
+        private void OpenVideo(object sender, RoutedEventArgs e) => Open(SurfaceKind.Video, Video);
         private void BackToHub(object sender, RoutedEventArgs e) => CloseBrowser();
         private async void ConfirmClear(object sender, RoutedEventArgs e)
         {
@@ -51,7 +61,7 @@ namespace Nexia.DiscordResearch
                 if (confirm != dialog) return;
                 confirm = null;
                 if (choice == ContentDialogResult.Primary)
-                    await OpenAsync(SurfaceKind.ClearSignIn, ClearSignIn);
+                    Open(SurfaceKind.ClearSignIn, ClearSignIn);
             }
             finally { if (confirm == dialog) confirm = null; }
         }
@@ -80,6 +90,29 @@ namespace Nexia.DiscordResearch
             {
                 backHandledAt = Stopwatch.GetTimestamp();
                 CloseBrowser();
+                return;
+            }
+            var active = attempt;
+            if (active == null) return;
+            if (pendingFailure != null)
+            {
+                Fail(pendingFailure, pendingHresult);
+                return;
+            }
+            if (active.Expired(clock.ElapsedMilliseconds))
+            {
+                Fail("No response within " + active.LimitSeconds + " seconds.", null, BrowserOutcome.TimedOut);
+                return;
+            }
+            if (active.Stage == BrowserStage.Layout && browser != null && browser.IsLoaded && browser.XamlRoot != null &&
+                browser.ActualWidth > 0 && browser.ActualHeight > 0)
+            {
+                Enter(BrowserStage.Runtime);
+                InitializeBrowser(browser, active);
+            }
+            else if (active.Stage != BrowserStage.Ready)
+            {
+                ShowProgress();
             }
         }
 
@@ -98,43 +131,104 @@ namespace Nexia.DiscordResearch
             CloseBrowser();
         }
 
-        private async Task OpenAsync(SurfaceKind kind, Button trigger)
+        private static string StageName(BrowserStage stage)
         {
-            if (browser != null) return;
-            WebView2 view = null;
+            switch (stage)
+            {
+                case BrowserStage.Layout: return "Preparing the browser surface";
+                case BrowserStage.Runtime: return "Starting the Xbox web runtime";
+                case BrowserStage.Configure: return "Configuring the browser";
+                case BrowserStage.Navigate: return "Loading the first page";
+                case BrowserStage.ClearData: return "Clearing browser data";
+                default: return "Browser session";
+            }
+        }
+
+        private void ShowProgress()
+        {
+            var seconds = attempt.Seconds(clock.ElapsedMilliseconds);
+            if (displayedSeconds == seconds) return;
+            displayedSeconds = seconds;
+            Notice.Text = StageName(attempt.Stage) + "  ·  " + seconds + "/" + attempt.LimitSeconds + " s  ·  B to return";
+        }
+
+        private void Enter(BrowserStage stage)
+        {
+            attempt.Enter(stage, clock.ElapsedMilliseconds);
+            ReportBrowserStage(stage, stage == BrowserStage.Ready ? BrowserOutcome.Completed : BrowserOutcome.Started, null);
+            displayedSeconds = -1;
+            if (stage != BrowserStage.Ready) ShowProgress();
+        }
+
+        private void Open(SurfaceKind kind, Button trigger)
+        {
+            if (attempt != null) return;
+            attempt = new StartupAttempt();
+            currentKind = kind;
+            returnFocus = trigger;
+            Enter(BrowserStage.Layout);
             try
             {
-                view = new WebView2();
-                if (kind == SurfaceKind.Discord)
-                {
-                    // Xbox maps left stick / A / right stick to point, click
-                    // and scroll once the user engages this web control.
-                    view.IsFocusEngagementEnabled = true;
-                    view.RequiresPointer = RequiresPointer.WhenEngaged;
-                }
-                browser = view;
-                currentKind = kind;
-                returnFocus = trigger;
-                Notice.Text = "Opening the browser…";
                 Hub.Visibility = Visibility.Collapsed;
                 BrowserPanel.Visibility = Visibility.Visible;
-                Surface.Children.Add(view);
                 Back.Focus(FocusState.Programmatic);
                 backWasDown = BackDown();
                 backPoll.Start();
-                await view.EnsureCoreWebView2Async();
-                if (view != browser) return;
-                var core = view.CoreWebView2;
-                if (kind == SurfaceKind.ClearSignIn)
+                var view = new WebView2();
+                browser = view;
+                if (kind == SurfaceKind.Discord)
                 {
+                    view.IsFocusEngagementEnabled = true;
+                    view.RequiresPointer = RequiresPointer.WhenEngaged;
+                }
+                var active = attempt;
+                initialized = (sender, args) => OnInitialized(active, args);
+                view.CoreWebView2Initialized += initialized;
+                Surface.Children.Add(view);
+            }
+            catch (Exception ex) { Fail("The browser surface could not open.", ex.HResult); }
+        }
+
+        private void OnInitialized(StartupAttempt owner, CoreInitializedArgs args)
+        {
+            if (owner != attempt || args.Exception == null) return;
+            // WinUI can report a creation error through this event even if the
+            // async action never throws. Close on the next tick, outside WinUI's callback.
+            attempt.RuntimeError = args.Exception.HResult;
+            DeferFailure("The browser runtime could not initialize.", attempt.RuntimeError);
+        }
+
+        private async void InitializeBrowser(WebView2 view, StartupAttempt active)
+        {
+            try
+            {
+                await view.EnsureCoreWebView2Async();
+                if (active != attempt)
+                {
+                    // A controller may have been created after Back or a deadline.
+                    // Close it without touching a newer view or starting any URL.
+                    TryClose(view);
+                    return;
+                }
+                if (active.RuntimeError.HasValue || view.CoreWebView2 == null)
+                {
+                    Fail("The browser runtime returned no usable browser.", active.RuntimeError);
+                    return;
+                }
+                var core = view.CoreWebView2;
+                if (currentKind == SurfaceKind.ClearSignIn)
+                {
+                    Enter(BrowserStage.ClearData);
                     await core.Profile.ClearBrowsingDataAsync();
-                    if (view == browser)
+                    if (active == attempt)
                     {
-                        CloseBrowser();
+                        ReportBrowserStage(BrowserStage.ClearData, BrowserOutcome.Completed, null);
+                        CloseSurface();
                         Notice.Text = "This console’s research browser sign-in and site data were cleared.";
                     }
                     return;
                 }
+                Enter(BrowserStage.Configure);
                 var settings = core.Settings;
                 settings.AreDevToolsEnabled = false;
                 settings.AreDefaultContextMenusEnabled = false;
@@ -144,75 +238,79 @@ namespace Nexia.DiscordResearch
                 settings.IsPasswordAutosaveEnabled = false;
                 settings.IsGeneralAutofillEnabled = false;
 
-                core.NavigationStarting += OnNavigation;
-                core.NavigationCompleted += OnNavigated;
-                core.NewWindowRequested += OnPopup;
-                core.PermissionRequested += OnPermission;
-                core.DownloadStarting += OnDownload;
-                core.ProcessFailed += OnProcessFailed;
-                if (kind != SurfaceKind.Discord)
+                // Hold a managed session identity. COM may project a different
+                // wrapper for the same native browser on the next event.
+                core.NavigationStarting += (sender, args) => OnNavigation(active, args);
+                core.NavigationCompleted += (sender, args) => OnNavigated(active, args);
+                core.NewWindowRequested += (sender, args) => OnPopup(active, args);
+                core.PermissionRequested += (sender, args) => OnPermission(active, sender, args);
+                core.DownloadStarting += (sender, args) => OnDownload(active, args);
+                core.ProcessFailed += (sender, args) => OnProcessFailed(active, args);
+                if (currentKind != SurfaceKind.Discord)
                 {
                     var folder = Path.Combine(Package.Current.InstalledLocation.Path, "Assets", "DiscordProbe");
                     core.SetVirtualHostNameToFolderMapping(ResearchPolicy.LocalHost, folder, CoreWebView2HostResourceAccessKind.Deny);
                 }
-                core.Navigate(ResearchPolicy.Start(kind));
+                Enter(BrowserStage.Navigate);
+                core.Navigate(ResearchPolicy.Start(currentKind));
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                if (view == browser)
-                {
-                    CloseBrowser();
-                    Notice.Text = kind == SurfaceKind.ClearSignIn ?
-                        "This runtime could not clear site data. Use Discord’s sign-out or reset this research app’s data in Device Portal." :
-                        "The browser could not start. Check the Xbox WebView2 runtime and this app’s dependencies.";
-                }
+                if (active == attempt) Fail("The browser operation failed.", ex.HResult);
             }
         }
 
-        private bool Active(CoreWebView2 sender) => browser != null && sender == browser.CoreWebView2;
-
-        private void OnNavigation(CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
+        private void OnNavigation(StartupAttempt owner, CoreWebView2NavigationStartingEventArgs args)
         {
-            if (Active(sender) && ResearchPolicy.NavigationAllowed(currentKind, args.Uri)) return;
-            args.Cancel = true;
-            if (Active(sender)) Notice.Text = "This destination is outside the current test.";
-        }
-
-        private void OnNavigated(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
-        {
-            if (!Active(sender)) return;
-            if (!args.IsSuccess)
+            if (owner == attempt && ResearchPolicy.NavigationAllowed(currentKind, args.Uri))
             {
-                // Keep the specific reason shown by a cancelled navigation.
-                if (args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
-                    Notice.Text = "This page could not load in the research host.";
+                attempt.ExpectNavigation(args.NavigationId);
                 return;
             }
+            args.Cancel = true;
+            if (owner != attempt) return;
+            if (attempt.Stage == BrowserStage.Navigate)
+                DeferFailure("The first page redirected outside this test.");
+            else
+                Notice.Text = "This destination is outside the current test.";
+        }
+
+        private void OnNavigated(StartupAttempt owner, CoreWebView2NavigationCompletedEventArgs args)
+        {
+            if (owner != attempt || pendingFailure != null || !attempt.MatchesNavigation(args.NavigationId)) return;
+            if (!args.IsSuccess)
+            {
+                string why = "Page load failed (" + args.WebErrorStatus + ").";
+                if (attempt.Stage == BrowserStage.Navigate) DeferFailure(why);
+                else Notice.Text = why + "  B to return.";
+                return;
+            }
+            if (attempt.Stage == BrowserStage.Navigate) Enter(BrowserStage.Ready);
             Notice.Text = currentKind == SurfaceKind.Discord ?
                 "A to engage the page  ·  Left stick to point  ·  A to select  ·  Right stick to scroll  ·  B to return" :
                 "Press B to return to tests and close this session.";
             browser.Focus(FocusState.Programmatic);
         }
 
-        private void OnPopup(CoreWebView2 sender, CoreWebView2NewWindowRequestedEventArgs args)
+        private void OnPopup(StartupAttempt owner, CoreWebView2NewWindowRequestedEventArgs args)
         {
             args.Handled = true;
-            if (Active(sender)) Notice.Text = "This page requested another window. This test supports a single window.";
+            if (owner == attempt) Notice.Text = "This page requested another window. This test supports a single window.";
         }
 
-        private void OnDownload(CoreWebView2 sender, CoreWebView2DownloadStartingEventArgs args)
+        private void OnDownload(StartupAttempt owner, CoreWebView2DownloadStartingEventArgs args)
         {
             args.Cancel = true;
             args.Handled = true;
-            if (Active(sender)) Notice.Text = "File downloads are disabled in this research host.";
+            if (owner == attempt) Notice.Text = "File downloads are disabled in this research host.";
         }
 
-        private void OnPermission(CoreWebView2 sender, CoreWebView2PermissionRequestedEventArgs args)
+        private void OnPermission(StartupAttempt owner, CoreWebView2 sender, CoreWebView2PermissionRequestedEventArgs args)
         {
             // Only the trusted local headset test or the active official client
             // may ask the browser to show its own microphone permission prompt.
             // Camera capture is disabled. Receiving video needs no camera grant.
-            bool microphonePrompt = Active(sender) && currentKind != SurfaceKind.Video && args.IsUserInitiated &&
+            bool microphonePrompt = owner == attempt && currentKind != SurfaceKind.Video && args.IsUserInitiated &&
                 args.PermissionKind == CoreWebView2PermissionKind.Microphone &&
                 ResearchPolicy.MediaOriginAllowed(currentKind, sender.Source, args.Uri);
             if (microphonePrompt)
@@ -225,14 +323,42 @@ namespace Nexia.DiscordResearch
             args.State = microphonePrompt ? CoreWebView2PermissionState.Default : CoreWebView2PermissionState.Deny;
         }
 
-        private void OnProcessFailed(CoreWebView2 sender, CoreWebView2ProcessFailedEventArgs args)
+        private void OnProcessFailed(StartupAttempt owner, CoreWebView2ProcessFailedEventArgs args)
         {
-            if (!Active(sender)) return;
-            CloseBrowser();
-            Notice.Text = "The browser process stopped. You can start a fresh test.";
+            if (owner != attempt) return;
+            DeferFailure("Browser process failure (" + args.ProcessFailedKind + ").");
+        }
+
+        private void DeferFailure(string reason, int? hresult = null)
+        {
+            if (pendingFailure != null) return;
+            pendingFailure = reason;
+            pendingHresult = hresult;
+        }
+
+        private void Fail(string reason, int? hresult = null, BrowserOutcome outcome = BrowserOutcome.Failed)
+        {
+            if (attempt == null) return;
+            var stage = attempt.Stage;
+            ReportBrowserStage(stage, outcome, hresult);
+            CloseSurface();
+            string code = hresult.HasValue ? " (0x" + hresult.Value.ToString("X8") + ")" : "";
+            Notice.Text = StageName(stage) + " · " + reason + code + "  Select a test to retry.";
         }
 
         internal void CloseBrowser()
+        {
+            if (attempt != null && attempt.Stage != BrowserStage.Ready)
+                ReportBrowserStage(attempt.Stage, BrowserOutcome.Cancelled, null);
+            CloseSurface();
+        }
+
+        private static void TryClose(WebView2 view)
+        {
+            try { view.Close(); } catch (Exception) { }
+        }
+
+        private void CloseSurface()
         {
             if (confirm != null)
             {
@@ -241,11 +367,19 @@ namespace Nexia.DiscordResearch
                 dialog.Hide();
             }
             var view = browser;
-            if (view == null) return;
+            if (attempt == null) return;
+            attempt = null;
             browser = null;
+            pendingFailure = null;
+            pendingHresult = null;
             backPoll.Stop();
-            try { view.Close(); } catch (Exception) { }
-            Surface.Children.Remove(view);
+            if (view != null)
+            {
+                if (initialized != null) view.CoreWebView2Initialized -= initialized;
+                initialized = null;
+                TryClose(view);
+                Surface.Children.Remove(view);
+            }
             BrowserPanel.Visibility = Visibility.Collapsed;
             Hub.Visibility = Visibility.Visible;
             Notice.Text = "Browser session closed.";

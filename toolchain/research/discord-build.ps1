@@ -110,6 +110,20 @@ try {
     & "$toolDir\makeappx.exe" unpack /p $msix /d $unpacked
     $exe = [string]$app.Applications.Application.Executable
     if (!$exe -or $exe -match '[:/\\]|\.\.' -or !(Test-Path "$unpacked\$exe") -or !(Test-Path "$unpacked\resources.pri")) { throw 'App executable or compiled resource index missing.' }
+    $nuget = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
+    # A desktop loader or a pre-Xbox SDK can package successfully on Windows.
+    # Verify the actual signed payload against the pinned UWP projection and x64 loader.
+    $webSdk = Join-Path $nuget 'microsoft.web.webview2/1.0.2849.39'
+    foreach ($relative in @(
+        'lib/Microsoft.Web.WebView2.Core.winmd',
+        'runtimes/win-x64/native_uap/Microsoft.Web.WebView2.Core.dll',
+        'runtimes/win-x64/native/WebView2Loader.dll'
+    )) {
+        $name = [IO.Path]::GetFileName($relative)
+        if ((Hash (Join-Path $unpacked $name)) -ne (Hash (Join-Path $webSdk $relative))) {
+            throw "Signed MSIX contains a different WebView2 SDK artifact: $name"
+        }
+    }
     $probe = "$unpacked\Assets\DiscordProbe"
     $pages = @('index.html','video.html')
     if (@(Get-ChildItem $probe -Recurse -File).Count -ne $pages.Count) { throw 'Unexpected number of web probe assets.' }
@@ -128,7 +142,6 @@ try {
     })
     # Some UWP builds resolve a framework from the registered SDK or NuGet
     # without copying it to the unsigned app's Dependencies folder.
-    $nuget = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
     $retailVC = "${env:ProgramFiles(x86)}\Microsoft SDKs\Windows Kits\10\ExtensionSDKs\Microsoft.VCLibs\14.0\AppX\Retail\x64\Microsoft.VCLibs.x64.14.00.appx"
     $retailDesktopVC = "${env:ProgramFiles(x86)}\Microsoft SDKs\Windows Kits\10\ExtensionSDKs\Microsoft.VCLibs.Desktop\14.0\AppX\Retail\x64\Microsoft.VCLibs.x64.14.00.Desktop.appx"
     $fallbacks = @(
@@ -190,7 +203,7 @@ try {
     $instructions = @(
         "# Nexia PC Discord Research $Version", '',
         'This standalone x64 UWP test opens the official Discord site and two local browser capability probes. Xbox sign-in, audio, video and screen capture require hardware testing.', '',
-        '1. Download the research MSIX. The CER is the public test certificate for this build.',
+        '1. If Browser Lab 0.1.3.1 is installed, update it in place with this MSIX. The package identity and WinUI framework are the same. The CER is the public test certificate for this build.',
         "2. For a fresh console, download the [WinUI x64 APPX from Microsoft]($winUiUrl). Download each other APPX listed below from the release, or extract those APPX files from the deployment ZIP.",
         '3. Open Xbox Device Portal in Developer Mode. Select the research MSIX in Add, then select the required APPX files as dependencies. Follow the normal test-package trust flow on the console. Launch Nexia PC Browser Lab from Dev Home.', '',
         '| Required framework | Package version | Download | SHA-256 |', '| --- | --- | --- | --- |'

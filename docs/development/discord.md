@@ -31,7 +31,11 @@ Feasibility investigation against Nexia PC 0.1.2.28 on Xbox Series X Developer M
 
 The [standalone Xbox UWP host](../../toolchain/research/discord-host/) uses a separate package identity so early browser and permission tests can run alongside the installed Nexia build. It opens the official Discord web client or a local capability test selected on its home screen. The browser tests use packaged assets on a private HTTPS virtual host. [Microsoft's reference sample](https://github.com/MicrosoftEdge/WebView2Samples/tree/ded5c257ebcc650c74d753292b7790ee55428898/GettingStartedGuides/WinUI2_GettingStarted/MyUWPGetStartApp) · [Local origin mapping](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/working-with-local-content)
 
-Record each result independently. A page loading only establishes that navigation worked.
+**Series X hardware report for Browser Lab 0.1.3.1.** The player tried all three entries and saw a browser-loading message without reaching a usable page. This blocks the lab on that console. Sign-in, server/DM navigation, headset input, incoming video and screen sharing remained untested. That version recorded no startup stage, platform error or console log for the maintainer.
+
+Inspection of the signed package found WebView2 SDK `1.0.1901.177`. Microsoft announced Xbox general availability with SDK `1.0.2151.40` for the October 2023 Xbox system update. The host also waited for initialization without handling WinUI’s dedicated initialization-failure event or setting a deadline. Either startup or a later navigation could leave the same status on screen. The player’s report alone does not identify the exact cause. [Microsoft’s Xbox SDK release notes](https://learn.microsoft.com/en-us/microsoft-edge/webview2/release-notes/sdk/1-0-2151-40#general-availability-of-xbox-webview2-sdk) · [WinUI control implementation](https://github.com/microsoft/microsoft-ui-xaml/blob/v2.8.6/dev/WebView2/WebView2.cpp)
+
+Use **Headset check** for the next hardware pass. Seeing the **Microphone level** meter and **Start** button establishes that the embedded engine rendered a packaged page before any device permission or Discord sign-in is required. If that page appears, try **Open Discord** separately. Record each result independently.
 
 | Console check | Passing observation |
 |---|---|

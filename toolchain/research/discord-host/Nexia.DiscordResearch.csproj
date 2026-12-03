@@ -30,13 +30,15 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.NETCore.UniversalWindowsPlatform" Version="[6.2.14]" />
     <PackageReference Include="Microsoft.UI.Xaml" Version="[2.8.6]" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.1901.177]" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.2849.39]" />
     <AppxManifest Include="Package.appxmanifest" />
     <ApplicationDefinition Include="App.xaml"><Generator>MSBuild:Compile</Generator></ApplicationDefinition>
     <Page Include="MainPage.xaml"><Generator>MSBuild:Compile</Generator></Page>
     <Compile Include="App.xaml.cs"><DependentUpon>App.xaml</DependentUpon></Compile>
     <Compile Include="MainPage.xaml.cs"><DependentUpon>MainPage.xaml</DependentUpon></Compile>
     <Compile Include="ResearchPolicy.cs" />
+    <Compile Include="StartupAttempt.cs" />
+    <Compile Include="MainPage.Result.cs" />
     <Content Include="..\..\..\LICENSE"><Link>LICENSE</Link></Content>
     <Content Include="..\..\..\THIRD-PARTY-NOTICES.md"><Link>THIRD-PARTY-NOTICES.md</Link></Content>
     <Content Include="Properties\Default.rd.xml" />
