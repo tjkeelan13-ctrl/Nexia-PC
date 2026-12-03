@@ -124,12 +124,14 @@ const upsertCheckpoint = `INSERT INTO launch_checkpoints
     OR (SELECT count(*) FROM launch_checkpoints) < 2048
   ON CONFLICT(run_hash) DO UPDATE SET
     closed = excluded.closed, package_version = excluded.package_version, title = excluded.title,
-    phase = excluded.phase, architecture = excluded.architecture
+    phase = excluded.phase, architecture = CASE WHEN excluded.closed = 1 OR excluded.architecture != 'unknown'
+      THEN excluded.architecture ELSE launch_checkpoints.architecture END
   WHERE launch_checkpoints.closed = 0 AND (excluded.closed = 1 OR (
     launch_checkpoints.package_version = excluded.package_version AND launch_checkpoints.title = excluded.title
     AND (CASE excluded.phase WHEN 'frame_presented' THEN 2 WHEN 'guest_execution' THEN 1 ELSE 0 END) >=
         (CASE launch_checkpoints.phase WHEN 'frame_presented' THEN 2 WHEN 'guest_execution' THEN 1 ELSE 0 END)
-    AND (excluded.architecture != 'unknown' OR launch_checkpoints.architecture = 'unknown')))`;
+    AND (excluded.architecture = launch_checkpoints.architecture OR launch_checkpoints.architecture = 'unknown'
+      OR excluded.architecture = 'unknown')))`;
 
 async function storeCheckpoint(db, now, r) {
   if (!validCheckpoint(r)) return response(400);
@@ -139,9 +141,15 @@ async function storeCheckpoint(db, now, r) {
     db.prepare(pruneCheckpoints).bind(now - retentionSeconds),
     db.prepare(upsertCheckpoint).bind(key, now, Number(close), close ? null : r.packageVersion,
       close ? null : r.title, close ? null : r.phase, close ? null : r.architecture, key),
-    db.prepare('SELECT 1 AS present FROM launch_checkpoints WHERE run_hash = ?').bind(key)
+    db.prepare('SELECT closed,package_version,title,phase,architecture FROM launch_checkpoints WHERE run_hash = ?').bind(key)
   ]);
-  return response(row.results?.length ? 204 : 429);
+  const saved = row.results?.[0];
+  if (!saved) return response(429);
+  if (close) return response(saved.closed === 1 ? 204 : 409);
+  const acknowledged = saved.closed === 0 && saved.package_version === r.packageVersion &&
+    saved.title === r.title && checkpointPhases.indexOf(saved.phase) >= checkpointPhases.indexOf(r.phase) &&
+    (r.architecture === 'unknown' || saved.architecture === r.architecture);
+  return response(acknowledged ? 204 : 409);
 }
 
 export default {

@@ -102,12 +102,15 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
     assert.notEqual(initial[1],checkpoint.run);
     assert.equal(initial[1].length,64);
     assert.equal(await check({phase:'guest_execution',architecture:'x64'}),204);
+    assert.equal(await check({phase:'frame_presented'}),204);
     assert.equal(await check({phase:'frame_presented',architecture:'x64'}),204);
     assert.equal(await check({phase:'guest_execution',architecture:'x64'}),204);
     assert.deepEqual(run([['SELECT received_at,closed,phase,architecture FROM launch_checkpoints',[]]])[0].rows,
       [[initial[0],0,'frame_presented','x64']]);
+    assert.equal(await check({title:'half-life'}),409);
+    assert.equal(await check({phase:'frame_presented',architecture:'x86_native'}),409);
     assert.equal(await check({event:'close'}),204);
-    assert.equal(await check({phase:'frame_presented',architecture:'x64'}),204);
+    assert.equal(await check({phase:'frame_presented',architecture:'x64'}),409);
     assert.deepEqual(run([['SELECT closed,package_version,title,phase,architecture FROM launch_checkpoints',[]]])[0].rows,
       [[1,null,null,null,null]]);
     run([['UPDATE launch_checkpoints SET received_at=?',[Math.floor(Date.now()/1000)-72*3600]]]);
