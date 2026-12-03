@@ -40,6 +40,9 @@ try {
     } finally {
         $rule | Remove-NetFirewallRule
     }
+    & cl.exe /nologo /std:c++20 /utf-8 /EHsc /MT /O1 "/I$repo/src/loader" `
+        "$repo/toolchain/test_gh_console_signin.cpp" /Fe:console-signin.exe /link windowsapp.lib advapi32.lib
+    & .\console-signin.exe (Join-Path $work.FullName 'synthetic-recovery')
     if ($TransferZlibArchive) {
         & python "$PSScriptRoot/test-steam-transfer.py" --build-msvc $TransferZlibArchive
     }
