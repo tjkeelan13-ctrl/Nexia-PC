@@ -120,6 +120,7 @@ inline void CommandBand(D2D1_RECT_F& frame, const GhUiChrome& c)
     if (c.search) {
         const float w = (std::min)(GhUiW(band) * 0.42f, 470.f * s);
         const auto box = D2D1::RectF(right - w, band.top, right, band.bottom);
+        GhUiFocusPaint motion(ghuimotion::Part::Search, 0, box, c.searchActive);
         GhUiFill(box, GH_ROLE_PANEL, 0.f);
         GhUiStroke(GhUiInset(box, 0.5f, 0.5f), c.searchActive ? GH_ROLE_ACCENT : GH_ROLE_EDGE,
                    0.f, GhThemeCurrent().stroke);
@@ -154,6 +155,7 @@ inline void Tabs(D2D1_RECT_F& body, const GhUiChrome& c)
     for (int i = 0; i < c.tabCount; ++i, y += labelH + 5.f * s) {
         const bool active = i == c.tab;
         const auto blade = D2D1::RectF(rail.left, y, rail.right, y + labelH);
+        GhUiFocusPaint motion(ghuimotion::Part::Tab, i, blade, active && c.tabFocus);
         if (active) {
             GhUiTaperedFill(blade, GH_ROLE_SELECTION, 23.f * s);
             GhUiBladeFocus(blade, c.tabFocus ? GH_ROLE_ACCENT : GH_ROLE_EDGE);
@@ -209,6 +211,8 @@ inline void Grid(const GhUiListVM& vm, const D2D1_RECT_F& body)
             const float x = field.left + wall.stepX * (float)col;
             const float y = field.top + (wall.coverH + wall.gap) * (float)(row - first);
             const auto tile = D2D1::RectF(x, y, x + wall.coverW, y + wall.coverH);
+            const unsigned key = item.appId ? item.appId : (0x80000000u | unsigned(i));
+            GhUiFocusPaint motion(ghuimotion::Part::Cover, key, tile, i == vm.sel, !item.disabled && !item.header);
             ghlayout_cabinet::Poster(tile, item, i == vm.sel);
             if (i == vm.sel)
                 GhUiTaperedFill(D2D1::RectF(tile.left - 3.f * s, tile.top - 3.f * s,
@@ -326,6 +330,7 @@ inline void TitlePage(const GhUiModalVM& vm)
         GhUiParagraph(vm.note.c_str(), GH_TYPE_SMALL, text, GH_ROLE_TEXT_DIM);
     }
     if (actionable) {
+        GhUiFocusPaint motion(ghuimotion::Part::Choice, 0, play, true);
         GhUiTaperedFill(play, GH_ROLE_ACCENT, 20.f * s);
         float x = play.left + 18.f * s;
         x += GhUiGlyphDraw(GH_GLYPH_A, x, (play.top + play.bottom) * 0.5f, GH_ROLE_BG) + 12.f * s;
@@ -377,6 +382,7 @@ inline void Modal(const GhUiModalVM& vm)
         for (int i = 0; i < vm.choiceCount; ++i) {
             const float x = choices.left + (w + gap) * (float)i;
             const auto key = D2D1::RectF(x, choices.top, x + w, choices.bottom);
+            GhUiFocusPaint motion(ghuimotion::Part::Choice, i, key, i == vm.sel);
             GhUiTaperedFill(key, i == vm.sel ? GH_ROLE_SELECTION : GH_ROLE_PANEL_ALT, 12.f * s);
             if (i == vm.sel) GhUiBladeFocus(key, accent);
             GhUiTextDraw(vm.choices[i].c_str(), GH_TYPE_SMALL, GhUiInset(key, 14.f * s, 0.f),

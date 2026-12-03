@@ -157,6 +157,7 @@ inline D2D1_RECT_F Chrome(const GhUiChrome& c)
         for (int i = 0; i < c.tabCount; ++i) {
             const D2D1_RECT_F cell = D2D1::RectF(seg.left + cw * (float)i, seg.top,
                                                  seg.left + cw * (float)(i + 1), seg.bottom);
+            GhUiFocusPaint motion(ghuimotion::Part::Tab, i, cell, i == c.tab && c.tabFocus);
             if (i == c.tab) {
                 // Only the ends of the control are rounded, so a selected middle
                 // segment is a square fill clipped to the control's own shape --
@@ -282,6 +283,7 @@ inline void Grid(const GhUiListVM& vm, const D2D1_RECT_F& body)
                 field.left + (tileW + gap) * (float)cx + tileW,
                 field.top  + (tileH + gap) * (float)r + tileH);
             const bool cur = (i == vm.sel) && !row.header && !row.disabled;
+            GhUiFocusPaint motion(ghuimotion::Part::Cover, i, tile, cur, !row.disabled && !row.header);
             const float rad = TileRadius();
 
             if (cur) {
@@ -418,6 +420,7 @@ inline void List(const GhUiListVM& vm, const D2D1_RECT_F& body)
         const float y = panel.top + pad + (float)vi * rowH;
         const D2D1_RECT_F box = D2D1::RectF(panel.left + pad, y, panel.right - pad, y + rowH);
         const bool cur = (i == vm.sel) && !row.header && !row.disabled;
+        GhUiFocusPaint motion(ghuimotion::Part::Row, i, box, cur, !row.disabled && !row.header);
 
         if (row.header) {
             GhUiFill(box, GH_ROLE_PANEL_ALT, 0.f);
@@ -563,6 +566,7 @@ inline void Modal(const GhUiModalVM& vm)
             const D2D1_RECT_F cell = D2D1::RectF(btns.left + cw * (float)i, btns.top,
                                                  btns.left + cw * (float)(i + 1), btns.bottom);
             const bool pick = (i == vm.sel);
+            GhUiFocusPaint motion(ghuimotion::Part::Choice, i, cell, pick);
             if (pick) {
                 // The bottom corners belong to the panel, so only the outer
                 // cells round, and only at the bottom -- approximated by

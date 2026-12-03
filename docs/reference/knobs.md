@@ -233,6 +233,7 @@ What the guest is told about the machine, and how frames reach the screen.
 
 | Knob | Default | 0 ok | What it does |
 |---|---|---|---|
+| `gh_ui_motion` | System animation preference | yes | `0` uses stationary controller and pointer cues. `1` enables focus transitions on launcher controls and in-game guide selections. Environment override `GH_UI_MOTION`. Read at launcher startup. |
 | `gh_nexia_dashboard` | 1 on experimental console-theme builds, 0 otherwise | no | 1 opens Nexia PC Home with Library, Packages, Themes, and available Last Played and Diagnostics actions. 0 opens the legacy library. Relaunch after editing the knob. |
 | `gh_steam_fast_downloads` | 1 in the steam-library profile, 0 in baseline | no | Toggle from Library → Menu → Packages → LB. Uses concurrent requests, connection reuse and fewer progress redraws for Steam game installs. Applies to the next acquisition. |
 
@@ -644,6 +645,7 @@ knobs; the comment block at the call site is the documentation.
 | `gh_minmax_samp` | `GH_MINMAX_SAMP` | 1 | yes | `src/loader/guest_loader.cpp` | `GhMinMaxSampMode` |
 | `gh_mouse_pointer` | `GH_MOUSE_POINTER` | 1 | no | `src/loader/guest_loader.cpp` | `Bed_EnableMouseInPointer` |
 | `gh_newbe_scan` | `GH_NEWBE_SCAN` | 0 | no | `src/loader/guest_loader.cpp` | `GhNewbeScanFault` |
+| `gh_ui_motion` | `GH_UI_MOTION` | System animation preference | yes | `src/loader/launcher_ui.h` | `LuiInit` |
 | `gh_nexia_dashboard` | `GH_NEXIA_DASHBOARD` | 1 on experimental console-theme builds, 0 otherwise | no | `src/loader/launcher_ui.h` | `LuiDashboardEnabled` |
 | `gh_no_evict` | `GH_NO_EVICT` | 0 | no | `src/loader/guest_loader.cpp` | `Hook_D12Evict` |
 | `gh_no_gpu_timeout` | `GH_NO_GPU_TIMEOUT` | 0 | no | `src/loader/guest_loader.cpp` | `GhNoGpuTimeout` |

@@ -136,6 +136,7 @@ inline void GhDashboardDrawLibrary(const D2D1_RECT_F& rect,
                                    const GhDashboardPageContext& vm, float scale)
 {
     const bool focused = vm.menu.Focus() == GhDashboardAction::Library;
+    GhUiFocusPaint motion(ghuimotion::Part::Home, unsigned(GhDashboardAction::Library), rect, focused);
     GhDashboardCard(rect, focused, scale);
     const bool compact = vm.recentName && *vm.recentName;
     const float pad = 28.f * scale;
@@ -178,6 +179,7 @@ inline void GhDashboardDrawRecent(const D2D1_RECT_F& rect,
                                   const GhDashboardPageContext& vm, float scale)
 {
     const bool focused = vm.menu.Focus() == GhDashboardAction::Recent;
+    GhUiFocusPaint motion(ghuimotion::Part::Home, unsigned(GhDashboardAction::Recent), rect, focused);
     GhDashboardCard(rect, focused, scale);
     const float pad = 28.f * scale;
     const float labelHeight = GhUiLineHeight(GH_TYPE_SMALL);
@@ -268,6 +270,7 @@ inline void GhUiPageDashboard(const GhDashboardPageContext& vm)
         const auto rect = D2D1::RectF(rightStart, y, body.right, y + rowHeight);
         const auto action = vm.menu.ConsoleAction(row);
         const bool focused = vm.menu.Focus() == action;
+        GhUiFocusPaint motion(ghuimotion::Part::Home, unsigned(action), rect, focused);
         if (action == GhDashboardAction::Packages) {
             const auto updates = GhDashboardPackagesStatus(vm.updates);
             GhDashboardDrawConsoleCard(rect, focused, L"Packages", updates.c_str(), scale);
