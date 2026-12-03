@@ -11,7 +11,7 @@ An off-by-default setting. When on, the launcher listens on TCP port 8880 (or th
 - upload a game folder, resumably;
 - pick which exe to run and set a name and arguments;
 - start the game on the TV;
-- read the last run's log and send it as a crash report;
+- read the last run’s scrubbed log;
 - delete a game it added.
 
 It cannot touch Steam titles, installed packages, settings, or any file outside the custom-games store. What it creates shows up in the library as custom rows; see [library.md](library.md).
@@ -75,7 +75,6 @@ All under the console's own origin. Everything except the page and the two pairi
 | `DELETE /api/games/<id>?confirm=<id>` | Delete; the id must be repeated |
 | `POST /api/games/<id>/play` | Ask the TV to start it (202). Refused unless the TV is on the library wall. |
 | `GET /api/games/<id>/log` | Scrubbed tail of the last run's log |
-| `POST /api/games/<id>/report` | Send that log as a crash report to the build's site (`POST <site>/api/crash-report`, see `gh_site.h`). A build with no site answers that none is configured |
 
 Status codes used with specific meaning: 409 (a game is running, or a file is already being sent, or files are still arriving), 422 (a name, path or exe the console will not accept), 507 (out of space; the store always keeps 1 GiB free, `kKeepFreeBytes`).
 
@@ -97,7 +96,7 @@ On top of that:
 - Upload paths go through `SafeRel`: relative only, no `..`, no drive or device names, at most 200 characters, at most 100000 files per game. Names and arguments are cleaned to single-line text with length limits.
 - Token comparison is constant time (`ConstEq`).
 - Uploaded executables are inspected (`InspectExe`) but not trusted. They run in the same app container as any other guest and get no title-specific treatment and no Steam runtime.
-- Crash reports from custom games are filed under the exe's base name and hash, never the name the user typed, and the log is scrubbed before it is stored or shown.
+- The launcher scrubs each custom game’s local log before saving it for display to paired browsers. The console’s private crash-report controls are described in [Crash screen and crash report](crash-report.md).
 - The diagnostic log records method, a truncated path and status for changes and refusals. It never records tokens or codes.
 
 Known limits, stated plainly:

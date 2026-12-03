@@ -404,17 +404,7 @@ async function logPanel(g, panel) {
   try { log = (await api("GET", "/api/games/" + g.id + "/log")).log; } catch (e) { panel.textContent = e.message; return; }
   panel.textContent = "";
   if (!log) { panel.append(el("p", { class: "dim" }, "No log yet. Play the game once and its log appears here.")); return; }
-  const msg = el("p", { class: "faint" });
-  panel.append(
-    el("pre", { class: "log" }, log),
-    el("p", { class: "faint" }, "Sending a report sends exactly the text above, plus the program's file name, size and fingerprint (SHA-256), whether it's 32- or 64-bit, your console model and launcher version to the upstream reporting service. Never the game's files or the name you gave it. Anything that could identify you was replaced with <x> before it was saved."),
-    el("div", { class: "row" },
-      el("button", { class: "primary", onclick: async (ev) => {
-        ev.target.disabled = true;
-        try { await api("POST", "/api/games/" + g.id + "/report"); msg.textContent = "Sent. Thank you, this helps."; msg.className = "result ok"; }
-        catch (e) { msg.textContent = e.message; msg.className = "note err"; ev.target.disabled = false; }
-      } }, "Send crash report")),
-    msg);
+  panel.append(el("pre", { class: "log" }, log));
 }
 
 function deletePanel(g, panel) {

@@ -13,12 +13,12 @@ loader is built to write that log well. Treat the log as the primary interface.
 
 ## Nexia diagnostics export
 
-In the experimental Nexia Console build, open **Home → Diagnostics → X Crash sharing**. Choose **A Enable sharing** before reproducing a problem. If the launcher itself closes, reopen it to process the previous session. Choose **A Stop sharing** to disable submissions and discard a pending report. The project inbox keeps each structured report for about three days. [Fields and retention](../../services/crash-intake/README.md)
+Open **Settings → Diagnostics → Crash reports** or press **Y** on a game failure screen. A successful submission displays a receipt from the private Nexia inbox. **Sharing settings** controls automatic reports and launch checkpoints. The inbox expires reports after three days. [Report controls](../launcher/crash-report.md) · [Fields and retention](../../services/crash-intake/README.md)
 
 The experimental export is off by default. Set the ASCII file `gh_nexia_diagnostics.txt` to `1`
 in the launcher's LocalState before startup. The startup knob also accepts
 `GH_NEXIA_DIAGNOSTICS`. Open **Diagnostics** with View from the library wall
-or from a handled crash screen. Choose **A Export ZIP** to write
+or from a handled crash screen. Select the ZIP export action to write
 `LocalState/NexiaDiagnostics.zip`, then use Device Portal to retrieve it.
 Each export replaces the previous ZIP after the write completes. B returns
 without creating an export.
@@ -30,8 +30,7 @@ in oldest-to-newest order. Each summary has the same `counts` list. Existing
 readers can still use the top-level current-process `counts`. The archive
 accepts only fixed cause codes, so raw logs, file paths, game or account names,
 device IDs, timestamps, credentials and tokens are excluded. The export stays on the
-console. Greenhouse's existing, separately confirmed crash report still uses
-its own scrubbed log preview and upload flow.
+console. Crash submissions use a separate structured format.
 
 The current producers are:
 
@@ -362,5 +361,4 @@ first to see which command-list methods the game calls.
   chatty line has filled the log budget before.
 - Gate expensive instruments behind a knob that defaults to off, and print a line when the knob is armed
   so that "nothing was logged" can be told apart from "the instrument never ran".
-- Never log secrets or account identifiers. Crash reports built from this log are scrubbed by a
-  whitelist filter in `src/loader/gh_crash.h` before they leave the console, but the local file is not.
+- Keep secrets and account identifiers out of diagnostics. Private submissions use a bounded event schema. The launcher scrubs custom-game log text before making it available to a paired browser.

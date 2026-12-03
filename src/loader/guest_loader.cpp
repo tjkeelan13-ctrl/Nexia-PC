@@ -170,10 +170,7 @@ static const wchar_t* kDevBake   = L"D:\\DevelopmentFiles\\ghbake\\";  // §47: 
 // RunGuest and the launcher_ui.h include in App::Run.
 static std::wstring g_launcherSelectedGuest;
 static uint32_t     g_launcherSelectedApp = 0;   // Steam appid of the picked row
-// The picked row's display name. Only a crash report uses it (§64): the site keys
-// its CrashReport on a title NAME, and the app id alone names nothing for the ~161
-// owned titles that are not in corpus/compat/compat.json -- which are exactly the
-// ones a stranger's report would be about.
+// The optional remote-management panel displays the selected library title.
 static std::wstring g_launcherSelectedName;
 #endif
 // §65. A game the user uploaded from a browser (gh_custom.h). Decided at the
@@ -181,8 +178,7 @@ static std::wstring g_launcherSelectedName;
 // mods recovery gets it too. While it is set: no title config matches the exe by
 // name (the generic Unreal default still does), the Steam singleton is never
 // handed out and our Steam client engine is never offered -- a Steam DLL loads
-// from the game's own folder or not at all -- and a crash report is filed under
-// the exe's name, never the name the user typed.
+// from the game's own folder or not at all.
 static bool         g_customRun = false;
 static std::string  g_customId;           // 12 lowercase hex: the folder under gh_custom\.
 static std::wstring g_customArgs;         // the user's launch options, leading space included

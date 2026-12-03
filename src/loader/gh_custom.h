@@ -3,7 +3,7 @@
 // The store, the PE check, browser pairing and sessions, and the API that
 // console.html talks to. gh_web.h is the transport; this file is everything the
 // server says. The launcher wires it up with Hooks (is a game running, show the
-// pairing code on the TV, queue a launch, send a report) and reads List() as one
+// pairing code on the TV, queue a launch) and reads List() as one
 // more library source.
 //
 // Layout, on the console's DevelopmentFiles volume (no quota, where games already
@@ -597,7 +597,6 @@ struct Hooks {
     std::function<void(const std::string& code, const std::string& label)> pairShow;  // put the code on the TV
     std::function<void()> libraryChanged;                                      // re-read the picker rows
     std::function<bool(const std::string& id, std::string& why)> requestLaunch;
-    std::function<bool(const std::string& id, std::string& why)> sendReport;
     std::function<std::string()> pageHtml;
     std::function<std::string()> version;
     std::function<void(const std::string&)> log;
@@ -698,7 +697,6 @@ public:
         if (sub == "exes" && r.method == "GET") return Exes(id);
         if (sub == "play" && r.method == "POST") return Play(id);
         if (sub == "log" && r.method == "GET") return LastLog(id);
-        if (sub == "report" && r.method == "POST") return Report(id);
         return ghweb::Error(404, "not found");
     }
 
@@ -1001,17 +999,6 @@ private:
         std::string log;
         store_.LastLog(id, log);
         return ghweb::Json(200, "{\"log\":" + ghweb::JStr(log) + "}");
-    }
-
-    ghweb::Response Report(const std::string& id)
-    {
-        Game g;
-        if (!store_.Load(id, g)) return ghweb::Error(404, "no game with that id");
-        std::string log;
-        if (!store_.LastLog(id, log) || log.empty()) return ghweb::Error(409, "there is no log from a run yet");
-        std::string why = "reports are not available in this build";
-        if (!h_.sendReport || !h_.sendReport(id, why)) return ghweb::Error(502, why);
-        return ghweb::Json(200, "{\"ok\":true}");
     }
 
     Store store_;

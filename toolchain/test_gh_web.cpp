@@ -390,8 +390,7 @@ static void TestApi(const fs::path& w)
     ghcustom::Game g;
     CHECK(api.GetStore().Load(id, g) && g.name == "Renamed" && g.args == "-windowed -nosound" && g.exe == "MyGame.exe");
 
-    // Play queues a launch; a log appears after a run; a report needs that log.
-    CHECK(c.Do("POST", "/api/games/" + id + "/report").status == 409);
+    // Play queues a launch; a log appears after a run; a paired browser can read it locally.
     CHECK(c.Do("POST", "/api/games/" + id + "/play").status == 202 && launched == id);
     running = true;
     CHECK(c.Do("POST", "/api/games/" + id + "/play").status == 409);
@@ -399,7 +398,7 @@ static void TestApi(const fs::path& w)
     CHECK(api.GetStore().RecordRun(id, -1073741819, true, "STAGE=guest_done <x>\n"));
     CHECK(Field(c.Do("GET", "/api/games/" + id + "/log").body, "log") == "STAGE=guest_done <x>\n");
     CHECK(api.GetStore().Load(id, g) && g.last.has && g.last.crashed && g.last.exit == -1073741819);
-    CHECK(c.Do("POST", "/api/games/" + id + "/report").status == 502);   // no sendReport hook in this test
+    CHECK(c.Do("POST", "/api/games/" + id + "/report").status == 404);   // a cached web page cannot forward logs
 
     // An installer-only folder cannot finish.
     auto cr2 = c.Do("POST", "/api/games", "{\"name\":\"Setup\"}");

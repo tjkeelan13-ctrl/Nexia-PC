@@ -8,11 +8,14 @@ New installations enable automatic failure reports and background launch checkpo
 
 Reports include the game’s recorded outcome, the loader phase, error codes and up to 16 observed loader events. Half-Life, Geometry Dash and Garry’s Mod have dedicated title labels in reports and launch checkpoints. Other games appear as `other`. The full local ZIP stays on the console. Nexia maintainers can inspect the received report through the connected private workspace. [Inbox fields and retention](../../services/crash-intake/README.md)
 
-With automatic sharing off, you can capture a single reproduction. Open **Settings → Diagnostics → Crash reports → Sharing settings → Capture next launch** before pressing Play. Waiting for the checkpoint confirmation lets the inbox record the launch before handing control to the game. If the launcher disappears, the inbox can retain the last stage it received. A checkpoint alone cannot identify the cause or show that a crash occurred. Turning on automatic sharing clears any manual arm. A successful upstream log submission uses the separate Greenhouse service. Only the private Nexia report screen shows a Nexia receipt.
+With automatic sharing off, you can capture a single reproduction. Open **Settings → Diagnostics → Crash reports → Sharing settings → Capture next launch** before pressing Play. Waiting for the checkpoint confirmation lets the inbox record the launch before handing control to the game. If the launcher disappears, the inbox can retain the last stage it received. A checkpoint alone cannot identify the cause or show that a crash occurred. Turning on automatic sharing clears any manual arm.
 
-## Upstream crash reporting
+The game failure screen's **Y** action opens the private report or its receipt. With diagnostic export enabled, press **View** and select the ZIP export action to save the ZIP locally. The paired local browser can still display a custom game’s scrubbed last log. The old browser submission route has been removed.
 
-On the game failure screen, **X → Upstream log** sends a scrubbed log to the original Greenhouse service. **Upstream log sent** means its server returned HTTP 201. **Upstream log unconfirmed** shows the reported error. Only the upstream maintainers can look up a previous upstream submission. For a confirmation you can share with Nexia maintainers, use **Y** and look for the private inbox receipt.
+<details>
+<summary>Historical Greenhouse crash-screen and scrubber implementation</summary>
+
+The following notes describe the original upstream releases, including their retired log upload, original control bindings and build options. Current Nexia controls and reporting behavior are documented above.
 
 What this covers: what the launcher does when a game crashes or fails to start (the crash
 observer, the crash screen, the modded-crash screen drawn by a restarted host and its "Start
@@ -430,3 +433,5 @@ Knob reference: [../reference/knobs.md](../reference/knobs.md).
   required for "Start without mods", because Unity cannot start twice in one process.
 - **Upload on its own thread** for the same reason: a blocking call on that screen would look
   like the launcher dying too.
+
+</details>

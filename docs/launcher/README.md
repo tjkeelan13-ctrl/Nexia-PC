@@ -32,7 +32,7 @@ Consequences worth knowing before you read any of the code:
 | `gh_custom.h` | "Your own games": the on-disk store and the HTTP API the browser page talks to. |
 | `gh_web.h` | The small LAN web server. |
 | `gh_remote.h` | The console's half of the end-to-end encrypted phone protocol. Compiled into the Launcher only with `GH_REMOTE_RELAY`. |
-| `gh_site.h` | The project website as the console sees it: one base URL (`GH_SITE_URL`, overridden by `LocalState\gh_site_url.txt`) and a JSON POST. Used for the default package repository and crash reports. |
+| `gh_site.h` | The project website as the console sees it: one base URL (`GH_SITE_URL`, overridden by `LocalState\gh_site_url.txt`) and a JSON POST. Used for the default package repository and optional phone relay. |
 | `gh_crypto.h` | Shared Windows CNG helpers (base64url, HMAC-SHA256, HKDF, AES-GCM, ECDH) used by `gh_remote.h`. |
 | `gh_input.h` | Pad to keyboard/mouse profiles for the running game (edited from the overlay). |
 

@@ -1,5 +1,5 @@
 // Automatic sharing sends only the typed session outcome to the compiled HTTPS
-// endpoint. Local diagnostic exports and the upstream crash report do not use it.
+// endpoint. Diagnostic ZIP exports remain local.
 #pragma once
 
 #include "gh_crash_delivery_view.h"

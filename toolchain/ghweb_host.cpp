@@ -5,7 +5,7 @@
 // browser off-console:
 //   * pairing is approved automatically after 1.5 s (the TV would ask);
 //   * "Play on TV" pretends a game runs for 8 s, then records a crashed run with a
-//     short made-up log, so the log/report UI has something to show;
+//     short made-up log, so the log UI has something to show;
 //   * touch <root>/.running to make the API answer "a game is running" (409).
 // The page is re-read from disk on every request, so edits show on reload.
 //
@@ -45,11 +45,6 @@ int main(int argc, char** argv)
                 "LAUNCH custom <x>\nSTAGE=guest_start arch=x64\nVEH 0xc0000005 at <x>.exe+0x1a2b3\nSTAGE=guest_done exit=0xc0000005\n");
             std::printf("TV: run of %s ended (pretend crash)\n", id.c_str());
         }).detach();
-        return true;
-    };
-    h.sendReport = [](const std::string& id, std::string& why) {
-        std::printf("SITE: would send a report for %s\n", id.c_str());
-        why = "sent";
         return true;
     };
     h.pageHtml = [&] { std::string s; ghcustom::ReadText(page, s, 4 << 20); return s; };

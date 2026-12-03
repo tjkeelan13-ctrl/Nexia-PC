@@ -39,7 +39,7 @@
 // invites in the overlay, Verify -- is decided at run time by whether an installed
 // source provides "steam-runtime" (#261; it replaced the GH_NO_STEAM build).
 #include "gh_repo.h"         // package repository client (Step 3): Packages page, update check
-#include "gh_site.h"         // the project site: where the default repository and crash reports live
+#include "gh_site.h"         // default package repository and optional remote-management relay
 #include "gh_pak.h"          // record packs (§44): the shader corpus
 #include "gh_mods.h"         // §51 M1: Thunderstore mods into r2modman-layout profiles
 #include "qrcodegen.h"       // QR codes on the TV (corpus/vendor/qrcodegen, MIT)
@@ -6009,40 +6009,10 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
 }
 
 // ---------------------------------------------------------------------------
-// §64. What a crash report is FILED UNDER. The site keys CrashReport on a title
-// name, so this is the whole chain, best first:
-//   the picked row's display name  ->  the dataset's Steam name for the app id
-//   ->  the mod run record's title id  ->  "app <id>".
-// Empty only when nothing at all was picked, and Upload() refuses that.
-// ---------------------------------------------------------------------------
-static std::string LuiCustomReportTitle(const std::wstring& exePath);   // §65, below
-static ghcrash::Custom LuiCustomReportInfo(const std::wstring& exePath, const std::string& arch);
-static std::string LuiCrashTitleName()
-{
-    if (g_customRun) return LuiCustomReportTitle(g_launcherSelectedGuest);   // §65: the exe, never the typed name
-    std::string n;
-    if (!g_launcherSelectedName.empty()) n = LuiNarrow(g_launcherSelectedName);
-    if (n.empty()) {
-        const ghcompat::View v = ghcompat::Find(g_launcherSelectedApp);
-        if (!v.name.empty()) n = v.name;
-    }
-    if (n.empty()) { GhModRun r; if (GhModRunRead(r)) n = r.title; }
-    if (n.empty() && g_launcherSelectedApp) n = "app " + std::to_string(g_launcherSelectedApp);
-    if (n.size() > 120) n.resize(120);        // the site's own limit on the field
-    return n;
-}
-
-// ---------------------------------------------------------------------------
 // Post-guest crash / session-ended screen. The launcher stays up: A or B
 // dismisses back to the picker. D-pad scrolls the last Diag lines. With `alt`
 // (§52: "Start without mods"), A takes that action instead and returns true.
 //
-// Y offers to send the log to the site (§64). It is the console's only outbound
-// path and it opens for nobody but the user: Y asks, and the question names the
-// four things that go and the three kinds of thing that are removed first. The
-// upload runs on its own thread, because this screen follows a dead guest whose
-// threads may still hold locks and a blocking WinHTTP call here would read as
-// the launcher having died too.
 // ---------------------------------------------------------------------------
 static bool LauncherShowCrash(const std::wstring& title, const std::wstring& reason,
                               const std::vector<std::string>& entries, const wchar_t* alt = nullptr,
@@ -6071,9 +6041,6 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
     WORD prev = 0xFFFF;
     DWORD lastNav = 0;
 
-    // §64 report state. kOff is the log page; the other three are modals over it.
-    enum { kOff = 0, kAsk, kSending, kDone };
-    int rep = kOff;
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
     const bool reportable = displayedSession && ghcollect::Reportable(*displayedSession);
     ghcollect::DeliveryView delivery;
@@ -6081,14 +6048,6 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
 #else
     (void)displayedSession;
 #endif
-    const std::string repTitle = LuiCrashTitleName();
-    // The site must exist and the title must have a name, or there is nothing to
-    // offer -- a build with GH_SITE_URL set to "". Decided once, so the hint does
-    // not appear and then fail.
-    const bool canReport = !ghsite::Server().empty() && !repTitle.empty();
-    auto repState = std::make_shared<std::atomic<int>>(0);     // 0 running, 1 ok, 2 failed
-    auto repWhy   = std::make_shared<std::string>();
-    auto repWhyMu = std::make_shared<std::mutex>();
     // Log text is arbitrary bytes (stack dumps run to kilobytes; game logs
     // carry escapes and UTF-8). Draw printable ASCII only, one screen width.
     auto widen = [](const std::string& s) {
@@ -6157,135 +6116,27 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
         if (ly_lo && navGate) synth |= XINPUT_GAMEPAD_DPAD_DOWN;
         WORD pressed = synth & ~prev;
         prev = b;
-        // ---- §64 the report, when one of its modals owns the screen ----------
-        // Handled BEFORE the log page's own keys, and every one of them returns:
-        // A on the ask must not also be the alt action or the dismiss below.
-        if (rep != kOff) {
-            if (rep == kAsk) {
-                if (pressed & XINPUT_GAMEPAD_A) {
-                    rep = kSending;
-                    *repState = 0;
-                    Diag("CRASHREPORT sending title='" + repTitle + "' app=" +
-                         std::to_string(g_launcherSelectedApp));
-                    // `entries`, not `lines`: Scrub() does its own splitting, and
-                    // the copy is deliberate -- this thread outlives the frame.
-                    std::thread([repState, repWhy, repWhyMu, repTitle,
-                                 ent = entries, ver = LuiVersionStr(GhOwnPackageVersion()),
-                                 custom = g_customRun, guest = g_launcherSelectedGuest, id = g_customId]{
-                        // §65: an uploaded game's report says so, with the exe's hash.
-                        ghcrash::Custom ci;
-                        if (custom) {
-                            ghcustom::Game g;
-                            ghcustom::Store st{std::filesystem::path(LuiCustomRoot())};
-                            st.Load(id, g);
-                            ci = LuiCustomReportInfo(guest, g.arch);
-                        }
-                        ghcrash::Result r = ghcrash::Upload(repTitle, ent, ver, ci);
-                        { std::lock_guard<std::mutex> lk(*repWhyMu); *repWhy = r.why; }
-                        *repState = r.ok ? 1 : 2;
-                        Diag(std::string("CRASHREPORT ") + (r.ok ? "ok" : "failed: " + r.why));
-                    }).detach();
-                } else if (pressed & XINPUT_GAMEPAD_B) {
-                    rep = kOff;
-                    Diag("CRASHREPORT declined");
-                }
-            } else if (rep == kSending) {
-                if (*repState != 0) rep = kDone;          // B does not cancel an in-flight POST
-            } else {  // kDone
-                if (pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B)) rep = kOff;
-            }
-        } else {
-            if ((pressed & XINPUT_GAMEPAD_BACK) && LuiDiagnosticsAvailable()) {
-                LauncherDiagnostics(&beat->t);
-                prev = 0xFFFF;
-                continue;
-            }
-            if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) {
-                if (scroll > 0) { scroll--; lastNav = now; }
-            }
-            if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate)) {
-                int maxs = (n > nfit) ? n - nfit : 0;
-                if (scroll < maxs) { scroll++; lastNav = now; }
-            }
-#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-            if (pressed & XINPUT_GAMEPAD_Y) {
-                LuiShowPrivateReport(&beat->t);
-                prev = 0xffff;
-                continue;
-            }
-            constexpr WORD upstreamKey = XINPUT_GAMEPAD_X;
-#else
-            constexpr WORD upstreamKey = XINPUT_GAMEPAD_Y;
-#endif
-            if ((pressed & upstreamKey) && canReport && *repState != 1) rep = kAsk;
-            if (alt && (pressed & XINPUT_GAMEPAD_A)) return true;
-            if (pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B)) return false;
-        }
-
-        // ---- §64 the report's three modals ----------------------------------
-        // Drawn INSTEAD of the log page, and each owns the screen (overPage is
-        // false), so the page under it is not scrimmed but replaced -- the same
-        // archetype the uninstall prompt uses.
-        if (rep != kOff) {
-            GhUiModalVM mv;
-            mv.overPage = false;
-            mv.sel = 0;
-            if (rep == kAsk) {
-                mv.heading.set(L"SEND UPSTREAM LOG");
-                mv.body.set(L"Share this log with the original Greenhouse reporting service?");
-                mv.detail.setElided(ghrepo::Widen(repTitle).c_str());
-                // The consent: WHAT GOES, then what is taken out first. Both
-                // halves matter -- "we remove personal data" with no list is a
-                // promise the person cannot check.
-                if (g_customRun)    // §65: what goes for a file the user brought
-                    mv.note.set(L"Sends the end of this log, the program's file name and a fingerprint of it "
-                                L"(not the file), the console model and the launcher version. Account names, "
-                                L"file paths and anything key-shaped are removed first.");
-                else
-                mv.note.set(L"Sends the end of this log, the game's name, the console model and the "
-                            L"launcher version. Account names, file paths and anything key-shaped "
-                            L"are removed first.");
-                mv.addChoice(L"A  Send");
-                mv.addChoice(L"B  Cancel");
-            } else if (rep == kSending) {
-                mv.heading.set(L"SENDING…");
-                mv.body.setElided(ghrepo::Widen(repTitle).c_str());
-                mv.note.set(L"Waiting for the upstream service.");
-            } else {
-                const bool ok = (*repState == 1);
-                std::string why;
-                { std::lock_guard<std::mutex> lk(*repWhyMu); why = *repWhy; }
-                mv.danger = !ok;
-                mv.heading.set(ok ? L"UPSTREAM LOG SENT" : L"UPSTREAM LOG UNCONFIRMED");
-                mv.body.set(ok ? L"The original Greenhouse service accepted this log."
-                               : L"The upstream service did not acknowledge this log.");
-                // The reason goes in the NOTE, not the detail. A modal's detail is
-                // drawn in ACCENT, which on every theme is the colour of something
-                // having gone RIGHT -- the same mistake the crash screen's own
-                // `reason` line made and had fixed: a green sentence under a red
-                // headline. The note is dim text, which is what a reason is.
-                if (ok) {
-#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-                    mv.note.set(L"Press Y on the game failure screen to check your private Nexia PC report and receipt.");
-#else
-                    mv.note.set(L"The compatibility log went to the upstream service.");
-#endif
-                } else {
-                    std::wstring nw = ghrepo::Widen(why);
-                    if (!nw.empty()) nw += L". ";
-                    nw += L"Nothing was sent. The log is still on screen behind this.";
-                    mv.note.setElided(nw.c_str());
-                }
-                mv.addChoice(L"A  Back to the log");
-            }
-            auto* dcm = g_lui.dc.get();
-            dcm->BeginDraw();
-            GhUiPageModal(mv);
-            dcm->EndDraw();
-            LuiPresent();
-            Sleep(16);
+        if ((pressed & XINPUT_GAMEPAD_BACK) && LuiDiagnosticsAvailable()) {
+            LauncherDiagnostics(&beat->t);
+            prev = 0xFFFF;
             continue;
         }
+        if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) {
+            if (scroll > 0) { scroll--; lastNav = now; }
+        }
+        if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate)) {
+            int maxs = (n > nfit) ? n - nfit : 0;
+            if (scroll < maxs) { scroll++; lastNav = now; }
+        }
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+        if (pressed & XINPUT_GAMEPAD_Y) {
+            LuiShowPrivateReport(&beat->t);
+            prev = 0xffff;
+            continue;
+        }
+#endif
+        if (alt && (pressed & XINPUT_GAMEPAD_A)) return true;
+        if (pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B)) return false;
 
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
         if (reportable && GetTickCount64() >= nextReportRefresh) {
@@ -6307,10 +6158,6 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
         // came out of told the user about our filesystem, not about their game.
         {
             std::wstring sub = logLabel ? logLabel : L"What the game reported, most recent last";
-            // A sent report leaves a mark, or the person has no way to know it
-            // went and presses Y again (and the hint is gone, which on its own
-            // reads as the button having broken).
-            if (*repState == 1) sub += L" · Upstream log sent";
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
             if (reportable) {
                 using State = ghcollect::DeliveryState;
@@ -6331,9 +6178,6 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
         ch.addHint(GH_GLYPH_Y, !reportable ? L"Crash reports" :
             ghcollect::ConfirmedReceipt(delivery) ? L"View receipt" : L"Nexia crash report");
-        if (canReport && *repState != 1) ch.addHint(GH_GLYPH_X, L"Upstream log");
-#else
-        if (canReport && *repState != 1) ch.addHint(GH_GLYPH_Y, L"Send a report");
 #endif
         if (LuiDiagnosticsAvailable()) ch.addHint(GH_GLYPH_VIEW, L"Diagnostics");
         else ch.addHint(GH_GLYPH_UPDOWN, L"Scroll");
@@ -8788,40 +8632,6 @@ static std::string LuiWebLanAddr()
     return out;
 }
 
-// The name a custom game's crash report is filed under: never what the user typed
-// (that may be anything), only the exe's base name, through the same word scrub
-// the log goes through.
-static std::string LuiCustomReportTitle(const std::wstring& exePath)
-{
-    size_t sl = exePath.find_last_of(L"\\/");
-    std::wstring base = sl == std::wstring::npos ? exePath : exePath.substr(sl + 1);
-    if (base.size() > 4 && 0 == _wcsicmp(base.c_str() + base.size() - 4, L".exe")) base.resize(base.size() - 4);
-    std::string n = ghcrash::ScrubLine("custom:" + LuiNarrow(base));
-    if (n.size() < 8 || n.rfind("custom:", 0) != 0) n = "custom";
-    if (n.size() > 120) n.resize(120);
-    return n;
-}
-
-// The exe's hash, size and architecture: what lets reports about the same file
-// group together on the site without the file or its folder's name going anywhere.
-static ghcrash::Custom LuiCustomReportInfo(const std::wstring& exePath, const std::string& arch)
-{
-    ghcrash::Custom c;
-    c.on = true;
-    c.arch = arch;
-    HANDLE h = CreateFileW(exePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return c;
-    ghweb::Sha256 sh;
-    std::vector<uint8_t> buf(1 << 20);
-    DWORD got = 0;
-    uint64_t total = 0;
-    while (ReadFile(h, buf.data(), (DWORD)buf.size(), &got, nullptr) && got) { sh.Update(buf.data(), got); total += got; }
-    CloseHandle(h);
-    c.exeSize = total;
-    c.exeSha256 = sh.HexFinal();
-    return c;
-}
-
 // The one Api, made the first time anything asks. Never destroyed: the server's
 // threads hold it, and the launcher lives as long as they do.
 static ghcustom::Api& LuiWebApi()
@@ -8841,23 +8651,6 @@ static ghcustom::Api& LuiWebApi()
             g_webLaunchId = id;
             g_webLaunchAt = GetTickCount64();
             return true;
-        };
-        h.sendReport = [](const std::string& id, std::string& why) {
-            ghcustom::Store st{std::filesystem::path(LuiCustomRoot())};
-            ghcustom::Game g;
-            std::string log;
-            if (!st.Load(id, g) || !st.LastLog(id, log) || log.empty()) { why = "there is no log from a run yet"; return false; }
-            std::wstring exe = GhUtf8ToW(g.exe);
-            for (auto& c : exe) if (c == L'/') c = L'\\';
-            const std::wstring path = LuiCustomRoot() + GhUtf8ToW(id) + L"\\" + exe;
-            // The log was scrubbed when the run ended, and that is the text the
-            // page showed. Scrub is idempotent, so Upload's own pass leaves it be.
-            const ghcrash::Result r = ghcrash::Upload(LuiCustomReportTitle(path), {log},
-                                                      LuiVersionStr(GhOwnPackageVersion()),
-                                                      LuiCustomReportInfo(path, g.arch));
-            Diag(std::string("WEB crash report ") + (r.ok ? "sent" : "failed: " + r.why));
-            why = r.why;
-            return r.ok;
         };
         h.pageHtml = [] {
             static const std::string page = [] {
