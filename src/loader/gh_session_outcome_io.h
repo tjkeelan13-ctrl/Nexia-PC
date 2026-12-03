@@ -160,7 +160,7 @@ static void GhCheckpointLauncherRead(ghsession::Reason reason, uint32_t code, ui
 }
 #endif
 
-static ghsession::Result GhPublishSessionOutcome()
+static ghsession::Result GhPublishSessionOutcome(bool confirmedLiveQuit)
 {
     std::lock_guard<std::mutex> lock(g_sessionOutcomeMutex);
     g_sessionActive = false;
@@ -171,8 +171,11 @@ static ghsession::Result GhPublishSessionOutcome()
     g_sessionInProgress.exceptionCode = g_sessionExceptionCode.load(std::memory_order_relaxed);
     g_sessionInProgress.missingApi = g_sessionMissingApi.load(std::memory_order_relaxed);
     g_sessionInProgress.recordedAtSeconds = GhSessionTimeSeconds();
-    const auto outcome = ghsession::Finish(g_sessionInProgress, g_guestUserQuit, g_guestCrashed,
-                                          g_guestExited, static_cast<uint32_t>(g_guestExitCode));
+    // A timed-out Guide quit never reads exit evidence still owned by the live worker.
+    const auto outcome = confirmedLiveQuit
+        ? ghsession::Finish(g_sessionInProgress, true, false, false, 0)
+        : ghsession::Finish(g_sessionInProgress, g_guestUserQuit, g_guestCrashed,
+                            g_guestExited, static_cast<uint32_t>(g_guestExitCode));
     g_lastSessionOutcome = outcome;
     if (GhSessionCaptureEnabled()) GhWriteSessionCheckpoint(outcome);
     return outcome;

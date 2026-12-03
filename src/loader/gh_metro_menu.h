@@ -98,6 +98,18 @@ public:
         CellHere()={tile.x+std::clamp(column,0,tile.w-1), tile.y+std::clamp(row,0,tile.h-1)};
         tabs_=false;
     }
+    bool RestoreFocus(GhDashboardAction action) {
+        for (const auto hub : {GhMetroHub::Home, GhMetroHub::System}) {
+            const auto board = GhMetroTiles(hub,recent_,diagnostics_);
+            for (int i = 0; i < board.count; ++i) {
+                if (board.tiles[i].action != action) continue;
+                SelectHub(hub, false);
+                SelectTile(board.tiles[i]);
+                return true;
+            }
+        }
+        return false;
+    }
     GhDashboardAction Apply(uint8_t actions) {
         if (actions & ghinput::Back) {
             if (hub_ == GhMetroHub::Home) return GhDashboardAction::Library;

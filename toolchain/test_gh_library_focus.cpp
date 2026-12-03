@@ -1,4 +1,5 @@
-#include "../src/loader/gh_library_focus.h"
+#include "../src/loader/gh_game_return.h"
+#include "../src/loader/gh_metro_menu.h"
 #include <cassert>
 #include <vector>
 
@@ -47,6 +48,39 @@ int main()
         assert(restored==3 && origin.home==home);
         assert(origin.Return(visible,currentDrawer,currentQuery,[&]{ visible.clear(); })==0);
     }
+
+    // A clean host restart recreates its UI objects and reorders the library.
+    // The navigation record restores the original row, drawer, search and tile.
+    auto narrow = [](const std::wstring& s){ return std::string(s.begin(),s.end()); };
+    auto wide = [](const std::string& s){ return std::wstring(s.begin(),s.end()); };
+    using ghlibrary::GameReturn;
+    for (const bool home : {false,true}) {
+        auto tile = home ? GhDashboardAction::Recent : GhDashboardAction::Installed;
+        GameReturn start{ghlibrary::PageOrigin::Open(all,2,1,L"pick\n\"quoted\"",home),tile};
+        auto serialized = start.Save(narrow);
+        auto returned = GameReturn::Load(serialized,wide);
+        assert(returned && returned->page.home==home && returned->page.drawer==1);
+        assert(returned->page.query==start.page.query);
+        assert(returned->page.game.Find(reordered)==3 && returned->page.game.index==2);
+        GhMetroMenu menu;
+        menu.SetRecent(true);
+        assert(menu.RestoreFocus(returned->tile) && menu.Focus()==tile);
+        assert(menu.Apply(ghinput::Open)==tile);
+        GhMetroMenu refreshing;
+        if (home) {
+            assert(!refreshing.RestoreFocus(tile) && refreshing.Focus()==GhDashboardAction::Library);
+            refreshing.SetRecent(true);
+            assert(refreshing.RestoreFocus(tile) && refreshing.Focus()==tile);
+        }
+        for (size_t cut=0;cut<serialized.size();++cut)
+            assert(!GameReturn::Load(std::string_view(serialized).substr(0,cut),wide));
+        assert(!GameReturn::Load(serialized+"extra",wide));
+        serialized.replace(0,4,"NGR0");
+        assert(!GameReturn::Load(serialized,wide));
+    }
+    assert(!GameReturn::Load("NGR1\n2\n",wide));
+    assert(!GameReturn::Load("NGR1\n0\n1\n9\n3\n0\n1\n",wide));
+    assert(!GameReturn::Load(std::string(GameReturn::MaxBytes+1,'x'),wide));
 
     // B / A / direction held across the title boundary cannot move the wall,
     // reopen a game or cancel another page. Fresh input on other axes works.
