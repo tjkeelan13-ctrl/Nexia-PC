@@ -52819,7 +52819,7 @@ static bool MapAndRun32(const std::vector<uint8_t>& file)
             const auto reason = completion.reason == ghsession::Reason::None
                 ? ghsession::Reason::RuntimeFailure : completion.reason;
             g_sessionFailure.store(reason, std::memory_order_relaxed);
-            if (reason == ghsession::Reason::NativeMissingImport)
+            if (ghsession::IsMissingImport(reason))
                 g_sessionMissingApi.store(true, std::memory_order_relaxed);
         }
         g_guestExitCode = -1;

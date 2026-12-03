@@ -1,5 +1,5 @@
 #include "gh_json.h"
-#include "gh_session_outcome.h"
+#include "x86/gh_x86_import_evidence.h"
 
 #include <cassert>
 #include <cstdio>
@@ -14,6 +14,19 @@ static std::span<const uint8_t> Bytes(std::string_view text)
 
 int main()
 {
+    using ghx86::MissingImportReason;
+    assert(MissingImportReason("KERNEL32.DLL", "SomeFunction") == Reason::NativeMissingSystem);
+    assert(MissingImportReason("api-ms-win-crt-heap-l1-1-0.dll", "malloc") == Reason::NativeMissingCrt);
+    assert(MissingImportReason("opengl32.dll", "wglExample") == Reason::NativeMissingGraphics);
+    assert(MissingImportReason("winmm.dll", "waveOutExample") == Reason::NativeMissingAudio);
+    assert(MissingImportReason("winmm.dll", "joyExample") == Reason::NativeMissingInput);
+    assert(MissingImportReason("user32.dll", "GetRawInputData") == Reason::NativeMissingInput);
+    assert(MissingImportReason("wsock32.dll", "#10") == Reason::NativeMissingNetwork);
+    assert(MissingImportReason("steam_api.dll", "SteamAPI_Init") == Reason::NativeMissingSteam);
+    assert(MissingImportReason("private-name.dll", "Credential-like-text") == Reason::NativeMissingImport);
+    assert(ghx86::LocalImportLabel("Example.dll", "#32") == "Example.dll!#32");
+    assert(ghx86::LocalImportLabel("C:/Private/Example.dll", "#32").empty());
+    assert(ghx86::LocalImportLabel("Example.dll", "field\nvalue").empty());
     Result started;
     started.title = KnownTitle(70);
     started.phase = Phase::GuestExecution;
