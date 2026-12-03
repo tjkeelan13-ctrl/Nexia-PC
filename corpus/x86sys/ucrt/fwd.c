@@ -1,4 +1,4 @@
-// One api-set forwarder DLL. Every export is a forwarder written in the .def,
+// One api-set forwarder DLL. Every export is a forwarder passed to the linker,
 // so there is nothing to compile but the anchor: a forwarder resolves only
 // once ucrtbase.dll is mapped, and a DLL with no imports would never cause it
 // to be. Importing (and calling) the anchor is what maps it.
