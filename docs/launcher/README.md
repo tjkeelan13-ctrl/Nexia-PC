@@ -64,13 +64,13 @@ The wall also runs maintenance jobs dropped as a text file, `LocalState\gh_cmd.t
 
 ## Nexia PC home
 
-Experimental console-theme builds open the dashboard by default. The Library card shows complete local installs and the number of available library titles when there are any. Last Played opens the normal title screen for the newest playable local title with a play record. Artwork appears when the library art provider has it.
+Experimental console-theme builds open the dashboard by default. The Library card shows complete local installs and the number of available library titles when there are any. Last Played opens the normal title screen for the newest playable local title with a play record. It draws from the same owned cover-art cache as the Library. The fallback uses the dashboard’s original console artwork.
 
 Move between the Library area and the console actions with the D-pad or left stick. A opens the focused card. B opens Library from home and returns to home from the Library root. Packages and Themes return to home after use. Diagnostics appears when export is enabled. A on its export screen saves the local ZIP.
 
 Set `LocalState/gh_nexia_dashboard.txt` to `0` and relaunch to start in the legacy library. Set it to `1` to enable the dashboard on other builds. The installed Xbox app retains its Greenhouse package identity and artwork. [Knob reference](../reference/knobs.md#launcher-dashboard)
 
-Render the empty home off-console with `GH_UI_PAGE=dashboard toolchain/gh_ui_host/build.sh nexia-console`. The `dashboard-recent` fixture exercises the layout with a Last Played card. Run `toolchain/test_gh_ui_dashboard.sh` for the host navigation and status checks.
+Render the empty home off-console with `GH_UI_PAGE=dashboard toolchain/gh_ui_host/build.sh nexia-console`. The `dashboard-recent` fixture exercises the Last Played fallback, and `dashboard-cover` checks the cover frame with a generated texture. Run `toolchain/test_gh_ui_dashboard.sh` for the host navigation and status checks.
 
 ## Files in this directory
 
