@@ -3,6 +3,7 @@
 #include "cm_saved_login.h"
 #include "gh_console_signin_policy.h"
 #include "cm_owned_library.h"
+#include "test_gh_cached_login.h"
 
 #include <cassert>
 #include <cstdio>
@@ -300,6 +301,7 @@ static void checkGameLoginWait() {
 }
 
 static void checkSavedLoginResults() {
+    CheckCachedGameBridge();
     for (int transient : {0, 2, 3, 10, 84}) assert(!ghdl::saved_login_needs_qr(transient));
     for (int rejected : {5, 26, 27}) assert(ghdl::saved_login_needs_qr(rejected));
 }
