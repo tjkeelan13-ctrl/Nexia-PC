@@ -776,7 +776,7 @@ static void GhCoreHeapStats(const char* when);                 // #158 D3D12Core
 static void GhCoreHeapBigDump(const char* when);               // #158 large-request ring
 static void GhSecStats(const char* when);                      // #158 section/mapping traffic (mode 4)
 static void GhSecBigDump(const char* when);                    // #158 section ring (mode 4)
-extern volatile bool g_guestDone;
+extern std::atomic<bool> g_guestDone;
 static void GhRunGuestAtexit();     // §56: the exe's atexit table; exit() runs it, nothing else does
 
 // A guest's exit() terminates the guest WORKER THREAD rather than longjmp-ing
@@ -55065,7 +55065,7 @@ static void RunGuest()
 // changes and any teardown crash never reach the already-activated UI thread.
 // ---------------------------------------------------------------------------
 static volatile bool g_guestStarted = false;
-volatile bool g_guestDone           = false;
+std::atomic<bool> g_guestDone{false};
 
 #ifdef GH_LAUNCHER
 static std::wstring g_launcherPkgGuest;   // package guest\ — restore after each game
@@ -55698,6 +55698,12 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 (void)&PollPointerOnUi;
                 Sleep(20);
             }
+            // The worker publishes its outcome before setting g_guestDone.
+            // Persist it before audio shutdown, TLS detach or image cleanup:
+            // if those close the host, the next activation can still recover
+            // the known failure. Start the network sender only after cleanup.
+            observeSessionFrame();
+            const auto sessionOutcome = GhPublishSessionOutcome();
             g_guestRunning = false;
             g_nexiaPadAssignmentOpen.store(false, std::memory_order_relaxed);
             LuiRemoteSetPlaying(L"");
@@ -55717,8 +55723,6 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 g_guestWorkerH = nullptr;
             }
             NeutralizePreviousGuest();
-            observeSessionFrame();
-            const auto sessionOutcome = GhPublishSessionOutcome();
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
             LuiCrashCollectionAfterSession();
 #endif
