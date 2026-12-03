@@ -1,0 +1,21 @@
+name: Expire Nexia crash reports
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/nexia-expire-crash-reports.yml]
+permissions: {}
+jobs:
+  expire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Remove reports at least 72 hours old
+        shell: bash
+        run: |
+          status=$(curl --silent --show-error --retry 2 --retry-all-errors --max-time 20 \
+            --output /dev/null --write-out '%{http_code}' --request POST \
+            https://nexia-pc-crash-intake.yummy-badge-3091.chatgpt.site/v1/expire)
+          test "$status" = 204
