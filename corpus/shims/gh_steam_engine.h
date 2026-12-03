@@ -1248,7 +1248,7 @@ static void gh_diag_path(char* out) {
         snprintf(out, MAX_PATH, "%s\\Packages\\%s\\LocalState\\gh_ccm.txt", lad, GH_PKG_FAMILY);
     } else { strcpy_s(out, MAX_PATH, "gh_ccm.txt"); }
 }
-#ifdef GH_STEAM_PRIVATE_LOGS
+#ifdef GH_STEAM_LAUNCHER_ACCOUNT
 static void gh_diag_reset() {}
 static void gh_diag_writef(const char*, ...) {}
 #else

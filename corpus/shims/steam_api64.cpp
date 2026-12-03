@@ -130,7 +130,7 @@ static const char* gh_log_path() {
     strcpy_s(path, MAX_PATH, "gh_shim.log");  // last resort: cwd
     return path;
 }
-#ifdef GH_STEAM_PRIVATE_LOGS
+#ifdef GH_STEAM_LAUNCHER_ACCOUNT
 // The published launcher records fixed sign-in stages. Upstream developer
 // trace arguments include account identifiers and raw exception data.
 static void gh_log(const char*) {}
@@ -575,7 +575,7 @@ static LONG CALLBACK gh_veh(EXCEPTION_POINTERS* ep) {
 }
 
 static void gh_enable_fault_trace() {
-#ifndef GH_STEAM_PRIVATE_LOGS
+#ifndef GH_STEAM_LAUNCHER_ACCOUNT
     AddVectoredExceptionHandler(1, gh_veh);
 #endif
 }
