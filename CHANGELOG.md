@@ -2,6 +2,14 @@
 
 ## Experimental integration builds
 
+- Press **A** on a playing game-page trailer for fullscreen, **A** again to pause or resume, and **B** to return to the same place on the page. The video shows elapsed time and total duration when the player has it.
+- The game-page and library download bars now move between confirmed transfer samples. The file counter catches up over several frames. Failed, cancelled and completed transfers show their actual state immediately.
+- The controller bindings picker now shows game covers beside their names. The selected game's artwork and a short, ellipsized description stay visible while editing either player's controls.
+- Home opens with the saved Steam library while the owned list refreshes in the background. Play reuses valid runtime files across launches, including a previous repair cache. For a manual check, select Steam under **System → Updates** and press **RB** to repair the runtime.
+- Half-Life and Garry's Mod have a lower default right-stick look deadzone. Half-Life's default RT jump follows the game's saved jump binding. Garry's Mod keeps A for click/fire and RT for jump, with LB scrolling up and RB scrolling down. Explicit player profiles retain their saved settings.
+- A clean in-game Quit returns to the dashboard tile or library selection used to launch the game. Errors still open the report screen.
+- The x64 Steam bridge now forwards server-directory requests, filters, results and cancellation to the signed-in Steam runtime. Garry's Mod gameplay and controller rebinding with zero add-ons are user-reported on Series X. Public server discovery and joining still need a hardware retest.
+
 - Home and System now form a two-tab dashboard. Move the left stick or D-pad past a tile at either horizontal edge to change tabs. The next board peeks in at the screen edge. Manage, Updates, appearance and diagnostics live under System.
 - The Nexia Console theme uses a shared Steam-inspired navy and blue palette, typography and focus treatment. Tiles enlarge on hover or controller focus, the boards slide between tabs and child menus open with a short reveal. Reduced motion skips the transitions. My games displays original photo-style artwork of a Series X, Series S and controller.
 - Original synthesized sounds distinguish focus, selection, Back and tab changes. Switch them off under System → Settings → Controls → Dashboard sounds. If the audio output is missing at startup, a later navigation action can retry after the output becomes available.
