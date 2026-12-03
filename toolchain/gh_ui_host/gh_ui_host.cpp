@@ -44,6 +44,7 @@
 #include "gh_ui_page_dashboard.h"
 #include "gh_ui_page_themes.h"
 #include "gh_ui_store.h"
+#include "gh_ui_page_report.h"
 #include "gh_ui_themegrid.h"   // the Themes page's wall of live previews
 #include "gh_ui_page_onboard.h"
 
@@ -1135,7 +1136,7 @@ static const char* kPages[] = {
     "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-library", "title", "title-owned", "title-wall",
     "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
-    "entry", "crash", "report", "report-fail", "themes", "themes-big",
+    "entry", "crash", "report", "report-fail", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "themes", "themes-big",
     "onboard1", "onboard4",
     "guide", "guide-input", "guide-profiles", "guide-downloads", "guide-leave",
 };
@@ -1338,6 +1339,15 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     if (page == "crash")     { PaintCrashFixture(); return true; }
     if (page == "report")      { GhUiPageModal(MakeReportFixture()); return true; }
     if (page == "report-fail") { GhUiPageModal(MakeReportFailFixture()); return true; }
+    if (page == "inbox-ready" || page == "inbox-sending" || page == "inbox-sent" || page == "inbox-retry") {
+        using State = ghcollect::DeliveryState;
+        ghcollect::DeliveryView view;
+        view.state = page == "inbox-ready" ? State::Ready : page == "inbox-sending" ? State::Sending :
+            page == "inbox-sent" ? State::Sent : State::Retry;
+        if (view.state == State::Sent) view.receipt = "f14b7280-2c81-4609-88c1-b47095e2d1f4"; // synthetic
+        GhUiPageCrashReport(view, ghreportui::Action::Send, true);
+        return true;
+    }
     return false;
 }
 

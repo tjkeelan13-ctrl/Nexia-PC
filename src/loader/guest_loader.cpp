@@ -55874,7 +55874,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                     DeleteFileW(LuiModsLaunchOncePath().c_str());
                 }
             } else
-                LauncherShowCrash(title, reason, lines);
+                LauncherShowCrash(title, reason, lines, nullptr, nullptr, &sessionOutcome);
             ResetGuestForRelaunch();
         }
 #else

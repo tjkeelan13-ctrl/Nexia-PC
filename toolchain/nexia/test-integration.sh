@@ -11,6 +11,7 @@ suites=(
   toolchain/test_gh_universal_input.sh
   toolchain/test_gh_injected_messages.sh
   toolchain/test_gh_ui_dashboard.sh
+  toolchain/test_gh_crash_report_controls.sh
   toolchain/test_gh_nexia_layout.sh
   toolchain/test_gh_ui_motion.sh
   toolchain/test_gh_store_details.sh
