@@ -144,7 +144,7 @@ diagnostic evidence.
 | Platform | Xbox Series X Developer Mode |
 | Result | The launcher showed “Session Ended” for Half-Life. |
 | Build and trigger | Unspecified. The legacy screen did not distinguish a clean exit, an error exit, or an unidentified termination. |
-| Evidence | User-reported. The cause and hardware reproduction are pending. |
+| Follow-up on Nexia PC 0.1.2.11 | The player saw “Game stopped during execution.” An opt-in report reached guest execution on the native x86 path and recorded a runtime failure without an exit code, exception code or missing-API flag. The specific stop and its relationship to the earlier keyboard settings crash are unknown. |
 
 [HL-004](KNOWN_ISSUES.md#hl-004--half-life-session-ended)
 
@@ -154,8 +154,8 @@ diagnostic evidence.
 |---|---|
 | Platform | Xbox Series X Developer Mode |
 | Launch | The game crashes immediately on launch. |
-| Build and logs | Unspecified. The last launch phase, architecture, and exception or exit code are unavailable. |
-| Evidence | User-reported. Independent reproduction is pending. |
+| Follow-up on Nexia PC 0.1.2.11 | An opt-in report reached x64 guest execution and recorded an access violation (`0xC0000005`) without a missing-API flag. This build did not record the access type or the faulting component. |
+| Evidence | Player-tested on Series X. Independent hardware reproduction is pending. |
 
 [NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
 

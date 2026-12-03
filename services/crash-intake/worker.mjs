@@ -6,7 +6,19 @@ const titles = new Set(['other', 'half-life', 'geometry-dash']);
 const outcomes = new Set(['interrupted', 'error_exit', 'launch_failed', 'runtime_failed', 'crash', 'unknown']);
 const phases = new Set(['starting', 'resolving_executable', 'reading_executable', 'mapping_image', 'guest_execution', 'frame_presented']);
 const architectures = new Set(['unknown', 'x86_interpreter', 'x86_native', 'x64']);
-const reasons = new Set(['none', 'title_initialization', 'unreadable_executable', 'invalid_executable', 'unsupported_image', 'image_allocation', 'image_mapping', 'runtime_failure', 'guest_exception', 'missing_exit_evidence']);
+const nativeStops = new Set(['native_missing_import', 'native_call_frame', 'native_pointer_width',
+  'native_thread_setup', 'native_wait', 'native_unreported']);
+const accessFaults = new Set(['access_read', 'access_write', 'access_execute',
+  'main_image_access_read', 'main_image_access_write', 'main_image_access_execute']);
+const reasons = new Set(['none', 'title_initialization', 'unreadable_executable', 'invalid_executable',
+  'unsupported_image', 'image_allocation', 'image_mapping', 'runtime_failure', 'guest_exception',
+  'missing_exit_evidence', ...nativeStops, ...accessFaults]);
+
+function matchesReason(r) {
+  if (nativeStops.has(r.reason)) return r.architecture === 'x86_native' && r.outcome === 'runtime_failed';
+  if (accessFaults.has(r.reason)) return r.architecture === 'x64' && r.outcome === 'crash' && r.exceptionCode === 0xc0000005;
+  return r.outcome !== 'unknown' || r.reason === 'missing_exit_evidence';
+}
 
 function code(value) {
   return value === null || (Number.isInteger(value) && value >= 0 && value <= 0xffffffff);
@@ -18,7 +30,7 @@ export function validReport(r) {
     r.schema === 'nexia.session-outcome/1' && typeof r.packageVersion === 'string' &&
     /^\d{1,5}(\.\d{1,5}){3}$/.test(r.packageVersion) && r.packageVersion.split('.').every(s => String(Number(s)) === s && Number(s) <= 65535) &&
     titles.has(r.title) && outcomes.has(r.outcome) && phases.has(r.phase) && architectures.has(r.architecture) &&
-    reasons.has(r.reason) && (r.outcome !== 'unknown' || r.reason === 'missing_exit_evidence') && code(r.exitCode) && code(r.exceptionCode) && typeof r.missingApi === 'boolean';
+    reasons.has(r.reason) && matchesReason(r) && code(r.exitCode) && code(r.exceptionCode) && typeof r.missingApi === 'boolean';
 }
 
 async function parseBody(request) {

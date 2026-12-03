@@ -221,12 +221,13 @@ Source review found that the legacy result screen could label a nonzero guest
 exit “Session Ended” and that a prior run’s stub log could affect the current
 result. The current classifier uses typed evidence from the current run.
 Native x86 exit publication now retains the winning thread’s exit code and
-fault type together. Re-test Half-Life on a known artifact to identify what
-actually ended the session.
+fault type together. On 0.1.2.11 the player saw “Game stopped during execution.”
+The corresponding native x86 report reached guest execution and recorded a generic runtime failure.
+It carried no exit or exception code and did not flag a missing API. The exact native stop is still open.
 
 ## NXP-GD-001
 
-**Open · Launch blocker · Bulk compatibility investigation.** The user reported that Geometry Dash crashes immediately on launch in Series X Developer Mode. The exact loader and game versions, input path, and crash point are unknown. Capture the last successful launch phase and available categorized diagnostics on an identified artifact, then group the failure with other launch crashes if the evidence points to a shared cause. [Compatibility report](COMPATIBILITY.md#geometry-dash-launch-report)
+**Open · Launch blocker.** The player reproduced the startup crash on Series X with 0.1.2.11. The private summary recorded an x64 access violation (`0xC0000005`) during guest execution and no missing-API flag. The faulting component and cause remain unknown. [Compatibility report](COMPATIBILITY.md#geometry-dash-launch-report)
 
 ## Hardware baseline test #001 follow-ups
 
