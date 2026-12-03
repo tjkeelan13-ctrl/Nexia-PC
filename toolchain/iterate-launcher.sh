@@ -51,6 +51,7 @@ STAGE="$OUT/msix_stage_launcher"
 STAGE_ONLY="${GH_STAGE_ONLY:-}"
 TMP="${GH_TOOLS:-}"
 LINK_REPRO=()
+NEXIA_PROFILE_FLAGS=()
 REPRO_PE=0
 if [ -n "$STAGE_ONLY" ]; then
   [[ "$STAGE_ONLY" = /* ]] || { echo "FATAL: GH_STAGE_ONLY must be an absolute path"; exit 1; }
@@ -70,7 +71,10 @@ PYEOF
   unset EXTRACL EXTRALIBS GH_CRASH_TOKEN
   case "${GH_STAGE_PROFILE:-baseline}" in
     baseline) ;;
-    steam-library) EXTRACL="/DGH_PACKAGED_STEAM_LIBRARY /DGH_NEXIA_CONSOLE_THEME" ;;
+    steam-library)
+      NEXIA_PROFILE_FLAGS=(/DGH_PACKAGED_STEAM_LIBRARY /DGH_NEXIA_CONSOLE_THEME
+        '/DGH_NEXIA_CRASH_COLLECTION_ENDPOINT=L"https://nexia-pc-crash-intake.yummy-badge-3091.chatgpt.site/v1/crashes"')
+      ;;
     *) echo "Unknown Nexia stage profile: $GH_STAGE_PROFILE" >&2; exit 2 ;;
   esac
   LINK_REPRO=(/Brepro)
@@ -138,7 +142,7 @@ NSDEF=""
 [ "${GH_X86_GUEST:-1}" = "1" ] && NSDEF="$NSDEF /DGH_X86_GUEST"
 echo "== build launcher loader ($SRC)${NSDEF:+ $NSDEF}${RELDEF:+ $RELDEF} =="
 clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link "${PATHMAP[@]}" \
-  /std:c++20 /EHsc /MT /O2 "/DGH_PKG_FAMILY=\"$FAM\"" /DGH_LAUNCHER $NSDEF $RELDEF $EXTRACL "${CRASHDEF[@]}" \
+  /std:c++20 /EHsc /MT /O2 "/DGH_PKG_FAMILY=\"$FAM\"" /DGH_LAUNCHER $NSDEF $RELDEF $EXTRACL "${NEXIA_PROFILE_FLAGS[@]}" "${CRASHDEF[@]}" \
   /imsvc "$SDK/crt/include" /imsvc "$SDK/sdk/include/$SDKVER/ucrt" \
   /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
   /imsvc "$SDK/sdk/include/cppwinrt" /I "$GH/corpus/vendor/qrcodegen" \

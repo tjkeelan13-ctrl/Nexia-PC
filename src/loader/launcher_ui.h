@@ -8740,6 +8740,10 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             GhDashboardPageContext data{dashboard, dashboardInstalled, ws.count[2], g_repoUpdates.load(),
                                         recent ? recent->display.c_str() : nullptr,
                                         dashboardRecentDetail.c_str(), recent ? recent->app : 0};
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            data.crashSharing = true;
+#endif
+            data.diagnosticExport = GhDiagnosticsEnabled();
             g_lui.dc->BeginDraw();
             ghart::BeginFrame();
             GhUiPageDashboard(data);

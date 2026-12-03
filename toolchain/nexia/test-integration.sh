@@ -6,9 +6,12 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 suites=(
   toolchain/nexia/test-host.sh
   toolchain/test_gh_diagnostics.sh
+  toolchain/test_gh_session_outcome.sh
+  toolchain/test_gh_crash_collection.sh
   toolchain/test_gh_universal_input.sh
   toolchain/test_gh_injected_messages.sh
   toolchain/test_gh_ui_dashboard.sh
+  toolchain/test_gh_nexia_layout.sh
   toolchain/test_gh_presentation.sh
   toolchain/test_gh_split_compositor.sh
   toolchain/test_gh_pad_roster.sh
@@ -26,16 +29,17 @@ run_suite() {
   local suite=$1
   shift
   printf '\n=== %s ===\n' "$suite"
-  if bash "$suite" "$@"; then
+  if "$@"; then
     passed+=("$suite")
   else
     failed+=("$suite")
   fi
 }
 for suite in "${suites[@]}"; do
-  run_suite "$suite"
+  run_suite "$suite" bash "$suite"
 done
-run_suite toolchain/nexia/bench-spill.sh --self-check
+run_suite toolchain/nexia/bench-spill.sh bash toolchain/nexia/bench-spill.sh --self-check
+run_suite services/crash-intake/test.mjs node --test services/crash-intake/test.mjs
 
 printf '\nCombined regression results\n'
 for suite in "${passed[@]}"; do printf 'PASS %s\n' "$suite"; done
