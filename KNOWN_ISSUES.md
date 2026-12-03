@@ -226,7 +226,9 @@ actually ended the session.
 
 ## NXP-GD-001
 
-**Open · Launch blocker · Bulk compatibility investigation.** The user reported that Geometry Dash crashes immediately on launch in Series X Developer Mode. The exact loader and game versions, input path, and crash point are unknown. Capture the last successful launch phase and available categorized diagnostics on an identified artifact, then group the failure with other launch crashes if the evidence points to a shared cause. [Compatibility report](COMPATIBILITY.md#geometry-dash-launch-report)
+**Open · Launch blocker.** Geometry Dash closed at startup on Series X. An opt-in 0.1.2.11 report identified an x64 access violation during guest execution (`0xC0000005`). The launcher had not recorded a presented frame. No missing API indicator or exit code was present. The report alone cannot identify the faulting component.
+
+Source review found that the x64 first-chance observer could terminate the main guest thread before native DLL exception handlers ran. Guest-handled access violations now continue inside guarded startup and entry. The remaining terminal report distinguishes read, write and execute faults, including whether the faulting instruction was inside the mapped game executable. A new Series X run is needed to determine whether this changes the Geometry Dash failure. [Compatibility report](COMPATIBILITY.md#geometry-dash-launch-report)
 
 ## Hardware baseline test #001 follow-ups
 

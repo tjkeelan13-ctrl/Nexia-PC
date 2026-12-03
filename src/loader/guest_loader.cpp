@@ -69,6 +69,7 @@
 #include "gh_zip.h"      // §51: mod profile zips (ghdoorstop)
 #include "gh_diagnostics.h"
 #include "gh_session_outcome.h"
+#include "gh_x64_entry.h"
 #include <optional>
 #include "gh_injected_messages.h"
 #include "gh_ovl.h"      // §53: a profile's game\ folder shadows the game's files
@@ -50536,7 +50537,11 @@ static LONG CrashObserverVehInner(EXCEPTION_POINTERS* ep)
     const bool jit = VirtualQuery(addr, &ipm, sizeof ipm) == sizeof ipm &&
                      ipm.State == MEM_COMMIT && ipm.Type != MEM_IMAGE;
     if (jit) Diag("  fault rip is outside every image (JIT code) -- left to the guest's handler");
-    if (!jit && g_guestWorkerTid && GetCurrentThreadId() == g_guestWorkerTid) {
+    // Native DLLs can also catch their own access violations. When the x64
+    // entry guard is installed, frame handlers get the same opportunity as a
+    // JIT handler. Only a fault that escapes the game reaches that guard.
+    if (!jit && !ghentry::DeferToGuest(code) &&
+        g_guestWorkerTid && GetCurrentThreadId() == g_guestWorkerTid) {
         g_guestCrashed = true;
         g_sessionExceptionCode.store(code, std::memory_order_relaxed);
         if (g_guestFailWhy.empty()) g_guestFailWhy = line;
@@ -50544,18 +50549,6 @@ static LONG CrashObserverVehInner(EXCEPTION_POINTERS* ep)
     }
 #endif
     return EXCEPTION_CONTINUE_SEARCH;   // observe only; let the game's handler run
-}
-
-// Isolated so /EHsc can accept __try (this function has no C++ unwind objects).
-static bool CallGuestEntry(int (*fn)(), int* rcOut)
-{
-    __try {
-        *rcOut = fn();
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        *rcOut = (int)GetExceptionCode();
-        return false;
-    }
 }
 
 // Manually-mapped guest PE. Left mapped after overlay-quit Bed_exit, so the
@@ -52984,6 +52977,26 @@ static void GhSeedGuestCookie(uint8_t* base, IMAGE_NT_HEADERS64* nt)
               : std::string(" complement not found (left alone)")));
 }
 
+struct GhMappedStartup {
+    uint8_t* base;
+    IMAGE_NT_HEADERS64* nt;
+};
+
+static int GhRunMappedStartup(void* context)
+{
+    const auto& startup = *static_cast<const GhMappedStartup*>(context);
+    RunGuestTlsCallbacks(startup.base);
+
+    // #183. The entry point's prologue is the first reader of the cookie.
+    GhSeedGuestCookie(startup.base, startup.nt);
+    GhUe4ssBoot();
+    void* entry = startup.base + startup.nt->OptionalHeader.AddressOfEntryPoint;
+    GhLogApartment("entry");
+    Diag("STAGE=calling_entry entry=" + Hex((uint64_t)entry));
+    GhFpTrapArmThisThread();
+    return reinterpret_cast<int(*)()>(entry)();
+}
+
 static bool MapAndRun(std::vector<uint8_t>& file)
 {
 #ifdef GH_LAUNCHER
@@ -53179,30 +53192,23 @@ static bool MapAndRun(std::vector<uint8_t>& file)
     }
 
     GhSessionGuestExecution();
-    RunGuestTlsCallbacks(base);
-
-    // #183. Before the entry point, not after: its own prologue is the first
-    // reader of the cookie.
-    GhSeedGuestCookie(base, nt);
-    GhUe4ssBoot();                       // M4.4: before any game code, as the shimloader proxy does
-
-    // Call the entry point, guarded so guest exit() returns here. SEH lives in
-    // CallGuestEntry (no C++ unwind objects) so an AV cannot kill the process.
-    void* entry = base + nt->OptionalHeader.AddressOfEntryPoint;
-    GhLogApartment("entry");
-    Diag("STAGE=calling_entry entry=" + Hex((uint64_t)entry));
+    // Guest TLS callbacks execute before the PE entry point and need the
+    // same outer exception boundary, including on the first launch.
+    GhMappedStartup startup{base, nt};
     if (setjmp(g_guestReturn) == 0){
-        auto fn = reinterpret_cast<int(*)()>(entry);
         int rc = 0;
-        GhFpTrapArmThisThread();     // #154: this thread is the guest's main thread
-        if (!CallGuestEntry(fn, &rc)) {
+        ghentry::Fault fault;
+        if (!ghentry::Call(GhRunMappedStartup, &startup, reinterpret_cast<uintptr_t>(base),
+                           imageSize, rc, fault)) {
+            g_sessionFailure.store(fault.reason, std::memory_order_relaxed);
             Diag("STAGE=guest_seh code=" + Hex((uint32_t)rc));
             g_guestCrashed = true;
             g_sessionExceptionCode.store(static_cast<uint32_t>(rc), std::memory_order_relaxed);
             if (g_guestFailWhy.empty()) g_guestFailWhy = "guest exception " + Hex((uint32_t)rc);
+        } else {
+            Diag("STAGE=entry_returned rc=" + std::to_string(rc));
         }
         g_guestExitCode = rc; g_guestExited = true;
-        Diag("STAGE=entry_returned rc=" + std::to_string(rc));
     } else {
         Diag("STAGE=guest_exit code=" + std::to_string(g_guestExitCode));
     }

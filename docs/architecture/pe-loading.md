@@ -52,14 +52,14 @@ DLLs are a different matter: wherever possible they are loaded by the real OS lo
 | Unwind data | `RtlAddFunctionTable` on the exception directory. | `STAGE=seh_registered count=` |
 | TLS callbacks | `RunGuestTlsCallbacks` with `DLL_PROCESS_ATTACH`. | `STAGE=tls_callbacks ran=` |
 | Stack cookie | `GhSeedGuestCookie`, section 9.3. | `GSSEED ...` |
-| Entry | `CallGuestEntry` under SEH. | `STAGE=calling_entry`, `STAGE=entry_returned rc=`, `STAGE=guest_seh code=` |
+| Entry | `GhRunMappedStartup` under the `ghentry::Call` SEH guard. | `STAGE=calling_entry`, `STAGE=entry_returned rc=`, `STAGE=guest_seh code=` |
 
 The entry point is the image's CRT startup (`mainCRTStartup` / `WinMainCRTStartup`), so the
 guest's own CRT initialises itself, runs its static constructors and calls `main`.
-`CallGuestEntry` contains only the SEH frame and the call; functions that use `__try` must
-not hold C++ objects that need unwinding (the compiler rejects it), which is why SEH is
-confined to small helpers such as `CallGuestEntry`, `GhSehCall`, `SafeQword` and
-`GhSafeReadCode`.
+The `ghentry::Call` guard covers guest process-attach TLS callbacks and the entry
+point. It lets the guest handle first-chance access violations. If an access
+violation escapes, the guard records its operation and whether the instruction
+fell inside the game's main image. The shared report contains only those categories.
 
 ## 3. Relocations
 

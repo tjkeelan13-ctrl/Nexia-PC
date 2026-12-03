@@ -110,6 +110,17 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           tar -xf "$env:RUNNER_TEMP/launcher-stage.tar.gz" -C $env:RUNNER_TEMP
           python toolchain/nexia/check-payload.py "$env:RUNNER_TEMP/stage" $env:MSIX_VERSION --profile $env:STAGE_PROFILE --verify-sha256 "$env:RUNNER_TEMP/PAYLOAD-SHA256SUMS.txt"
+      - name: Test x64 guest exception handling
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'The exception test needs the x64 MSVC toolchain.' }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          & cl.exe /nologo /std:c++20 /EHsc /MT /O1 /I src/loader toolchain/test_gh_x64_entry.cpp "/Fo$env:RUNNER_TEMP/entry.obj" "/Fe$env:RUNNER_TEMP/entry.exe"
+          & "$env:RUNNER_TEMP/entry.exe"
       - name: Test Steam add-on startup and loopback downloads
         if: env.STAGE_PROFILE == 'steam-library'
         shell: pwsh
