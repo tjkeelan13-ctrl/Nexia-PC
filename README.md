@@ -2,7 +2,7 @@
 
 Nexia PC runs Windows PC games locally on Xbox Series X in Developer Mode. Browse your library with a controller, install games you own and launch them on the console.
 
-[Signed experimental builds](https://github.com/tjkeelan13-ctrl/Nexia-PC/actions/workflows/nexia-v0.1.yml?query=branch%3Anexia%2Fv1-integration) · [Install and build guide](https://github.com/tjkeelan13-ctrl/Nexia-PC/blob/nexia/v1-integration/BUILD.md) · [Xbox compatibility](https://github.com/tjkeelan13-ctrl/Nexia-PC/blob/nexia/v1-integration/COMPATIBILITY.md) · [Roadmap](https://github.com/tjkeelan13-ctrl/Nexia-PC/blob/nexia/v1-integration/ROADMAP.md)
+[Signed experimental builds](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases) · [Install and build guide](https://github.com/tjkeelan13-ctrl/Nexia-PC/blob/nexia/v1-integration/BUILD.md) · [Xbox compatibility](https://github.com/tjkeelan13-ctrl/Nexia-PC/blob/nexia/v1-integration/COMPATIBILITY.md) · [Roadmap](https://github.com/tjkeelan13-ctrl/Nexia-PC/blob/nexia/v1-integration/ROADMAP.md)
 
 ## Original project credits
 

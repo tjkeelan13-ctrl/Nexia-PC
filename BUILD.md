@@ -1,5 +1,10 @@
 # Build Nexia PC v0.1
 
+## Public downloads
+
+Download the signed `Nexia-PC-<version>-x64-test.msix` from the project's public GitHub Releases page. Each integration release includes the matching certificate, SHA-256 checksum, corresponding source and the changes since the preceding version. The download link works without a GitHub account. [Nexia PC Releases](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases)
+
+
 The baseline uses the upstream x64 UWP launcher package, with both guest architectures enabled. Linux compiles and stages it. Windows generates the PRI, packs the MSIX and signs it. This is a repeatable build from a named source revision and pinned vendor inputs. Hosted runner updates and fresh signing certificates can change the resulting bytes between runs.
 
 ## Download a GitHub Actions build

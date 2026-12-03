@@ -150,6 +150,8 @@ On 0.1.2.13 a native x86 report confirmed that the game called a missing import 
 
 On 0.1.2.14 a report again reached native x86 guest execution. It identified a missing C runtime (CRT) import. The report contains no function name, exit code or exception code. Testing the signed package found that 232 of 234 declared x86 CRT exports failed to resolve. With the forwarding DLLs rebuilt, the same test resolved all 234 and executed a forwarded function. Half-Life still needs a Series X retest.
 
+After the 0.1.2.18 release, the player reported that Half-Life started on Series X and ran smoothly. Overwriting controller or keyboard bindings in the game still caused a crash. The player also confirmed trailer playback on game pages. They supplied no measured FPS or exact installed package number for this follow-up. Garry’s Mod is joining the next hardware test cycle.
+
 [HL-004](KNOWN_ISSUES.md#hl-004--half-life-session-ended)
 
 ## Geometry Dash launch report
@@ -164,6 +166,8 @@ On 0.1.2.14 a report again reached native x86 guest execution. It identified a m
 On 0.1.2.13 two opt-in sessions recorded matching x64 read access violations during guest execution. Neither reported a missing API or identified the instruction as inside the main game image. A third session was interrupted without an exit record. The Steam listing requires OpenGL 2.0. The package ships a probe DLL that declines OpenGL context creation. This is a known graphics gap. The reports do not establish which module faulted, whether the game reached context creation, or whether the install was incomplete. [Steam system requirements](https://store.steampowered.com/app/322170/Geometry_Dash/) · [Renderer support](docs/architecture/graphics.md)
 
 On 0.1.2.14 Nexia closed after the player pressed Play. The inbox received one x64 read access violation (`0xC0000005`) at an instruction inside the launcher and one interrupted x64 session. Both reached guest execution. The reports lack a function name and independent evidence of why the launcher process ended.
+
+The latest private Geometry Dash report reviewed was from 0.1.2.17. It recorded an x64 read access violation inside the launcher during guest execution. The player reported another startup crash after the 0.1.2.18 release. The inbox contained no corresponding 0.1.2.18 terminal report at review time. Neither observation locates the failing function.
 
 [NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
 

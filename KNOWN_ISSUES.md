@@ -179,6 +179,8 @@ navigation. This does not provide a console-native control experience.
 
 Opening keyboard settings reportedly crashes Half-Life. Movement, aiming, and campaign save/load work in the reported setup. The loader version, active title configuration, and crash location are unknown.
 
+A later Series X report confirms that the game starts and runs well but still crashes when overwriting controls. Keep opening the menu and saving a changed binding as separate reproduction steps.
+
 ### Investigation requirements
 
 - Reproduce from a fresh launch and compare opening keyboard settings with opening another settings page.
@@ -212,6 +214,9 @@ behavior and settings stability are reliable, and it must fall back cleanly to
   uneven pacing.
 
 ## HL-004 — Half-Life session ended
+
+**Latest hardware result:** Half-Life loaded and gameplay felt smooth in the player’s latest Series X test. Earlier startup failures remain part of the version history. The controls-write crash is tracked under HL-002.
+
 
 **Open · User-reported.** The launcher showed “Session Ended” for Half-Life in
 Series X Developer Mode. The build, trigger, and exit evidence are unavailable.
