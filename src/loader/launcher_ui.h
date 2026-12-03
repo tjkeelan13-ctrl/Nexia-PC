@@ -87,6 +87,7 @@ static bool LuiDiagnosticsAvailable() noexcept
 #include "gh_ui_dashboard.h"
 #include "gh_nexia_config.h"
 #include "gh_download_redraw.h"
+#include "gh_background_download.h"
 #include "gh_download_speeds.h"
 #include "gh_steam_library_source.h"
 #include "gh_ui_layout.h"
@@ -487,8 +488,10 @@ static std::wstring LuiInstallFolder(const LauncherItem& it)
 
 // Only Greenhouse-managed trees: D:\DevelopmentFiles\gh_games\<folder>\ or
 // LocalState\game\<folder>\. Never USB roots, never the parent scratch itself.
+static bool LuiTransferOwns(uint32_t app);
 static bool LuiCanUninstall(const LauncherItem& it)
 {
+    if (LuiTransferOwns(it.app)) return false;
     std::wstring d = LuiInstallFolder(it);
     if (d.empty()) return false;
     if (d.back() != L'\\') d += L'\\';
@@ -1075,7 +1078,10 @@ static void LuiDrawTitlePage(const LauncherItem& it, int promptKind, const wchar
     else if (it.incomplete)
         mv.note.set(L"The last copy did not finish. Resuming continues where it stopped.");
 
-    if (it.kind != LauncherItem::kPlaceholder && it.blocked.empty())
+    if (LuiTransferOwns(it.app)) {
+        mv.note.set(L"Installing in the background. You can play another installed game.");
+        mv.addChoice(L"Download progress");
+    } else if (it.kind != LauncherItem::kPlaceholder && it.blocked.empty())
         mv.addChoice(verb.c_str());
 
     // The rest of what this title can do: controls in the footer, where a pad
@@ -1158,6 +1164,7 @@ static GhDashboardLabels LuiDashboardLabels(int drawer = 0)
 // pixel: it fills a GhUiListVM and hands it to the active layout, which is why
 // the same code renders under `list` on the console and in the preview harness
 // on the laptop.
+static std::wstring LuiTransferStatus(const std::wstring& fallback);
 static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const std::wstring& status,
                         const std::wstring& query, int matchN, int allN,
                         int promptKind, const wchar_t* promptName,
@@ -1191,7 +1198,7 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     ch.title.set(labels.title);
     ch.statusDot  = true;
     ch.statusRole = GH_ROLE_ACCENT;
-    ch.status.setElided(status.c_str());
+    ch.status.setElided(LuiTransferStatus(status).c_str());
     // Themes. An action rather than a footer hint: the footer of the wall is
     // four controls by design, and a control that is always available belongs
     // with the header anyway.
@@ -1338,6 +1345,31 @@ struct LauncherDlProg {
     ghdownload::SpeedMeter speeds;
 };
 static LauncherDlProg g_dlProg;
+using LuiTransferJob = ghdownload::Job<LauncherDlProg>;
+static ghdownload::BackgroundDownload<LauncherDlProg> g_luiTransfer;
+// Only callbacks from the current native acquire thread observe this pointer.
+// Guest, UI and parallel network lanes never access D2D or gamepad state through it.
+static thread_local LuiTransferJob* g_luiWorkerTransfer = nullptr;
+static bool LuiTransferOwns(uint32_t app) { return app && g_luiTransfer.Active(app); }
+static bool LuiGuestInTransfer(const LauncherItem& it)
+{
+    if (LuiTransferOwns(it.app)) return true;
+    if (!g_luiTransfer.Active() || it.guest.empty() || it.guest[0] == L'@') return false;
+    // A configured/USB alias of the same managed executable may carry no app id.
+    const auto folder = LuiInstallFolder(it);
+    return !folder.empty() && LuiTransferOwns(LuiReadAppIdFile(folder + L"\\"));
+}
+static std::wstring LuiTransferStatus(const std::wstring& fallback)
+{
+    const auto job = g_luiTransfer.Current();
+    if (!job) return fallback;
+    const auto [result, progress] = job->Read();
+    const auto& name = progress.name;
+    if (result == ghdownload::Result::Running)
+        return name + L"  " + std::to_wstring(progress.percent) + L"%";
+    if (result == ghdownload::Result::Installed) return name + L" installed";
+    return name + (result == ghdownload::Result::Stopped ? L" stopped" : L" download failed");
+}
 
 // §66: what a phone sees of the download in progress. The UI thread writes it from
 // the progress callbacks; the remote poller reads it. Copies, under the mutex.
@@ -1354,9 +1386,27 @@ static std::atomic<bool>      g_remSignedIn{false};   // an add-on's signIn said
 static std::wstring           g_remActBy;             // UI thread: the phone that asked for this acquire
 static ULONGLONG              g_remDlPushed = 0;      // UI thread: last mirror update
 
-static void LuiDlTick()
+#ifdef GH_REMOTE_RELAY
+static LuiRemoteDl LuiRemoteTransfer()
 {
-    LauncherDlProg& d = g_dlProg;
+    if (auto job = g_luiTransfer.Current()) {
+        auto [result, p] = job->Read();
+        if (result == ghdownload::Result::Running) {
+            LuiRemoteDl d;
+            d.active = d.cancellable = true;
+            d.app = job->app; d.name = ghrepo::Narrow(p.name);
+            d.op = "install"; d.phase = ghrepo::Narrow(p.phase);
+            d.pct = p.percent; d.done = p.bytes; d.total = p.total;
+            d.rate = p.rate; d.eta = p.eta;
+            return d;
+        }
+    }
+    std::lock_guard lock(g_remDlMu);
+    return g_remDl;
+}
+#endif
+static void LuiDlRateTick(LauncherDlProg& d)
+{
     const ULONGLONG now = GetTickCount64();
     if (!d.tStart) { d.tStart = d.tRate = now; d.bRate = d.bytes; d.p0 = d.percent; }
     if (now - d.tRate >= 1000) {
@@ -1370,6 +1420,12 @@ static void LuiDlTick()
         if (d.total > d.bytes && d.rate > 1) d.eta = (int)((double)(d.total - d.bytes) / d.rate);
         else if (d.percent > d.p0) d.eta = (int)((100 - d.percent) * (el / 1000.0) / (d.percent - d.p0));
     }
+}
+static void LuiDlTick()
+{
+    auto& d = g_dlProg;
+    LuiDlRateTick(d);
+    const ULONGLONG now = GetTickCount64();
     if (!d.app || now - g_remDlPushed < 500) return;
     g_remDlPushed = now;
     std::lock_guard<std::mutex> lk(g_remDlMu);
@@ -1386,10 +1442,10 @@ static std::wstring LuiEtaText(int eta)
     return L"about " + std::to_wstring(m / 60) + L" h " + std::to_wstring(m % 60) + L" min left";
 }
 
-static void LuiDrawProgress()
+static void LuiDrawProgress(const LauncherDlProg& d = g_dlProg)
 {
     GhUiProgressVM vm;
-    vm.transferMetricsLayout = g_dlProg.steamAcquire;
+    vm.transferMetricsLayout = d.steamAcquire;
     vm.chrome.title.set(LuiDashboardLabels().title);
     // The status line is what is being fetched. The literal bullet the launcher
     // used to put at the front of the string is a chrome indicator now, so a
@@ -1397,35 +1453,35 @@ static void LuiDrawProgress()
     vm.chrome.statusDot  = true;
     vm.chrome.statusRole = GH_ROLE_ACCENT;
     vm.chrome.status.setElided(
-        (!g_dlProg.head.empty()
-             ? g_dlProg.head
-             : std::wstring(g_dlProg.verify ? L"Verifying " : L"Downloading ") + g_dlProg.name).c_str());
-    vm.chrome.footer.setElided(g_dlProg.hint.c_str());
+        (!d.head.empty()
+             ? d.head
+             : std::wstring(d.verify ? L"Verifying " : L"Downloading ") + d.name).c_str());
+    vm.chrome.footer.setElided(d.hint.c_str());
 
-    vm.heading.setElided(g_dlProg.phase.c_str());
-    vm.frac = GhClampF(g_dlProg.percent / 100.f, 0.f, 1.f);
+    vm.heading.setElided(d.phase.c_str());
+    vm.frac = GhClampF(d.percent / 100.f, 0.f, 1.f);
 
     wchar_t buf[64];
-    if (g_dlProg.hasTransferMetrics)
-        swprintf(buf, 64, L"%d%%   %.1f MB written", g_dlProg.percent, g_dlProg.speeds.Latest().diskWriteBytes / 1e6);
+    if (d.hasTransferMetrics)
+        swprintf(buf, 64, L"%d%%   %.1f MB written", d.percent, d.speeds.Latest().diskWriteBytes / 1e6);
     else
-        swprintf(buf, 64, L"%d%%   %.1f MB", g_dlProg.percent, g_dlProg.bytes / (1024.0 * 1024.0));
+        swprintf(buf, 64, L"%d%%   %.1f MB", d.percent, d.bytes / (1024.0 * 1024.0));
     vm.amount.set(buf);
     // Each piece in its own field: `rate` and `eta` are 32-character tags, so the
     // file count, speed and time left joined into `rate` were cut to "files 166 /
     // 228 \u00B7 4.6 MB/s..." and the time left never showed (R5). The file count is
     // the stage detail under the heading; every layout draws that.
-    if (g_dlProg.ftot > 0) {
-        swprintf(buf, 64, L"files %d / %d", g_dlProg.fdone, g_dlProg.ftot);
+    if (d.ftot > 0) {
+        swprintf(buf, 64, L"files %d / %d", d.fdone, d.ftot);
         vm.detail.set(buf);
     }
-    if (g_dlProg.hasTransferMetrics) {
-        const auto& rates = g_dlProg.speeds.Rates();
+    if (d.hasTransferMetrics) {
+        const auto& rates = d.speeds.Rates();
         wchar_t line[96];
         if (rates.ready) {
             swprintf(buf, 64, L"Download %.1f Mbps", rates.downloadMbps);
             vm.rate.set(buf);
-            if (g_dlProg.hasDiskReadMetrics) {
+            if (d.hasDiskReadMetrics) {
                 swprintf(line, 96, L"Disk read    %.1f MB/s", rates.readMBps);
                 vm.addLine(line);
             } else {
@@ -1435,24 +1491,24 @@ static void LuiDrawProgress()
             vm.addLine(line);
         } else {
             vm.rate.set(L"Download measuring…");
-            vm.addLine(g_dlProg.hasDiskReadMetrics ? L"Disk read    measuring…" : L"Disk read    unavailable");
+            vm.addLine(d.hasDiskReadMetrics ? L"Disk read    measuring…" : L"Disk read    unavailable");
             vm.addLine(L"Disk write   measuring…");
         }
-        const auto& totals = g_dlProg.speeds.Latest();
+        const auto& totals = d.speeds.Latest();
         swprintf(line, 96, L"Downloaded %.1f MB in %.1f s", totals.networkBytes / 1e6, totals.elapsedMs / 1000.0);
         vm.addLine(line);
-    } else if (g_dlProg.steamAcquire) {
+    } else if (d.steamAcquire) {
         vm.addLine(L"Download     unavailable");
         vm.addLine(L"Disk read    unavailable");
         vm.addLine(L"Disk write   unavailable");
     }
-    if (g_dlProg.app && g_dlProg.tStart && GetTickCount64() - g_dlProg.tStart >= 3000) {
-        if (!g_dlProg.hasTransferMetrics && g_dlProg.rate >= 1024) {
-            swprintf(buf, 64, g_dlProg.steamAcquire ? L"Progress %.1f MiB/s" : L"%.1f MB/s",
-                     g_dlProg.rate / (1024.0 * 1024.0));
+    if (d.app && d.tStart && GetTickCount64() - d.tStart >= 3000) {
+        if (!d.hasTransferMetrics && d.rate >= 1024) {
+            swprintf(buf, 64, d.steamAcquire ? L"Progress %.1f MiB/s" : L"%.1f MB/s",
+                     d.rate / (1024.0 * 1024.0));
             vm.rate.set(buf);
         }
-        vm.eta.setElided(LuiEtaText(g_dlProg.eta).c_str());
+        vm.eta.setElided(LuiEtaText(d.eta).c_str());
     }
 
     g_lui.dc->BeginDraw();
@@ -1817,6 +1873,15 @@ static bool LuiAddonUiLive(const char* what)
 static void LuiAddonPollCancel();
 static void LuiAddonProgress(const wchar_t* phase, uint64_t done, uint64_t total)
 {
+    if (g_luiWorkerTransfer) {
+        g_luiWorkerTransfer->Update([&](auto& p){
+            p.phase = phase ? phase : L"";
+            p.bytes = done; p.total = total;
+            p.percent = total ? (int)(100.0 * (double)(std::min)(done, total) / (double)total) : 0;
+            LuiDlRateTick(p);
+        });
+        return;
+    }
     if (!LuiAddonUiLive("progress")) return;
     g_dlProg.phase = phase ? phase : L"";
     g_dlProg.bytes = done;
@@ -1830,6 +1895,10 @@ static void LuiAddonProgress(const wchar_t* phase, uint64_t done, uint64_t total
 }
 static void LuiAddonStatus(const wchar_t* text)
 {
+    if (g_luiWorkerTransfer) {
+        g_luiWorkerTransfer->Update([&](auto& p){ p.phase = text ? text : L""; });
+        return;
+    }
     if (!LuiAddonUiLive("status")) return;
     if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
     LuiDrawStatus(text ? text : L"");
@@ -1874,6 +1943,10 @@ static void LuiPresentAcquireProgress(bool transition)
 
 static int LuiAddonCancelRequested()
 {
+    if (g_luiWorkerTransfer) {
+        if (g_remCancelApp.load() == g_luiWorkerTransfer->app) g_luiWorkerTransfer->stop = true;
+        return g_luiWorkerTransfer->stop.load() ? 1 : 0;
+    }
     if (!g_luiAddonCancellable || !LuiAddonUiLive("cancelRequested")) return 0;
     if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
     const bool wasCancelled = g_luiAddonCancel;
@@ -1884,6 +1957,13 @@ static int LuiAddonCancelRequested()
 }
 static void LuiAddonDownloadMetrics(uint64_t networkBytes, uint64_t installedBytes, uint64_t elapsedMs)
 {
+    if (g_luiWorkerTransfer) {
+        g_luiWorkerTransfer->Update([&](auto& p){
+            p.hasTransferMetrics = true;
+            p.speeds.Update({elapsedMs, networkBytes, p.speeds.Latest().diskReadBytes, installedBytes});
+        });
+        return;
+    }
     if (!LuiAddonUiLive("downloadMetrics") || !g_dlProg.app) return;
     g_dlProg.hasTransferMetrics = true;
     g_dlProg.speeds.Update({elapsedMs, networkBytes, g_dlProg.speeds.Latest().diskReadBytes, installedBytes});
@@ -1892,12 +1972,28 @@ static void LuiAddonDownloadMetrics(uint64_t networkBytes, uint64_t installedByt
 static void LuiAddonDownloadIoMetrics(uint64_t networkBytes, uint64_t diskReadBytes,
                                      uint64_t installedBytes, uint64_t elapsedMs)
 {
+    if (g_luiWorkerTransfer) {
+        g_luiWorkerTransfer->Update([&](auto& p){
+            p.hasTransferMetrics = p.hasDiskReadMetrics = true;
+            p.speeds.Update({elapsedMs, networkBytes, diskReadBytes, installedBytes});
+        });
+        return;
+    }
     if (!LuiAddonUiLive("downloadIoMetrics") || !g_dlProg.app) return;
     g_dlProg.hasTransferMetrics = g_dlProg.hasDiskReadMetrics = true;
     g_dlProg.speeds.Update({elapsedMs, networkBytes, diskReadBytes, installedBytes});
 }
 static void LuiAddonProgressFiles(const wchar_t* phase, int percent, int fdone, int ftot, uint64_t bytes)
 {
+    if (g_luiWorkerTransfer) {
+        g_luiWorkerTransfer->Update([&](auto& p){
+            p.phase = phase ? phase : L"";
+            p.percent = (std::clamp)(percent, 0, 100);
+            p.fdone = fdone; p.ftot = ftot; p.bytes = bytes;
+            LuiDlRateTick(p);
+        });
+        return;
+    }
     if (!LuiAddonUiLive("progressFiles")) return;
     const wchar_t* nextPhase = phase ? phase : L"";
     bool transition = false;
@@ -1918,6 +2014,7 @@ static WORD g_luiSignInPrev = 0xFFFF;           // B edge detector for signInScr
 static int LuiAddonSignInScreen(const wchar_t* title, const uint8_t* modules, int size,
                                 const wchar_t* status, const wchar_t* hint)
 {
+    if (g_luiWorkerTransfer) return 1;  // A worker cannot display a sign-in prompt.
     if (!LuiAddonUiLive("signInScreen")) return 0;
     if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
     PollGamepadOnUi();
@@ -1986,7 +2083,7 @@ static const GhAddonApi* LuiPackagedTransfer();
 #endif
 template <int K> static bool LuiAddonAcquire(const LauncherItem& it, int mode)
 {
-    if (!g_luiAddons[K].api.acquire) return false;
+    if (g_luiTransfer.Active() || !g_luiAddons[K].api.acquire) return false;
     GhAddonRow r = LuiItemToAddonRow(it);
     const int m = mode == kAcqVerify ? GH_ACQ_VERIFY : mode == kAcqResume ? GH_ACQ_RESUME : GH_ACQ_NEW;
     const LuiAddon& source = g_luiAddons[K];
@@ -2299,9 +2396,12 @@ static bool LuiInitAddon(LuiAddon& a, const std::string& label)
     a.host.steamBranch = LuiAddonSteamBranch;
     a.host.cancelRequested = LuiAddonCancelRequested;
     a.host.steamSkipDepots = LuiAddonSteamSkipDepots;
-    a.host.steamFastDownloads = []() -> int { return g_dlProg.fastSteamAcquire; };
+    a.host.steamFastDownloads = []() -> int { return g_luiWorkerTransfer ? g_luiWorkerTransfer->fast : g_dlProg.fastSteamAcquire; };
     a.host.downloadMetrics = LuiAddonDownloadMetrics;
     a.host.downloadIoMetrics = LuiAddonDownloadIoMetrics;
+    a.host.steamMetadataFinished = [] {
+        if (g_luiWorkerTransfer) g_luiWorkerTransfer->metadataFinished = true;
+    };
     a.api.size = sizeof(GhAddonApi);
     const int rc = LuiAddonCallInit(init, &a.host, &a.api);
     if (rc != 0 || a.api.abi != GH_ADDON_ABI || !a.api.id || !*a.api.id)
@@ -2386,6 +2486,144 @@ static const GhAddonApi* LuiPackagedTransfer()
     return ready ? &addon.api : nullptr;
 }
 #endif
+
+// The packaged downloader calls acquire callbacks only on its own thread. A legacy
+// or third-party provider keeps its synchronous ABI and its original account.
+static const GhAddonApi* LuiBackgroundProvider(const LauncherItem& it, std::string& accountHash)
+{
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (!it.app || std::find(g_luiArtOwned.begin(), g_luiArtOwned.end(), it.app) == g_luiArtOwned.end())
+        return nullptr;
+    for (int k = 0; k < g_luiAddonN; ++k) {
+        const auto& source = g_luiAddons[k];
+        if (it.acq != LuiAddonSource(k) || !source.signedIn ||
+            strcmp(source.api.id, "steam") || !GH_ADDON_HAS(&source.api, account)) continue;
+        wchar_t signedIn[128]{};
+        const auto size = source.api.account(signedIn, 128);
+        if (!size || size >= 128) return nullptr;
+        const auto* api = &source.api;
+        if (!source.bundled) {
+            if (source.pkg != "steam" && source.pkg != "steam-runtime") return nullptr;
+            api = LuiPackagedTransfer();
+            wchar_t saved[128]{};
+            if (!api || !GH_ADDON_HAS(api, account) || api->account(saved, 128) != size ||
+                std::wmemcmp(signedIn, saved, size)) return nullptr;
+        }
+        if (!GH_ADDON_HAS(api, backgroundGameDownloads)) return nullptr;
+        accountHash = ghrepo::Sha256Hex(signedIn, size * sizeof(wchar_t));
+        return accountHash.size() == 64 ? api : nullptr;
+    }
+#endif
+    return nullptr;
+}
+
+static std::wstring LuiTransferTicketPath() { return std::wstring(kLocalState) + L"nexia_transfer.pending"; }
+enum class LuiStartDl { Unsupported, Busy, Failed, Started };
+static LuiStartDl LuiStartTransfer(LauncherItem it, bool resume, const std::string& previousAccount = {})
+{
+    if (g_luiTransfer.Active()) return LuiStartDl::Busy;
+    std::string account;
+    const auto* api = LuiBackgroundProvider(it, account);
+    if (!api || (!previousAccount.empty() && previousAccount != account)) return LuiStartDl::Unsupported;
+    LauncherDlProg initial{};
+    initial.name = it.display;
+    initial.app = it.app;
+    initial.phase = L"Starting download";
+    initial.steamAcquire = true;
+    const bool fast = LuiSteamFastDownloadsSetting();
+    const std::wstring ticket = LuiTransferTicketPath();
+    const std::wstring tmp = ticket + L".tmp";
+    if (!ghmods::WriteAll(tmp, account + "\n" + std::to_string(it.app)) ||
+        !MoveFileExW(tmp.c_str(), ticket.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return LuiStartDl::Failed;
+    }
+    const uint32_t app = it.app; // evaluated before moving the row into the worker
+    const bool started = g_luiTransfer.Start(app, fast, std::move(initial),
+        [it=std::move(it), api, resume, ticket](LuiTransferJob& job) {
+            struct Scope {
+                std::wstring ticket;
+                ~Scope() {
+                    g_luiWorkerTransfer = nullptr;
+                    DeleteFileW(ticket.c_str());
+                }
+            } scope{ticket};
+            g_luiWorkerTransfer = &job;
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            // This request is local to the worker and released even if the UI
+            // spends the remainder of the transfer in a guest.
+            using Request = winrt::Windows::System::Display::DisplayRequest;
+            Request awake{nullptr};
+            try { awake = Request(); awake.RequestActive(); } catch (...) { awake = nullptr; }
+            auto row = LuiItemToAddonRow(it);
+            const bool ok = api->acquire(&row, resume ? GH_ACQ_RESUME : GH_ACQ_NEW) != 0;
+            if (awake) { try { awake.RequestRelease(); } catch (...) {} }
+            uint32_t cancel = it.app;
+            g_remCancelApp.compare_exchange_strong(cancel, 0);
+            Diag("DOWNLOAD background result app=" + std::to_string(it.app) +
+                 (ok ? " installed" : job.stop.load() ? " stopped" : " failed"));
+            return ok;
+        });
+    if (!started) DeleteFileW(ticket.c_str());
+    return started ? LuiStartDl::Started : LuiStartDl::Failed;
+}
+
+// Starting a fresh game-engine login while the same account is fetching depot
+// keys can displace that session. Only metadata needs the CM socket. CDN reads
+// and disk writes continue during the guest as soon as the add-on releases it.
+#define GH_PLAY_TRANSFER_METADATA_GATE 1
+static bool LuiWaitForTransferMetadata()
+{
+    const auto job = g_luiTransfer.Current();
+    WORD previous = 0xffff;
+    while (job && job->Running() && !job->metadataFinished.load()) {
+        if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+        PollGamepadOnUi();
+        PollSyntheticPad();
+        WORD buttons;
+        { std::lock_guard lock(g_padMutex); buttons = g_padState.wButtons; }
+        if (buttons & ~previous & XINPUT_GAMEPAD_B) return false;
+        previous = buttons;
+        LuiDrawStatus(L"Steam is preparing download files. Your game will start shortly.   B  Back");
+        LuiPresent();
+        Sleep(16);
+    }
+    return true;
+}
+
+static void LuiShowTransfer()
+{
+    const auto job = g_luiTransfer.Current();
+    if (!job) return;
+    WORD previous = 0xffff;
+    for (;;) {
+        if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+        PollGamepadOnUi();
+        PollSyntheticPad();
+        WORD buttons;
+        { std::lock_guard lock(g_padMutex); buttons = g_padState.wButtons; }
+        const WORD pressed = buttons & ~previous;
+        previous = buttons;
+        if (pressed & XINPUT_GAMEPAD_B) return;
+        auto [result, p] = job->Read();
+        if (result == ghdownload::Result::Running) {
+            if (pressed & XINPUT_GAMEPAD_X) {
+                // Never automatically restart an explicitly stopped download.
+                DeleteFileW(LuiTransferTicketPath().c_str());
+                job->stop = true;
+            }
+            p.hint = job->stop.load() ? L"Stopping…   B  Back" : L"B  Continue in background     X  Stop download";
+        } else {
+            p.hint = L"B  Back";
+            if (result == ghdownload::Result::Installed) p.phase = L"Installed";
+            else if (result == ghdownload::Result::Stopped) p.phase = L"Stopped · resume from the library";
+            else p.head = L"Download failed · " + p.name;
+        }
+        LuiDrawProgress(p);
+        LuiPresent();
+        Sleep(16);
+    }
+}
 
 // Load every installed add-on. `taken` holds the built-in source ids.
 static void LuiAddonsLoad(const std::vector<std::string>& taken)
@@ -2491,7 +2729,7 @@ static std::wstring LuiServiceLabel(const std::string& service)
 // Verify needs the row's acquiring source to offer it (Steam, today).
 static bool LuiCanVerify(const LauncherItem& it)
 {
-    return it.acq && it.acq->canVerify && it.acq->canVerify(it);
+    return !g_luiTransfer.Active() && it.acq && it.acq->canVerify && it.acq->canVerify(it);
 }
 
 static std::vector<LauncherItem> LuiEnumerate()
@@ -2552,6 +2790,37 @@ static std::vector<LauncherItem> LuiEnumerate()
 // give each add-on with a signIn() its turn, in load order, on this UI thread.
 // Returns the picker header line: the first signed-in add-on's label, else the
 // last label any of them wrote, else "not signed in".
+// A guest may request a fresh launcher process for its compatibility profile.
+// Recover a single interrupted transfer only on the same signed-in account,
+// after its source has enumerated a positive ownership row for this app.
+static void LuiRestoreTransfer(uint32_t launching)
+{
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (g_luiTransfer.Active()) return;
+    const auto path = LuiTransferTicketPath();
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    std::string record;
+    std::string_view owner;
+    uint32_t app = 0;
+    if (!ghmods::ReadAll(path, record, 128) || !ghdownload::ParseTicket(record, owner, app)) {
+        DeleteFileW(path.c_str());
+        return;
+    }
+    if (app == launching) return;
+    auto all = LuiEnumerate();
+    if (std::find(g_luiArtOwned.begin(), g_luiArtOwned.end(), app) == g_luiArtOwned.end()) return;
+    for (const auto& it : all) {
+        if (it.app != app || !it.acq) continue;
+        if (it.kind == LauncherItem::kLaunch && !it.incomplete) {
+            DeleteFileW(path.c_str());
+            return;
+        }
+        (void)LuiStartTransfer(it, true, std::string(owner));
+        break;
+    }
+#endif
+}
+
 static std::wstring LauncherAddonsSignIn()
 {
     size_t n = 0; LuiSources(n);
@@ -4890,6 +5159,11 @@ static void LauncherPackages()
             // pressed Menu on the add-on's row and then A on this prompt.
             if (pressed & XINPUT_GAMEPAD_A) {
                 const int k = askRow.addon;   // loaded add-on slots are fixed until restart
+                if (g_luiTransfer.Active() && k >= 0 && !strcmp(g_luiAddons[k].api.id, "steam")) {
+                    auto transfer = g_luiTransfer.Current();
+                    DeleteFileW(LuiTransferTicketPath().c_str());
+                    transfer->stop = true;
+                }
                 const int rc = k >= 0 ? g_luiAddons[k].api.signOut() : 0;
                 if (rc) {
                     g_luiAddons[k].signedIn = false;
@@ -7722,7 +7996,7 @@ static std::string LuiRemoteSnapshot()
         lib = g_remLib; q = g_remQueue; done = g_remDone; playing = g_remPlaying;
     }
     if (!lib.have) return "";                       // the wall has not listed anything yet
-    LuiRemoteDl dl; { std::lock_guard<std::mutex> lk(g_remDlMu); dl = g_remDl; }
+    LuiRemoteDl dl = LuiRemoteTransfer();
 
     // Folder sizes: walked once per wall rebuild, here, never on the UI thread.
     static std::map<std::wstring, uint64_t> sizes;
@@ -7806,8 +8080,8 @@ static bool LuiRemoteCheck(ghremote::Op op, const std::string& arg, std::string&
     };
     const LuiRemoteRow* inst = findIn(g_remLib.installed);
     {
-        std::lock_guard<std::mutex> dk(g_remDlMu);
-        if (g_remDl.active && std::to_string(g_remDl.app) == arg) { why = "it is downloading right now"; return false; }
+        const auto dl = LuiRemoteTransfer();
+        if (dl.active && std::to_string(dl.app) == arg) { why = "it is downloading right now"; return false; }
     }
     for (const LuiRemoteQ& q : g_remQueue) if (q.arg == arg) { why = "it is already queued"; return false; }
     if (g_remQueue.size() >= kRemoteQueueMax) { why = "the queue is full"; return false; }
@@ -7863,10 +8137,10 @@ static void LuiRemoteCommand(const ghremote::Cmd& c)
                 }
         }
         if (c.op == ghremote::Op::Dequeue) return answer(false, "it is not queued");
-        std::lock_guard<std::mutex> dk(g_remDlMu);
-        if (!g_remDl.active || std::to_string(g_remDl.app) != c.arg) return answer(false, "it is not downloading");
-        if (!g_remDl.cancellable) return answer(false, "this Steam add-on cannot stop a download: update it on the Packages page");
-        g_remCancelApp = g_remDl.app;
+        const auto dl = LuiRemoteTransfer();
+        if (!dl.active || std::to_string(dl.app) != c.arg) return answer(false, "it is not downloading");
+        if (!dl.cancellable) return answer(false, "this Steam add-on cannot stop a download: update it on the Packages page");
+        g_remCancelApp = dl.app;
         return answer(true, "cancelling; it can be resumed later");
     }
     std::string name, why;
@@ -7893,7 +8167,7 @@ static ghremote::Poller& LuiRemoteP()
     p->host.snapshot = LuiRemoteSnapshot;
     p->host.command = LuiRemoteCommand;
     p->host.playing = [] { return (bool)g_guestRunning; };
-    p->host.downloading = [] { std::lock_guard<std::mutex> lk(g_remDlMu); return g_remDl.active; };
+    p->host.downloading = [] { return LuiRemoteTransfer().active; };
     p->host.changed = [] { g_remoteDirty = true; };
     // A poll's answer can carry up to 32 commands of 12 KB each: a 1 MB cap.
     p->host.post = [](const std::string& path, const std::string& body, const std::string& bearer,
@@ -8405,6 +8679,22 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         applyFilter();
         LuiRemoteMirror(all);           // §66: what a phone sees
     };
+    auto download = [&](LauncherItem it, bool resume) {
+        if (!it.acq || !it.acq->acquire) return;
+        const auto result = LuiStartTransfer(it, resume);
+        if (result == LuiStartDl::Unsupported) {
+            it.acq->acquire(it, resume ? kAcqResume : kAcqNew);
+        } else if (result == LuiStartDl::Started || result == LuiStartDl::Busy) {
+            LuiShowTransfer();
+        } else {
+            for (int i = 0; i < 100; ++i) {
+                LuiDrawStatus(L"Could not start this download. Check storage and try again.");
+                LuiPresent(); Sleep(16);
+            }
+        }
+        closeTitle();
+        rebuild();
+    };
     auto openPackages = [&]() {
         Diag("LAUNCHER packages");
         const uint32_t gen0 = g_packGen.load();
@@ -8479,6 +8769,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             if (!app) { log("! " + op + ": needs an app id"); continue; }
 
             if (op == "install" || op == "resume" || op == "verify") {
+                if (g_luiTransfer.Active()) { log("! download in progress; try again after it finishes"); continue; }
                 const LauncherItem* found = find(app, op != "install");
                 if (!found) { log("! " + op + " " + std::to_string(app) + ": no row with that app id"); continue; }
                 if (!found->acq || !found->acq->acquire) {
@@ -8524,7 +8815,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     // §66: one queued change from a phone, run here on the thread that owns `all`
     // when the wall is idle. Checked again against the rows as they are now.
     auto runRemote = [&]() -> bool {
-        if (!g_remote || uninstallAsk || verifyAsk) return false;
+        if (!g_remote || uninstallAsk || verifyAsk || g_luiTransfer.Active()) return false;
         LuiRemoteQ q;
         {
             std::lock_guard<std::mutex> lk(g_remLibMu);
@@ -8608,7 +8899,15 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         PickerUp()  { g_modsPickerUp = true;  g_cmdPickerUp = true;  }
         ~PickerUp() { g_modsPickerUp = false; g_cmdPickerUp = false; }
     } pickerUp;
+    std::shared_ptr<LuiTransferJob> refreshedTransfer;
     for (;;) {
+        auto transfer = g_luiTransfer.Current();
+        if (transfer && !transfer->Running() && transfer != refreshedTransfer) {
+            refreshedTransfer = transfer;
+            // An install can move a row between drawers. Leave an open page
+            // stable and refresh as soon as the player goes back to the wall.
+            g_webLibDirty = true;
+        }
         if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
         PollGamepadOnUi();
         PollSyntheticPad();
@@ -8947,11 +9246,25 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             Diag("LAUNCHER selected [" + std::to_string(sel) + "] '" + LuiNarrow(it.display) +
                  "' guest='" + LuiNarrow(it.guest) + "' app=" + std::to_string(it.app));
             if (it.kind == LauncherItem::kPlaceholder) continue;   // stay in the picker
+            if (LuiGuestInTransfer(it)) {
+                LuiShowTransfer();
+                if (!LuiTransferOwns(it.app)) { closeTitle(); rebuild(); }
+                prev = 0xffff;
+                continue;
+            }
+            if (g_webLibDirty.exchange(false)) {
+                const auto app = it.app;
+                rebuild();
+                closeTitle(); // model may have moved from Not installed to Installed
+                if (app) for (int i = 0; i < (int)items.size(); ++i)
+                    if (items[i].app == app) { sel = i; titleOpen = true; break; }
+                continue;
+            }
             if (it.kind == LauncherItem::kAcquire) {
                 // A library source's row for a game not on the console yet (Steam: an
                 // owned title, or a staged gh_download.txt request). Acquire it, then
                 // refresh so it shows as installed and launchable.
-                if (it.acq && it.acq->acquire) { it.acq->acquire(it, kAcqNew); rebuild(); }
+                download(it, false);
                 closeTitle();           // the row this screen was about has moved
                 continue;
             }
@@ -8978,9 +9291,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                          "' app=" + std::to_string(it.app) + " incomplete=" +
                          std::to_string((int)it.incomplete) + " sz=" + std::to_string(sz));
                     if (it.acq && it.acq->acquire) {
-                        it.acq->acquire(it, kAcqResume);
-                        rebuild();
-                        closeTitle();
+                        download(it, true);
                     } else {
                         // No library source can repair this tree (a USB copy, or a build
                         // with no Steam): say so instead of silently doing nothing.

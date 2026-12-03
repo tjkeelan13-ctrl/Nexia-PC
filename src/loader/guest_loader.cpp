@@ -55631,6 +55631,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 picked = LuiModsRecoverAtStart();
                 if (picked.empty()) picked = GhLaunchMarkerConsume();
                 else DeleteFileW(GhLaunchMarkerPath().c_str());
+                LuiRestoreTransfer(picked.empty() ? 0 : g_launcherSelectedApp);
             }
             if (picked.empty()) {
                 picked = LauncherPickGuest(loginStatus);

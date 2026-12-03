@@ -100,6 +100,9 @@ typedef struct GhHostApi {
      * Report one cumulative snapshot before progressFiles on the acquire thread. */
     void (*downloadIoMetrics)(uint64_t networkBytes, uint64_t diskReadBytes,
                               uint64_t installedBytes, uint64_t elapsedMs);
+    /* The game acquire has released its authenticated CM connection. Remaining
+     * work uses authorized CDN content, so the host may now start the game engine. */
+    void (*steamMetadataFinished)(void);
 } GhHostApi;
 
 /* True when the host's struct carries field f (an older host leaves it out). */
@@ -209,6 +212,9 @@ typedef struct GhAddonApi {
     /* Nonzero when acquire can publish all three counters to downloadIoMetrics.
      * The 64-bit field starts beyond previous x64 trailing padding. */
     uint64_t reportsDownloadIo;
+    /* Acquire may run on one dedicated host thread concurrently with enumeration
+     * and Workshop. Only that acquire thread calls progress and cancelRequested. */
+    uint64_t backgroundGameDownloads;
 } GhAddonApi;
 
 enum { GH_WS_SORT_POPULAR = 0, GH_WS_SORT_NEWEST = 1, GH_WS_SORT_TRENDING = 3, GH_WS_SORT_SUBSCRIBED = 9 };

@@ -407,7 +407,8 @@ static int HostCancelled() { return GH_HOST_HAS(g_host, cancelRequested) ? g_hos
 
 static int Acquire(const GhAddonRow* row, int mode)
 {
-    if (!row || !row->app) return 0;
+    if (!row || !row->app || HostCancelled()) return 0;
+    ghdl::g_logBudget = 256;
     Cred c;
     if (!CredRead(c)) {
         Log("acquire app=" + std::to_string(row->app) + ": not signed in");
@@ -440,7 +441,8 @@ static int Acquire(const GhAddonRow* row, int mode)
     const bool reuseCdnConnection = GH_HOST_HAS(g_host, steamFastDownloads) && g_host->steamFastDownloads();
     if (reuseCdnConnection) Log("reusing the CDN connection for game chunks");
     int rc = ghdl::DownloadApp(row->app, dir, branch, c.token, c.sid, c.account, DlProgress, metrics,
-                               verify, reuseCdnConnection, metrics);
+                               verify, reuseCdnConnection, metrics,
+                               GH_HOST_HAS(g_host, steamMetadataFinished) ? g_host->steamMetadataFinished : nullptr);
     ghdl::g_cancelFn = nullptr;
     Scrub(c.token);
     if (rc != 0 && HostCancelled()) {
@@ -622,6 +624,8 @@ extern "C" __declspec(dllexport) int GhAddonInit(const GhHostApi* host, uint32_t
         out->parallelGameDownloads = 1;
     if (out->size >= offsetof(GhAddonApi, reportsDownloadIo) + sizeof(out->reportsDownloadIo))
         out->reportsDownloadIo = 1;
+    if (out->size >= offsetof(GhAddonApi, backgroundGameDownloads) + sizeof(out->backgroundGameDownloads))
+        out->backgroundGameDownloads = 1;
     Log(std::string("GhAddonInit ok (host ") + (GH_HOST_HAS(host, signInScreen) ? "has" : "LACKS") + " signInScreen)");
     return 0;
 }
