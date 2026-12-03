@@ -152,6 +152,7 @@ inline D2D1_RECT_F Chrome(const GhUiChrome& c)
         y += 8.f * s;
         for (int i = 0; i < c.tabCount; ++i) {
             const D2D1_RECT_F b = D2D1::RectF(col.left, y, col.right, y + kBladeH * s);
+            GhUiFocusPaint motion(ghuimotion::Part::Tab, i, b, i == c.tab && c.tabFocus);
             if (i == c.tab) {
                 GhUiFill(b, GH_ROLE_PANEL_ALT, 0.f);
                 GhUiFill(D2D1::RectF(b.left, b.top, b.left + kBladeBar * s, b.bottom),
@@ -281,6 +282,7 @@ inline void List(const GhUiListVM& vm, const D2D1_RECT_F& body)
         const float y = rows.top + (float)vi * rowH;
         const D2D1_RECT_F box = D2D1::RectF(rows.left, y, rows.right, y + rowH);
         const bool cur = (i == vm.sel) && !row.header && !row.disabled;
+        GhUiFocusPaint motion(ghuimotion::Part::Row, i, box, cur, !row.disabled && !row.header);
 
         if (row.header) {
             GhUiTextDraw(row.title.c_str(), GH_TYPE_SMALL,
@@ -451,6 +453,7 @@ inline void Modal(const GhUiModalVM& vm)
         for (int i = 0; i < vm.choiceCount; ++i) {
             const D2D1_RECT_F r = D2D1::RectF(in.left, cy, in.right, cy + ch - 8.f * s);
             const bool pick = (i == vm.sel);
+            GhUiFocusPaint motion(ghuimotion::Part::Choice, i, r, pick);
             if (pick) {
                 GhUiFill(r, vm.danger ? GH_ROLE_WARN : GH_ROLE_SELECTION, 0.f);
                 if (t.gloss) GhUiGloss(r, 0.f);

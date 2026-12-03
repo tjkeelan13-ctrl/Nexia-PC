@@ -435,6 +435,7 @@ inline D2D1_RECT_F Chrome(const GhUiChrome& c)
             const D2D1_RECT_F rr = D2D1::RectF(dr.left + kDrawMarg * s, y,
                                                dr.right - kDrawMarg * s, y + rh);
             const bool cur = (i == c.tab);
+            GhUiFocusPaint motion(ghuimotion::Part::Tab, i, rr, cur && c.tabFocus);
             if (cur) {
                 GhUiFill(rr, GH_ROLE_SELECTION, Rad(kDrawRad));
                 if (t.gloss) GhUiGloss(rr, Rad(kDrawRad));
@@ -646,6 +647,8 @@ inline void Grid(const GhUiListVM& vm, const D2D1_RECT_F& body)
             const D2D1_RECT_F tile = D2D1::RectF(
                 tx,                field.top + (tileH + gap) * (float)rr,
                 tx + tileW,        field.top + (tileH + gap) * (float)rr + tileH);
+            const unsigned key = row.appId ? row.appId : (0x80000000u | unsigned(i));
+            GhUiFocusPaint motion(ghuimotion::Part::Cover, key, tile, i == vm.sel, !row.disabled && !row.header);
             Poster(tile, row, i == vm.sel);
         }
     }
@@ -761,6 +764,7 @@ inline void TitlePage(const GhUiModalVM& vm)
         float by = y + 4.f * s;
         if (by + btnH > meat.bottom) by = meat.bottom - btnH;
         const D2D1_RECT_F b = D2D1::RectF(meat.left, by, meat.left + bw, by + btnH);
+        GhUiFocusPaint motion(ghuimotion::Part::Choice, 0, b, true);
         GhUiFill(b, GH_ROLE_SELECTION, Rad(kFindRad));
         if (t.gloss) GhUiGloss(b, Rad(kFindRad));
         GhUiStroke(GhUiInset(b, 0.5f, 0.5f), GH_ROLE_ACCENT, Rad(kFindRad), t.stroke * 1.5f);

@@ -406,6 +406,11 @@ static bool LuiInit()
     // same pass that reads the themes: both are data in the package that an
     // installed package may replace.
     LuiLoadCompat();
+    g_ghUiInteractive = true;
+    // Xbox versions without the system preference use the normal animated UI.
+    try { g_ghUiMotionEnabled = winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled(); }
+    catch (...) { g_ghUiMotionEnabled = true; }
+    g_ghUiMotionEnabled = GhCfgNumZ(L"gh_ui_motion.txt", "GH_UI_MOTION", g_ghUiMotionEnabled ? 1 : 0) != 0;
     GhUiLayoutsInit();
     if (!GhUiInit(g_lui.dc.get(), g_lui.dw.get(), (float)g_lui.w, (float)g_lui.h)) {
         Diag("LAUNCHER GhUiInit FAILED");
@@ -7129,6 +7134,16 @@ static void OverlayBlit(ID3D11Resource* dst)
     if (px < 0) px = 0;
     if (py < 0) py = 0;
 
+    // Presentation only. Selection and any action it invokes already changed
+    // on the input thread. The guide never draws D2D or creates a texture here.
+    static ghuimotion::Guide focus;
+    const uint64_t time = g_ghUiMotionEnabled ? GetTickCount64() : 0;
+    auto reveal = [&](int id) {
+        return g_ghUiMotionEnabled ? focus.Reveal(g_ovlPage, id, time) : 1.f;
+    };
+    ID3D11Texture2D* idlePanel = nullptr;
+    int focusTop = 0, focusHeight = 0;
+    float staticReveal = 1.f;
     ID3D11Texture2D* src = nullptr;
     if (g_ovlDelAsk) src = g_lui.ovlDelAsk.get();
     else if (g_ovlConfirm) src = g_lui.ovlConfirm.get();
@@ -7142,6 +7157,10 @@ static void OverlayBlit(ID3D11Resource* dst)
     } else if (g_ovlPage == kOvlInputHub) {
         int s = g_ovlHubSel; if (s < 0) s = 0; if (s > 2) s = 2;
         src = g_lui.ovlInputHub[s].get();
+        staticReveal = reveal(s);
+        idlePanel = g_lui.ovlInputHub[s == 0 ? 1 : 0].get();
+        focusTop = 148 + 80 * s;
+        focusHeight = 72;
     } else if (g_ovlPage == kOvlProfiles) src = g_lui.ovlProfilesChrome.get();
     else if (g_ovlPage == kOvlLayout)   src = g_lui.ovlLayoutChrome.get();
     else if (g_ovlPage == kOvlOptions)  src = g_lui.ovlOptionsChrome.get();
@@ -7151,9 +7170,33 @@ static void OverlayBlit(ID3D11Resource* dst)
         if (sel < 0) sel = 0;
         if (sel > 3) sel = 3;
         src = g_lui.ovlMenu[sel][g_kmRemapOn ? 1 : 0].get();
+        staticReveal = reveal(sel);
+        idlePanel = g_lui.ovlMenu[sel == 0 ? 1 : 0][g_kmRemapOn ? 1 : 0].get();
+        focusTop = 140 + 68 * (sel == 3 && !g_ovlMenuHasInvite ? 2 : sel);
+        focusHeight = 64;
     }
     if (!src) return;
     g_gfx.d11ctx->CopySubresourceRegion(dst, 0, (UINT)px, (UINT)py, 0, src, 0, nullptr);
+    if (staticReveal < 1.f && idlePanel) {
+        // Copy the unrevealed end of just this row from a menu bake in which
+        // another row was focused. Baked text and the selected palette travel together.
+        UINT x = (UINT)kOvlPad + (UINT)(staticReveal * kOvlRowW);
+        D3D11_BOX rest{x, (UINT)focusTop, 0, (UINT)kOvlPad + kOvlRowW,
+                       (UINT)(focusTop + focusHeight), 1};
+        if (rest.left < rest.right)
+            g_gfx.d11ctx->CopySubresourceRegion(dst, 0, px + x, py + focusTop, 0, idlePanel, 0, &rest);
+    }
+    auto copyItem = [&](ID3D11Texture2D* idle, ID3D11Texture2D* selected, int id, bool active,
+                        int x, int y, UINT width, UINT height) {
+        ID3D11Texture2D* row = active ? selected : idle;
+        if (!row) return;
+        g_gfx.d11ctx->CopySubresourceRegion(dst, 0, x, y, 0, row, 0, nullptr);
+        if (!active || !idle) return;
+        const float shown = reveal(id);
+        if (shown >= 1.f) return;
+        D3D11_BOX rest{(UINT)(shown * width), 0, 0, width, height, 1};
+        g_gfx.d11ctx->CopySubresourceRegion(dst, 0, x + rest.left, y, 0, idle, 0, &rest);
+    };
 
     if (!g_ovlConfirm && g_ovlPage == kOvlInputHub &&
         g_nexiaPadRosterEnabled.load(std::memory_order_relaxed)) {
@@ -7173,11 +7216,9 @@ static void OverlayBlit(ID3D11Resource* dst)
         if (last > n) last = n;
         for (int i = g_ovlFriendScroll; i < last; ++i) {
             const OvlFriend& f = g_ovlFriends[(size_t)i];
-            ID3D11Texture2D* row = (i == g_ovlFriendSel) ? f.rowOn.get() : f.row.get();
-            if (!row) continue;
-            int y = py + (int)kOvlRowY0 + (i - g_ovlFriendScroll) * (int)kOvlRowH;
-            g_gfx.d11ctx->CopySubresourceRegion(dst, 0,
-                (UINT)(px + (int)kOvlRowX), (UINT)y, 0, row, 0, nullptr);
+            const int y = py + (int)kOvlRowY0 + (i - g_ovlFriendScroll) * (int)kOvlRowH;
+            copyItem(f.row.get(), f.rowOn.get(), i, i == g_ovlFriendSel,
+                     px + (int)kOvlRowX, y, kOvlRowW, kOvlRowPh);
         }
         ID3D11Texture2D* st = nullptr;
         if (g_ovlStatusKind == kOvlStHostFirst) st = g_lui.ovlStHost.get();
@@ -7201,11 +7242,10 @@ static void OverlayBlit(ID3D11Resource* dst)
         int last = scroll + kOvlFriendVis;
         if (last > n) last = n;
         for (int i = scroll; i < last; ++i) {
-            ID3D11Texture2D* row = (i == sel) ? rows[(size_t)i].on.get() : rows[(size_t)i].off.get();
-            if (!row) continue;
-            int y = py + (int)kOvlRowY0 + (i - scroll) * (int)kOvlRowH;
-            g_gfx.d11ctx->CopySubresourceRegion(dst, 0,
-                (UINT)(px + (int)kOvlRowX), (UINT)y, 0, row, 0, nullptr);
+            const auto& row = rows[(size_t)i];
+            const int y = py + (int)kOvlRowY0 + (i - scroll) * (int)kOvlRowH;
+            copyItem(row.off.get(), row.on.get(), i, i == sel,
+                     px + (int)kOvlRowX, y, kOvlRowW, kOvlRowPh);
         }
     };
     if (!g_ovlConfirm && !g_ovlDelAsk && g_ovlPage == kOvlProfiles)
@@ -7214,21 +7254,18 @@ static void OverlayBlit(ID3D11Resource* dst)
         blitRows(g_ovlLayRows, g_ovlLaySel, g_ovlLayScroll);
     if (!g_ovlConfirm && !g_ovlDelAsk && g_ovlPage == kOvlOptions) {
         for (int i = 0; i < 3; ++i) {
-            ID3D11Texture2D* row = (i == g_ovlOptSel) ? g_ovlOptRows[i].on.get() : g_ovlOptRows[i].off.get();
-            if (!row) continue;
-            int y = py + (int)kOvlRowY0 + i * (int)kOvlRowH;
-            g_gfx.d11ctx->CopySubresourceRegion(dst, 0,
-                (UINT)(px + (int)kOvlRowX), (UINT)y, 0, row, 0, nullptr);
+            const int y = py + (int)kOvlRowY0 + i * (int)kOvlRowH;
+            copyItem(g_ovlOptRows[i].off.get(), g_ovlOptRows[i].on.get(), i, i == g_ovlOptSel,
+                     px + (int)kOvlRowX, y, kOvlRowW, kOvlRowPh);
         }
     }
     if (!g_ovlConfirm && !g_ovlDelAsk && g_ovlPage == kOvlBind) {
         for (int i = 0; i < g_ovlKeyN; ++i) {
             const OvlKey& k = g_ovlKeys[i];
             if (!OverlayKeyVisible(k)) continue;
-            ID3D11Texture2D* t = (i == g_ovlKeySel) ? k.on.get() : k.off.get();
-            if (!t) continue;
-            g_gfx.d11ctx->CopySubresourceRegion(dst, 0,
-                (UINT)(px + (int)k.x), (UINT)(py + (int)k.y), 0, t, 0, nullptr);
+            copyItem(k.off.get(), k.on.get(), i, i == g_ovlKeySel,
+                     px + (int)k.x, py + (int)k.y,
+                     (std::max)(8u, (UINT)(k.w + 0.5f)), (std::max)(8u, (UINT)(k.h + 0.5f)));
         }
     }
     g_overlayDrawn = true;

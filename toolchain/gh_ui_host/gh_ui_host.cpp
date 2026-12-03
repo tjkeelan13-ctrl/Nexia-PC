@@ -85,6 +85,8 @@ struct Host {
     GhCom<IWICBitmap>          bmp;
     GhCom<ID2D1RenderTarget>   rt;
     UINT w = 1920, h = 1080;
+    unsigned focusMs = ghuimotion::durationMs;
+    int hoverX = -1, hoverY = -1;
 
     bool Init(UINT width, UINT height)
     {
@@ -1270,6 +1272,8 @@ int wmain(int argc, wchar_t** argv)
     std::wstring compat;                        // corpus/compat/compat.json
     ghcompat::Model model = ghcompat::MdOne;    // the console these renders stand for
     UINT w = 1920, h = 1080;
+    unsigned focusMs = ghuimotion::durationMs;
+    int hoverX = -1, hoverY = -1;
 
     for (int i = 1; i < argc; ++i) {
         const std::wstring a = argv[i];
@@ -1278,6 +1282,9 @@ int wmain(int argc, wchar_t** argv)
         else if (a == L"--out" && more)   { out   = argv[++i]; if (out.back()   != L'\\') out   += L'\\'; }
         else if (a == L"--theme" && more) { const std::wstring t = argv[++i]; want.clear();
                                             for (wchar_t c : t) if (c < 0x80) want.push_back((char)c); }
+        else if (a == L"--hover" && more) { swscanf(argv[++i], L"%d,%d", &hoverX, &hoverY); }
+        else if (a == L"--reduced-motion") { g_ghUiMotionEnabled = false; }
+        else if (a == L"--focus-ms" && more) { swscanf(argv[++i], L"%u", &focusMs); }
         else if (a == L"--size" && more)  { swscanf(argv[++i], L"%ux%u", &w, &h); }
         else if (a == L"--compat" && more)  { compat = argv[++i]; }
         else if (a == L"--console" && more) { const std::wstring m = argv[++i];
@@ -1289,8 +1296,8 @@ int wmain(int argc, wchar_t** argv)
                                             for (wchar_t c : t) if (c < 0x80) page.push_back((char)c); }
         else if (a == L"--help") {
             printf("gh_ui_host [--state <dir>] [--out <dir>] [--theme <id|all>] [--size WxH]\n"
-                   "           [--page <name>|all] [--compat <compat.json>]\n"
-                   "           [--console ONE|SERIES_S|SERIES_X|NONE]\n"
+                   "           [--page <name>|all] [--compat <compat.json>] [--focus-ms 0..150]\n"
+                   "           [--hover x,y] [--reduced-motion] [--console ONE|SERIES_S|SERIES_X|NONE]\n"
                    "pages:");
             for (int k = 0; k < kPageCount; ++k) printf(" %s", kPages[k]);
             printf("\n");
@@ -1303,6 +1310,10 @@ int wmain(int argc, wchar_t** argv)
         return 2;
     }
     if (!g_host.Init(w, h)) return 2;
+    if (w && h) {
+        g_ghUiPointerX = float(hoverX) / w;
+        g_ghUiPointerY = float(hoverY) / h;
+    }
 
     // Freeze the marquee: a preview render has to be the same PNG every time,
     // and a third of the way along is where an indeterminate bar is visible.
@@ -1338,6 +1349,13 @@ int wmain(int argc, wchar_t** argv)
 
         for (const std::string& p : pages) {
             g_host.rt->BeginDraw();
+            // Draw at a known time twice to preview the opening or settled focus
+            // state using the same transition and geometry as the console.
+            g_ghUiInteractive = true;
+            g_ghUiMotionItems = {};
+            g_ghUiMotionClockPin = 0;
+            PaintPage(p, t);
+            g_ghUiMotionClockPin = focusMs;
             const bool known = PaintPage(p, t);
             const HRESULT hr = g_host.rt->EndDraw();
             if (!known) {

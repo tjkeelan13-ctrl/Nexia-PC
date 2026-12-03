@@ -149,3 +149,10 @@ The experiment keeps WGI on the background thread even when the legacy
 `gh_pad_ui_poll` override is enabled. Run
 `toolchain/test_gh_pad_roster.sh` for host coverage. WGI discovery, gestures,
 and reconnect behavior still need a Series X smoke test.
+
+
+### Focus and hover
+
+Moving the D-pad or left stick lifts the focused dashboard card, cover, menu row, or choice and extends its accent edge over 150 milliseconds. A USB mouse moving across a control uses the same visual feedback wherever CoreWindow supplies pointer coordinates. A activates the controller selection. The in-game guide reveals selected rows and binding keys from their cached textures. It performs the extra texture copy only during a transition while the guide is visible.
+
+Nexia PC reads the system animation preference at startup. Set `gh_ui_motion.txt` to `0` in LocalState to use stationary focus and hover cues, or `1` to enable transitions. [Display settings](../reference/knobs.md)
