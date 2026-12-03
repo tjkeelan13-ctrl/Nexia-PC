@@ -13,14 +13,47 @@ inline bool DeferToGuest(DWORD code) noexcept
     return guarded && code == EXCEPTION_ACCESS_VIOLATION;
 }
 
+struct PreserveLastError {
+    DWORD saved = GetLastError();
+    ~PreserveLastError() { SetLastError(saved); }
+};
+
+// A crash observer must be able to abandon a sample without delivering another
+// first-chance fault or consuming a stack guard. Protection can change after
+// VirtualQuery, so only the result of a full OS copy can publish a word.
+template<class Reader = decltype(&ReadProcessMemory)>
+inline bool ReadDiagnosticWord(uintptr_t base, uintptr_t offset, uintptr_t& result,
+                               Reader read = &ReadProcessMemory) noexcept
+{
+    PreserveLastError preserveError;
+    if (!base || offset > UINTPTR_MAX - base) return false;
+    const uintptr_t address = base + offset;
+    const auto* source = reinterpret_cast<const void*>(address);
+    MEMORY_BASIC_INFORMATION region{};
+    if (VirtualQuery(source, &region, sizeof(region)) != sizeof(region) ||
+        region.State != MEM_COMMIT || (region.Protect & PAGE_GUARD)) return false;
+    switch (region.Protect & 0xff) {
+    case PAGE_READONLY: case PAGE_READWRITE: case PAGE_WRITECOPY:
+    case PAGE_EXECUTE_READ: case PAGE_EXECUTE_READWRITE: case PAGE_EXECUTE_WRITECOPY:
+        break;
+    default:
+        return false;
+    }
+    const uintptr_t within = address - reinterpret_cast<uintptr_t>(region.BaseAddress);
+    if (within >= region.RegionSize || region.RegionSize - within < sizeof(result)) return false;
+    uintptr_t word{};
+    SIZE_T copied = 0;
+    if (!read(GetCurrentProcess(), source, &word, sizeof(word), &copied) ||
+        copied != sizeof(word)) return false;
+    result = word;
+    return true;
+}
+
 // Sample only bytes on the current committed executable region. RPM fails
 // without delivering a new access violation to an already dispatching thread.
 inline size_t CopyCodeBytes(uintptr_t address, uint8_t* output, size_t wanted) noexcept
 {
-    struct PreserveError {
-        DWORD stored = GetLastError();
-        ~PreserveError() { SetLastError(stored); }
-    } preserveError;
+    PreserveLastError preserveError;
     MEMORY_BASIC_INFORMATION m{};
     if (!address || !wanted || VirtualQuery(reinterpret_cast<void*>(address), &m, sizeof(m)) != sizeof(m) ||
         m.State != MEM_COMMIT || (m.Protect & PAGE_GUARD)) return 0;
