@@ -8,6 +8,7 @@
 
 #if defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT) || defined(GH_NEXIA_CRASH_COLLECTION_TEST)
 #include "gh_session_outcome.h"
+#include <optional>
 #endif
 
 namespace ghcollect {
@@ -33,12 +34,103 @@ inline uint64_t ParseConsent(std::string_view record) noexcept
 }
 
 #if defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT) || defined(GH_NEXIA_CRASH_COLLECTION_TEST)
-constexpr bool Reportable(ghsession::Outcome outcome) noexcept
+constexpr bool Reportable(const ghsession::Result& report) noexcept
 {
     using ghsession::Outcome;
+    const auto outcome = report.outcome;
     return outcome == Outcome::Crash || outcome == Outcome::Interrupted || outcome == Outcome::LaunchFailed ||
-           outcome == Outcome::RuntimeFailed || outcome == Outcome::ErrorExit;
+           outcome == Outcome::RuntimeFailed || outcome == Outcome::ErrorExit ||
+           (outcome == Outcome::Unknown && report.reason == ghsession::Reason::MissingExitEvidence);
 }
+
+inline constexpr uint64_t kFileTimeTicksPerSecond = 10000000;
+inline constexpr size_t kPendingBytes = sizeof(uint64_t) + ghsession::CheckpointBytes + sizeof(uint32_t);
+
+struct Pending {
+    uint64_t consent;
+    ghsession::Result report;
+
+    bool Eligible(uint64_t activeConsent, uint64_t nowSeconds) const
+    {
+        return consent && consent == activeConsent && report.shareArmed && Reportable(report) &&
+               report.recordedAtSeconds >= consent / kFileTimeTicksPerSecond &&
+               ghsession::Recent(report, nowSeconds);
+    }
+};
+
+inline std::string EncodePending(const Pending& pending)
+{
+    std::string record;
+    for (unsigned shift = 0; shift < 64; shift += 8)
+        record += static_cast<char>((pending.consent >> shift) & 0xff);
+    record += ghsession::Checkpoint(pending.report);
+    const uint32_t crc = ghzip::Crc32(reinterpret_cast<const uint8_t*>(record.data()), record.size());
+    for (unsigned shift = 0; shift < 32; shift += 8)
+        record += static_cast<char>((crc >> shift) & 0xff);
+    return record;
+}
+
+inline std::optional<Pending> DecodePending(std::span<const uint8_t> bytes, uint64_t activeConsent,
+                                            uint64_t nowSeconds)
+{
+    constexpr size_t checksum = kPendingBytes - sizeof(uint32_t);
+    if (bytes.size() != kPendingBytes || ghzip::Crc32(bytes.data(), checksum) != ghzip::Rd32(bytes.data() + checksum))
+        return std::nullopt;
+    Pending pending{ghzip::Rd32(bytes.data()) | (uint64_t{ghzip::Rd32(bytes.data() + 4)} << 32), {}};
+    if (!ghsession::Restore(bytes.subspan(sizeof(uint64_t), ghsession::CheckpointBytes), pending.report) ||
+        !pending.Eligible(activeConsent, nowSeconds))
+        return std::nullopt;
+    return pending;
+}
+
+// The caller serializes disk access and updates the slot only after a durable
+// write. The ticket prevents an older completion from deleting a replacement.
+class DeliverySlot {
+public:
+    struct Attempt {
+        Pending pending;
+        uint64_t ticket;
+    };
+
+    bool HasNewerOrSame(const Pending& candidate) const
+    {
+        return pending_ && pending_->consent == candidate.consent &&
+               (pending_->report.recordedAtSeconds > candidate.report.recordedAtSeconds ||
+                ghsession::Checkpoint(pending_->report) == ghsession::Checkpoint(candidate.report));
+    }
+
+    bool PendingExpired(uint64_t consent, uint64_t nowSeconds) const
+    {
+        return pending_ && !pending_->Eligible(consent, nowSeconds);
+    }
+
+    void Replace(std::optional<Pending> next)
+    {
+        pending_ = next;
+        ++ticket_;
+    }
+
+    std::optional<Attempt> Begin(uint64_t consent, uint64_t nowSeconds)
+    {
+        if (!pending_ || inFlight_ || attempted_ == ticket_ || !pending_->Eligible(consent, nowSeconds))
+            return std::nullopt;
+        inFlight_ = attempted_ = ticket_;
+        return Attempt{*pending_, ticket_};
+    }
+
+    bool End(uint64_t ticket, bool accepted)
+    {
+        if (!inFlight_ || ticket != inFlight_) return false;
+        inFlight_ = 0;
+        if (!accepted || ticket != ticket_) return false;
+        Replace(std::nullopt);
+        return true;
+    }
+
+private:
+    std::optional<Pending> pending_;
+    uint64_t ticket_ = 0, inFlight_ = 0, attempted_ = 0;
+};
 #endif
 
 struct Endpoint {
