@@ -15,7 +15,18 @@ inline ID2D1Bitmap* Atlas()
     g_ghUi.dashboardAtlasTried = true;
     const int theme = GhThemeIndexOf("nexia-console");
     if (theme < 0) return nullptr;
-    const auto path = GhThemeAssetDir(g_ghThemes[theme]) + L"dashboard-atlas.png";
+    auto path = GhThemeAssetDir(g_ghThemes[theme]) + L"dashboard-atlas.png";
+    // A saved colour or font edit shadows the entire packaged theme directory.
+    // Keep using shipped illustrations when that edit contains only theme.json.
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        for (size_t i = 1; i < g_ghThemeRoots.size(); ++i) {
+            auto shipped = g_ghThemeRoots[i] + L"nexia-console\\dashboard-atlas.png";
+            if (GetFileAttributesW(shipped.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                path = std::move(shipped);
+                break;
+            }
+        }
+    }
     GhCom<IWICImagingFactory> wic;
     GhCom<IWICBitmapDecoder> decoder;
     GhCom<IWICBitmapFrameDecode> frame;
