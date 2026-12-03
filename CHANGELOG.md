@@ -3,7 +3,7 @@
 ## Experimental integration builds
 
 - Press **A** on a playing game-page trailer for fullscreen, **A** again to pause or resume, and **B** to return to the same place on the page. The video shows elapsed time and total duration when the player has it.
-- The game-page and library download bars now move between confirmed transfer samples. The file counter catches up over several frames. Failed, cancelled and completed transfers show their actual state immediately.
+- The bundled Steam downloader reports verified bytes across all selected depots. Game-page progress shows two decimal places, and the download bars and file counter animate between confirmed samples. Failed, cancelled and completed transfers show their actual state immediately.
 - The controller bindings picker now shows game covers beside their names. The selected game's artwork and a short, ellipsized description stay visible while editing either player's controls.
 - Home opens with the saved Steam library while the owned list refreshes in the background. Play reuses valid runtime files across launches, including a previous repair cache. For a manual check, select Steam under **System → Updates** and press **RB** to repair the runtime.
 - Half-Life and Garry's Mod have a lower default right-stick look deadzone. Half-Life's default RT jump follows the game's saved jump binding. Garry's Mod keeps A for click/fire and RT for jump, with LB scrolling up and RB scrolling down. Explicit player profiles retain their saved settings.
