@@ -1,0 +1,25 @@
+name: Nexia synthetic Windows sign-in fixture
+on:
+  push:
+    branches: [nexia/windows-signin-check]
+permissions:
+  contents: read
+jobs:
+  synthetic-reinstall:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exercise source with synthetic data
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          python toolchain/nexia/trace-synthetic-recovery.py
+          & cl.exe /nologo /std:c++20 /utf-8 /EHsc /MT /O1 "/I$env:GITHUB_WORKSPACE/src/loader" "$env:GITHUB_WORKSPACE/toolchain/test_gh_console_signin.cpp" "/Fe$env:RUNNER_TEMP/vault.exe" /link windowsapp.lib advapi32.lib bcrypt.lib
+          & "$env:RUNNER_TEMP/vault.exe" "$env:RUNNER_TEMP/synthetic-recovery"
