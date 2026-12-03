@@ -88,6 +88,7 @@ struct Result {
     Reason reason = Reason::None;
     uint32_t exitCode = 0, exceptionCode = 0;
     bool hasExitCode = false, missingApi = false, shareArmed = false;
+    uint64_t traceGeneration = 0;  // in-memory only; restored outcomes must never borrow another run’s log
 };
 
 inline bool Recent(const Result& result, uint64_t now)
