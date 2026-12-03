@@ -5903,10 +5903,16 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
         std::wstring accountDir;
         std::wstring_view managed = runtime.dir;
         if (ghsteamrt::ManagedSuffix(managed, kDevRoot, kLocalState) && managed.empty()) {
-            const auto* provider = LuiSteamSource();
+            auto* source = std::find_if(g_luiAddons, g_luiAddons + g_luiAddonN,
+                                        [](const LuiAddon& a) { return !strcmp(a.api.id, "steam"); });
+            const bool haveSource = source != g_luiAddons + g_luiAddonN;
+            const auto* provider = haveSource ? (source->library ? source->library : &source->api) : nullptr;
             wchar_t account[128]{};
             const auto n = provider && GH_ADDON_HAS(provider, account) ? provider->account(account, 128) : 0;
-            if (n < 128) accountDir = ghsteamrt::AccountDataDirectory(kLocalState, {account, n});
+            // A signed-in provider with a temporary identity read failure must
+            // never write that user's state into the signed-out scope.
+            if (n < 128 && (n || !haveSource || !source->signedIn))
+                accountDir = ghsteamrt::AccountDataDirectory(kLocalState, {account, n});
             SecureZeroMemory(account, sizeof(account));
             if (accountDir.empty()) {
                 LuiDrawStatus(L"Steam could not select private account storage. Press Play to retry.");
