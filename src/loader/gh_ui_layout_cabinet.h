@@ -109,7 +109,6 @@ constexpr float kTileGap  = 24.f;
 constexpr int   kCols     = 6;
 constexpr float kTileMinW = 150.f;   // below this a cover stops being readable
 constexpr float kPostAsp  = 1.5f;    // Steam's capsule is 600x900
-constexpr float kTrayH    = 28.f;
 constexpr float kMarkSz   = 18.f;    // the update mark in the corner
 constexpr float kMarkIn   = 11.f;
 constexpr float kSelRing  = 4.f;
@@ -476,38 +475,37 @@ inline void Poster(const D2D1_RECT_F& tile, const GhUiRow& row, bool cur)
     const float s = S();
 
     GhUiFill(tile, GH_ROLE_PANEL_ALT, 0.f);
-    // Full opacity whatever the install state is. A cover is a photograph of a
-    // thing someone chose; dimming it shows them a worse version of their own
-    // library, and the colour it takes away is the cover's, not ours to spend.
-    // "Not installed" is said by the drawer, the breadcrumb and the title
-    // screen's chip -- none of which lie about what the art looks like.
     const bool art = GhUiArtDraw(tile, row.appId, GH_ART_COVER, 1.f, 0.40f);
+    const float railH = row.transferring && row.progress >= 0.f ? 5.f * s : 0.f;
+    const float trayH = row.tray.empty() ? 0.f
+        : (std::min)(GhUiH(tile), GhUiLineHeight(GH_TYPE_KEY) + 6.f * s + railH);
+    const float wmBot = tile.bottom - trayH;
     if (!art) {
         if (t.gloss) GhUiGloss(tile, 0.f);
-        Plate(tile, row.title.c_str());
+        Plate(D2D1::RectF(tile.left, tile.top, tile.right, wmBot), row.title.c_str(),
+              !row.transferring);
     }
-
-    // The strip across the foot: a WORD, not a bar, because gh_install.txt
-    // records complete=0|1 and there is no persisted byte count to make a
-    // percentage out of. A row that does carry a real fraction gets the bar.
-    float wmBot = tile.bottom;
-    if (!row.tray.empty()) {
-        const D2D1_RECT_F tray = D2D1::RectF(tile.left, tile.bottom - kTrayH * s,
-                                             tile.right, tile.bottom);
+    if (row.transferring) {
+        GhUiShade(tile, 0.60f);
+        GhUiStroke(GhUiInset(tile, 5.f * s, 5.f * s), GH_ROLE_EDGE, 0.f, t.stroke);
+    }
+    if (trayH > 0.f) {
+        auto tray = D2D1::RectF(tile.left, wmBot, tile.right, tile.bottom);
         GhUiShade(tray, 0.82f);
-        if (row.progress >= 0.f)
+        if (railH > 0.f)
+            GhUiProgressBar(GhUiCutBottom(tray, railH), row.progress);
+        if (!row.transferring && row.progress >= 0.f)
             GhUiProgressBar(GhUiInset(tray, 10.f * s, 9.f * s), row.progress);
         else
-            GhUiTextDraw(row.tray.c_str(), GH_TYPE_KEY, GhUiInset(tray, 10.f * s, 0.f),
+            GhUiTextDraw(row.tray.c_str(), GH_TYPE_KEY, GhUiInset(tray, 4.f * s, 0.f),
                          GH_ROLE_ACCENT, DWRITE_TEXT_ALIGNMENT_TRAILING);
-        wmBot = tray.top;
     }
 
     // The name, over a fade. GH_ROLE_WHITE and not GH_ROLE_TEXT: this text sits
     // on a picture from a store, not on a themed surface, so it is white over a
     // darkened foot in every theme -- the same reasoning that keeps a QR code
     // black on white whatever the palette says.
-    if (art && !row.title.empty()) {
+    if ((art || row.transferring) && !row.title.empty()) {
         const float lh = GhUiLineHeight(GH_TYPE_SMALL);
         // The band is as tall as the name actually wraps to, not a fixed two
         // lines: a three-line name ("Ghost of Tsushima DIRECTOR'S CUT") drawn
@@ -515,7 +513,7 @@ inline void Poster(const D2D1_RECT_F& tile, const GhUiRow& row, bool cur)
         // there is no clip to save it. Three lines is the ceiling -- past that
         // the band would be eating the cover it is captioning.
         const float innerW = GhUiW(tile) - kWmPadX * s * 2.f;
-        const float maxH   = lh * 3.f;
+        const float maxH = (std::min)(lh * 3.f, (std::max)(0.f, wmBot - tile.top - 16.f * s));
         wchar_t name[160];
         FitLines(row.title.c_str(), GH_TYPE_SMALL, innerW, maxH, name, 160);
         float need = GhUiParagraphHeight(name, GH_TYPE_SMALL, innerW);

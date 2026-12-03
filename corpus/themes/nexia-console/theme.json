@@ -20,7 +20,7 @@
   },
   "font": {
     "families": ["Segoe UI", "Aptos", "Arial", "DejaVu Sans", "Liberation Sans"],
-    "sizes": { "title": 54, "item": 30, "small": 22, "log": 19, "key": 18 },
+    "sizes": { "title": 56, "item": 33, "small": 25, "log": 22, "key": 21 },
     "weights": { "title": 700, "item": 600, "small": 400, "key": 700 }
   },
   "metrics": { "radius": 2, "rowH": 84, "rowGap": 10, "gutter": 28, "stroke": 1.2, "safePct": 2 },

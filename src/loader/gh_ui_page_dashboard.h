@@ -21,25 +21,6 @@ inline bool GhDashboardSteelTheme()
     return std::strcmp(GhThemeCurrent().layout, "nexia-console") == 0;
 }
 
-// Keep this chassis detail outside the text column so the focus blade
-// remains the strongest edge.
-inline void GhDashboardFins(const D2D1_RECT_F& area, float scale)
-{
-    auto* edge = GhUiBrush(GH_ROLE_EDGE);
-    if (!edge) return;
-    const float opacity = edge->GetOpacity();
-    g_ghUi.dc->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
-    for (int i = 0; i < 8; ++i) {
-        const float x = area.right - (i * 22.f + 8.f) * scale;
-        const float cut = (area.bottom - area.top) * .55f;
-        edge->SetOpacity(opacity * (i % 3 == 0 ? .28f : .12f));
-        g_ghUi.dc->DrawLine(D2D1::Point2F(x + cut, area.top), D2D1::Point2F(x, area.bottom),
-                           edge, (i % 3 == 0 ? 9.f : 2.f) * scale);
-    }
-    edge->SetOpacity(opacity);
-    g_ghUi.dc->PopAxisAlignedClip();
-}
-
 inline void GhDashboardOrb(const D2D1_RECT_F& area, float scale, bool librarySymbol)
 {
     if (!GhDashboardSteelTheme()) return;
@@ -55,7 +36,7 @@ inline void GhDashboardOrb(const D2D1_RECT_F& area, float scale, bool librarySym
     const auto center = D2D1::Point2F(area.left + horizontal * .62f, area.top + vertical * .5f);
 
     g_ghUi.dc->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
-    GhDashboardFins(area, scale);
+    GhUiSteelFins(area, scale);
     const float panelOpacity = panel->GetOpacity();
     const float raisedOpacity = raised->GetOpacity();
     const float edgeOpacity = edge->GetOpacity();
@@ -152,7 +133,7 @@ inline void GhDashboardDrawLibrary(const D2D1_RECT_F& rect,
         GhDashboardOrb(D2D1::RectF(motifLeft, rect.top + 4.f * scale,
                                    rect.right - 4.f * scale, rect.bottom - 4.f * scale), scale, true);
     } else if (GhDashboardSteelTheme()) {
-        GhDashboardFins(D2D1::RectF(rect.right - 210.f * scale, rect.top + 3.f * scale,
+        GhUiSteelFins(D2D1::RectF(rect.right - 210.f * scale, rect.top + 3.f * scale,
                                     rect.right - 3.f * scale, rect.bottom - 3.f * scale), scale);
     }
 
@@ -220,7 +201,7 @@ inline void GhDashboardDrawConsoleCard(const D2D1_RECT_F& rect, bool focused,
 {
     GhDashboardCard(rect, focused, scale);
     if (GhDashboardSteelTheme()) {
-        GhDashboardFins(D2D1::RectF(rect.right - 126.f * scale, rect.top + 3.f * scale,
+        GhUiSteelFins(D2D1::RectF(rect.right - 126.f * scale, rect.top + 3.f * scale,
                                     rect.right - 3.f * scale, rect.bottom - 3.f * scale), scale * .68f);
     }
     const float line = GhUiLineHeight(GH_TYPE_ITEM);

@@ -70,10 +70,22 @@ inline void Header(D2D1_RECT_F& frame, const GhUiChrome& c)
     const bool metadata = !c.status.empty() || c.actionCount || c.badgeCount;
     const float titleH = c.title.empty() ? 0.f : GhUiLineHeight(GH_TYPE_TITLE) + 18.f * s;
     const float metaH = metadata ? (std::max)(42.f * s, GhUiLineHeight(GH_TYPE_SMALL)) : 0.f;
-    const auto head = GhUiCutTop(frame, titleH + metaH + 8.f * s);
+    // At large type on a short display an entire second header row can
+    // consume the space needed for a readable cover. Share a line whenever
+    // the measured title, status and controls fit without clipping.
+    const float titleW = GhUiMeasure(c.title.c_str(), GH_TYPE_TITLE);
+    float metaW = GhUiMeasure(c.status.c_str(), GH_TYPE_SMALL) + (c.showDot() ? 20.f * s : 0.f);
+    if (c.actionCount) metaW += GhUiHintsWidth(c.actions, c.actionCount) + pad;
+    for (int i = 0; i < c.badgeCount; ++i)
+        metaW += GhUiMeasure(c.badges[i].label.c_str(), GH_TYPE_KEY) + 34.f * s;
+    const bool single = metadata && titleH && g_ghUi.canvasH / s < 860.f &&
+                        titleW + metaW + 4.f * pad <= GhUiW(frame);
+    const auto head = GhUiCutTop(frame, (single ? (std::max)(titleH, metaH) : titleH + metaH) + 8.f * s);
     GhUiFill(head, GH_ROLE_PANEL, 0.f);
     GhUiTaperedFill(D2D1::RectF(head.left, head.top, head.left + GhUiW(head) * 0.67f,
                              head.bottom - 4.f * s), GH_ROLE_PANEL_ALT, 38.f * s);
+    GhUiSteelFins(D2D1::RectF(head.right - GhUiW(head) * .25f, head.top,
+                              head.right, head.top + titleH), s);
     Rule(head.left, head.right, head.bottom);
     if (!c.title.empty()) {
         const auto title = D2D1::RectF(head.left + pad, head.top + 2.f * s,
@@ -81,8 +93,8 @@ inline void Header(D2D1_RECT_F& frame, const GhUiChrome& c)
         GhUiTextDraw(c.title.c_str(), GH_TYPE_TITLE, title, c.titleRole);
     }
     if (metadata) {
-        const float top = head.top + titleH;
-        const float bottom = top + metaH;
+        const float top = single ? head.top : head.top + titleH;
+        const float bottom = single ? head.bottom : top + metaH;
         const float cy = (top + bottom) * 0.5f;
         float right = head.right - pad;
         if (c.actionCount) {
@@ -100,7 +112,7 @@ inline void Header(D2D1_RECT_F& frame, const GhUiChrome& c)
             GhUiBadgeDraw(c.badges[i], right, cy);
             right -= 10.f * s;
         }
-        float x = head.left + pad;
+        float x = head.left + pad + (single ? titleW + pad : 0.f);
         if (c.showDot() && x + 24.f * s < right) {
             GhUiDot(x + 5.f * s, cy, 5.f * s, c.statusRole);
             x += 20.f * s;
@@ -146,10 +158,15 @@ inline void Tabs(D2D1_RECT_F& body, const GhUiChrome& c)
 {
     if (!c.tabCount) return;
     const float s = S();
-    const float width = (std::min)(GhUiW(body) * 0.27f, 298.f * s);
+    float labelW = 0.f;
+    for (int i = 0; i < c.tabCount; ++i)
+        labelW = (std::max)(labelW, GhUiMeasure(c.tabs[i].c_str(), GH_TYPE_SMALL)
+                                + GhUiMeasure(c.tabRight[i].c_str(), GH_TYPE_SMALL) + 56.f * s);
+    const float width = (std::min)(GhUiW(body) * 0.34f, labelW);
     const float labelH = (std::min)(56.f * s, GhUiH(body) / (float)c.tabCount - 5.f * s);
     if (labelH < GhUiLineHeight(GH_TYPE_SMALL)) return;
-    const auto rail = D2D1::RectF(body.left, body.top, body.left + width, body.bottom);
+    const float railH = (labelH + 5.f * s) * c.tabCount - 5.f * s;
+    const auto rail = D2D1::RectF(body.left, body.top, body.left + width, body.top + railH);
     GhUiFill(rail, GH_ROLE_PANEL, 0.f);
     float y = rail.top;
     for (int i = 0; i < c.tabCount; ++i, y += labelH + 5.f * s) {
@@ -226,7 +243,7 @@ inline void Grid(const GhUiListVM& vm, const D2D1_RECT_F& body)
         const float detailH = GhUiLineHeight(GH_TYPE_SMALL);
         if (field.bottom - top >= nameH + detailH + 12.f * s) {
             vm.getRow(vm.sel, item);
-            const auto caption = D2D1::RectF(field.left, top, field.right, field.bottom);
+            const auto caption = D2D1::RectF(field.left, top, field.right, top + nameH + detailH + 12.f * s);
             GhUiFill(caption, GH_ROLE_PANEL, 0.f);
             GhUiBladeFocus(caption);
             auto text = GhUiInset(caption, 22.f * s, 6.f * s);
@@ -256,24 +273,82 @@ inline void Grid(const GhUiListVM& vm, const D2D1_RECT_F& body)
 
 inline void Progress(const GhUiProgressVM& vm, const D2D1_RECT_F& body)
 {
-    const float s = S();
-    const auto card = GhUiInset(body, 0.f, 4.f * s);
-    GhUiPanel(card);
-    const auto content = GhUiInset(card, 26.f * s, 18.f * s);
-    if (vm.transferMetricsLayout) GhUiTransferProgress(vm, content);
-    else ghlayout_list::Progress(vm, content);
+    auto card = body;
+    card.right = (std::min)(card.right, card.left + 1380.f * S());
+    GhUiTransferProgress(vm, card, false, true);
 }
 
 inline void Message(const GhUiMessageVM& vm, const D2D1_RECT_F& body)
 {
-    GhUiPanel(body);
-    ghlayout_list::Message(vm, GhUiInset(body, 26.f * S(), 0.f));
+    const float s = S();
+    const float pad = 20.f * s;
+    const float gap = 10.f * s;
+    const float width = (std::min)(GhUiW(body), 1240.f * s);
+    const float innerW = width - 2.f * pad;
+    if (innerW <= 0.f || GhUiH(body) <= 2.f * pad) return;
+    const bool steps = vm.stepCount > 0;
+    wchar_t step[32] = {};
+    if (steps) swprintf(step, 32, L"%d / %d", vm.stepIndex + 1, vm.stepCount);
+    const float stepW = steps ? GhUiMeasure(step, GH_TYPE_SMALL) + gap : 0.f;
+    const bool separateStep = steps && (vm.heading.empty() ||
+        GhUiMeasure(vm.heading.c_str(), GH_TYPE_TITLE) + stepW >= innerW);
+    const float stepH = separateStep ? GhUiLineHeight(GH_TYPE_SMALL) + gap : 0.f;
+    int headingType = GH_TYPE_TITLE;
+    float headingH = vm.heading.empty() ? 0.f : GhUiLineHeight(headingType) + gap;
+    const float logH = vm.hasLog && !vm.log.empty() && innerW > 2.f * pad
+        ? GhUiParagraphHeight(vm.log.c_str(), GH_TYPE_LOG, innerW - 2.f * pad) + 2.f * gap : 0.f;
+    const float fixedH = 2.f * pad + stepH + (logH ? gap + logH : 0.f);
+    int proseType = GH_TYPE_ITEM;
+    float proseH = GhUiParagraphHeight(vm.body.c_str(), proseType, innerW);
+    if (fixedH + headingH + proseH > GhUiH(body)) {
+        headingType = GH_TYPE_ITEM;
+        headingH = vm.heading.empty() ? 0.f : GhUiLineHeight(headingType) + gap;
+        proseType = GH_TYPE_SMALL;
+        proseH = GhUiParagraphHeight(vm.body.c_str(), proseType, innerW);
+    }
+    if (fixedH + headingH + proseH > GhUiH(body) && !vm.body.empty()) {
+        proseType = GH_TYPE_LOG;
+        proseH = GhUiParagraphHeight(vm.body.c_str(), proseType, innerW);
+    }
+    const float height = (std::min)(GhUiH(body), fixedH + headingH + proseH);
+    const auto card = vm.centered ? GhUiCenterBox(body, width, height)
+                                 : D2D1::RectF(body.left, body.top, body.left + width, body.top + height);
+    GhUiPanel(card);
+    GhUiSteelFins(D2D1::RectF(card.right - width * .24f, card.top, card.right, card.top + pad), s);
+    const auto align = vm.centered ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING;
+    auto inner = GhUiInset(card, pad, pad);
+    const auto take = [&](float h) { return GhUiCutTop(inner, (std::min)(h, GhUiH(inner))); };
+    if (separateStep)
+        GhUiTextDraw(step, GH_TYPE_SMALL, take(stepH), GH_ROLE_TEXT_DIM, align);
+    if (headingH) {
+        auto band = take(headingH);
+        if (steps && !separateStep) {
+            GhUiTextDraw(step, GH_TYPE_SMALL, band, GH_ROLE_TEXT_DIM, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            band.right -= stepW;
+        }
+        GhUiTextDraw(vm.heading.c_str(), headingType, band, GH_ROLE_TEXT, align);
+    }
+    if (proseH && GhUiH(inner) > 0.f)
+        GhUiParagraph(vm.body.c_str(), proseType, take(proseH), vm.bodyRole, align);
+    if (logH && GhUiH(inner) > 3.f * gap) {
+        inner.top += gap;
+        GhUiPanel(inner, GH_ROLE_PANEL_ALT);
+        GhUiParagraph(vm.log.c_str(), GH_TYPE_LOG, GhUiInset(inner, pad, gap), GH_ROLE_TEXT_DIM);
+    }
 }
 
 inline void Qr(const GhUiQrVM& vm, const D2D1_RECT_F& body)
 {
-    GhUiPanel(body);
-    ghlayout_list::Qr(vm, GhUiInset(body, 22.f * S(), 14.f * S()));
+    const float s = S();
+    const float linesH = (vm.heading.empty() ? 0.f : 68.f) + (vm.caption.empty() ? 0.f : 46.f)
+                       + (vm.sub.empty() ? 0.f : 36.f) + (vm.status.empty() ? 0.f : 36.f);
+    const float codeSize = vm.modules && vm.size > 0 ? 420.f * s : 0.f;
+    const float height = (std::min)(GhUiH(body), (linesH + 48.f) * s + codeSize);
+    const auto card = GhUiCenterBox(body, (std::min)(GhUiW(body), 1100.f * s), height);
+    GhUiPanel(card);
+    GhUiSteelFins(D2D1::RectF(card.right - GhUiW(card) * .24f, card.top, card.right,
+                              card.top + 16.f * s), s);
+    ghlayout_list::Qr(vm, GhUiInset(card, 20.f * s, 16.f * s));
 }
 
 inline void TitlePage(const GhUiModalVM& vm)

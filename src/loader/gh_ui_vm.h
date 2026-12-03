@@ -265,6 +265,7 @@ struct GhUiRow {
     // chip (LuiTitleState). A layout may still read this, but anything it draws
     // from it has to be ADDED to the tile, never taken out of the picture.
     bool      muted = false;
+    bool      transferring = false;  // owns a live or queued install
     // A short word in a strip across the foot of a tile: "Part copied". It is a
     // word and not a bar because gh_install.txt records only `complete=0|1` --
     // there is no persisted byte count to make a percentage out of. If a row
@@ -318,6 +319,23 @@ struct GhUiRow {
     // pre-resolved colour the page could hand over instead. gh_ui_vm.h already
     // includes gh_theme.h, so this costs nothing in layering.
     const GhTheme* preview = nullptr;
+
+    void setLibraryTransfer(int percent, bool queued)
+    {
+        transferring = true;
+        progress = queued ? -1.f : static_cast<float>(percent) / 100.f;
+        if (queued) {
+            tray.set(L"Queued");
+            right.set(L"Queued");
+        } else {
+            wchar_t value[8];
+            swprintf(value, 8, L"%d%%", percent);
+            tray.set(value);
+            wchar_t status[32];
+            swprintf(status, 32, L"Installing  ·  %d%%", percent);
+            right.set(status);
+        }
+    }
 
     void reset() { *this = GhUiRow{}; }
 };

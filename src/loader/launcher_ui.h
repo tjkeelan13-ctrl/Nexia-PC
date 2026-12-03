@@ -930,7 +930,13 @@ static void LuiPickFillRow(void* ctx, int index, GhUiRow& out)
         out.dotShape = LuiCompatDotShape(cd);
     }
     out.muted = (it.kind == LauncherItem::kAcquire);   // owned, not here yet
-    if (it.incomplete) out.tray.set(L"Part copied");
+    bool queued = false;
+    const int percent = LuiTransferPercent(it.app, queued);
+    if (percent >= 0) {
+        out.setLibraryTransfer(percent, queued);
+    } else if (it.incomplete) {
+        out.tray.set(L"Part copied");
+    }
     const std::wstring mods = LuiModsBadge(it);
     if (!mods.empty()) {
         out.hasBadge = true;
@@ -1169,7 +1175,7 @@ static GhDashboardLabels LuiDashboardLabels(int drawer = 0)
 // on the laptop.
 static std::wstring LuiTransferStatus(const std::wstring& fallback);
 static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const std::wstring& status,
-                        const std::wstring& query, int matchN, int allN,
+                        const std::wstring& query,
                         int promptKind, const wchar_t* promptName,
                         const LuiWallState& ws = LuiWallState{})
 {
@@ -1188,13 +1194,16 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     // No selection at all while the focus is in the drawers: the ring on a
     // cover is what says "this one", so it has to go when the press of A would
     // choose a drawer instead.
-    vm.sel   = ws.inDrawers ? -1 : sel;
+    vm.sel   = ws.inDrawers || items.empty() ? -1 : sel;
     vm.fill  = &LuiPickFillRow;
     vm.ctx   = &ctx;
-    // This is the library, so say so. "Nothing to show" is what a widget says
-    // when it has no data; "No games yet" is what the person is looking at.
-    vm.emptyText.set(L"No games yet");
-    vm.emptySub.set(L"Sign in to see the games on your Steam account.");
+    if (!query.empty()) {
+        vm.emptyText.set(L"No matches");
+        vm.emptySub.set(L"Change your search to find a title.");
+    } else if (ws.drawer == 0) {
+        vm.emptyText.set(L"No games yet");
+        vm.emptySub.set(L"Sign in to see the games on your Steam account.");
+    }
 
     GhUiChrome& ch = vm.chrome;
     const GhDashboardLabels labels = LuiDashboardLabels(ws.drawer);
@@ -1238,10 +1247,9 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     ch.searchLine.setElided(query.c_str());
     ch.searchActive = g_pickOskOpen || !query.empty();
 
-    {
+    if (!ws.inDrawers && total > 0) {
         wchar_t pos[48];
-        if (query.empty()) swprintf(pos, 48, L"%d / %d", sel + 1, allN > 0 ? allN : total);
-        else               swprintf(pos, 48, L"%d / %d match", matchN > 0 ? sel + 1 : 0, matchN);
+        swprintf(pos, 48, L"%d / %d", sel + 1, total);
         ch.counter.set(pos);
     }
 
@@ -1251,7 +1259,8 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     // footer of eight controls under a library was half of the overload this
     // design exists to undo.
     ch.addHint(GH_GLYPH_ARROWS, L"Move");
-    ch.addHint(GH_GLYPH_A,      ws.inDrawers ? L"Show these" : L"Open");
+    if (ws.inDrawers && total) ch.addHint(GH_GLYPH_A, L"Show these");
+    else if (total) ch.addHint(GH_GLYPH_A, LuiTransferOwns(items[sel].app) ? L"Progress" : L"Open");
     ch.addHint(GH_GLYPH_Y,      L"Search");
     {   // The count comes from LuiRepoStartupCheck's background fetch.
         const int up = g_repoUpdates.load();
@@ -2784,8 +2793,7 @@ static std::vector<LauncherItem> LuiEnumerate()
     // No "Continue"/default-guest fallback here: an empty guest makes RunGuest launch the
     // dev default (7za.exe), which prints help and exits immediately -> the guest-wait loop
     // ends and CoreApplication::Exit() closes the whole app (looked like "pressing A on the
-    // launch button closes the launcher"). The caller adds a non-launchable "No games
-    // installed" placeholder instead when the library is empty.
+    // launch button closes the launcher"). The picker supports an empty library.
 
     // Hand the art layer the ownership set this enumeration established. Before
     // this call it has none, so nothing has been fetched; after it, only these.
@@ -8967,7 +8975,6 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     g_pickQuery.clear();
     g_pickQueryChanged = false;
     g_pickSelStart = g_pickSelEnd = 0;
-    int matchN = 0;
     // The wall: which drawer is open, what each one holds, and whether the
     // focus is in the column. And whether the TITLE screen is up -- A opens it,
     // A again acts, B goes back.
@@ -8997,39 +9004,21 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         for (const auto& it : all) {
             if (it.kind == LauncherItem::kPlaceholder) continue;
             ++ws.count[0];
-            if (it.kind == LauncherItem::kAcquire) ++ws.count[2]; else ++ws.count[1];
-        }
-        for (const auto& it : all) {
+            // An owned title occupies exactly one drawer. Its transfer appears
+            // in Installed immediately, before an executable exists on disk.
+            const int drawer = it.kind == LauncherItem::kAcquire && !LuiTransferOwns(it.app) ? 2 : 1;
+            ++ws.count[drawer];
+            if (ws.drawer && ws.drawer != drawer) continue;
             if (!g_pickQuery.empty() && !LuiContainsI(it.display, g_pickQuery)) continue;
-            if (ws.drawer == 1 && it.kind == LauncherItem::kAcquire) continue;
-            if (ws.drawer == 2 && it.kind != LauncherItem::kAcquire) continue;
             items.push_back(it);
         }
-        matchN = (int)items.size();
-        if (items.empty()) {
-            LauncherItem it; it.display = L"No matches";
-            it.guest = L"@@none"; it.sub = L"Y search \u00B7 B clear";
-            it.kind = LauncherItem::kPlaceholder; items.push_back(it);
-        }
-        if (sel >= (int)items.size()) sel = (int)items.size() - 1;
-        if (sel < 0) sel = 0;
+        if (items.empty()) { sel = 0; closeTitle(); }
+        else sel = std::clamp(sel, 0, (int)items.size() - 1);
     };
 
-    // (Re)build the item list from every library source (LuiEnumerate; the Steam source
-    // puts a staged gh_download.txt request first). Never empty (an empty list would index
-    // items[sel] out of bounds) -- a non-launchable placeholder keeps the launcher open
-    // instead of running the default guest and exiting. Resets selection + the edge
-    // detector. Used at entry and after a download completes so the new game appears.
     auto rebuild = [&]() {
         if (titleFromDashboard) closeTitle();
         all = LuiEnumerate();
-        if (all.empty()) {
-            LauncherItem it; it.display = L"No games installed";
-            it.kind = LauncherItem::kPlaceholder;
-            it.guest = L"@@none";
-            it.sub = LuiSteamSource() ? L"download or add a game on USB" : L"add a game on USB";
-            all.push_back(it);
-        }
         if (LuiDashboardEnabled()) {
             dashboardRecent = -1;
             dashboardInstalled = 0;
@@ -9458,6 +9447,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
 
         int n = (int)items.size();
         auto jump = [&](int d) {
+            if (!n) return;
             int ns = sel + d;
             if (ns < 0) ns = 0;
             if (ns > n - 1) ns = n - 1;
@@ -9493,7 +9483,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 const wchar_t* pn = uninstallAsk ? uninstallIt.display.c_str()
                                                  : verifyIt.display.c_str();
                 if (titleOpen) LuiDrawTitlePage(items[sel], pk, pn);
-                else LuiDrawMenu(items, sel, status, g_pickQuery, matchN, (int)all.size(), pk, pn, ws);
+                else LuiDrawMenu(items, sel, status, g_pickQuery, pk, pn, ws);
             }
             LuiPresent();
             Sleep(16);
@@ -9522,7 +9512,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
                 // LEFT off the first column is the way into the drawers, and
                 // the only way in: they are chrome, so they have no row of
                 // their own in the list the pad walks.
-                if (cols > 1 && (sel % cols) == 0) { ws.inDrawers = true; lastNav = now; }
+                if (items.empty() || (cols > 1 && (sel % cols) == 0)) { ws.inDrawers = true; lastNav = now; }
                 else jump(cols > 1 ? -1 : -5);
             }
             if (navRight) jump(cols > 1 ? +1 : +5);
@@ -9609,7 +9599,12 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             // A on the wall OPENS the title; it does not act on it. One press
             // to see what a cover is, a second to play it -- which is the whole
             // reason the per-title detail came off the library screen.
-            if (!g_pickOskOpen && items[sel].kind != LauncherItem::kPlaceholder) {
+            if (!g_pickOskOpen && !items.empty()) {
+                if (LuiTransferOwns(items[sel].app)) {
+                    LuiShowTransfer(items[sel].app);
+                    prev = 0xffff;
+                    continue;
+                }
                 titleOpen = true;
                 Diag("LAUNCHER open [" + std::to_string(sel) + "] '" +
                      LuiNarrow(items[sel].display) + "' app=" + std::to_string(items[sel].app));
@@ -9685,7 +9680,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
         }
 
         if (titleOpen) LuiDrawTitlePage(items[sel], 0, nullptr);
-        else LuiDrawMenu(items, sel, status, g_pickQuery, matchN, (int)all.size(), 0, nullptr, ws);
+        else LuiDrawMenu(items, sel, status, g_pickQuery, 0, nullptr, ws);
         LuiPresent();
         Sleep(16);
     }

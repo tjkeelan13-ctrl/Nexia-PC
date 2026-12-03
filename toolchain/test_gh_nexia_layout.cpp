@@ -9,6 +9,7 @@ int main()
     const auto hd = Wall(1480.f, 764.f, 1.f, 0, 20);
     const auto compact = Wall(868.f, 400.f, 1.f, 0, 20);
     assert(hd.columns == 5 && hd.rows >= 2);
+    assert(std::fabs(hd.stepX - hd.coverW - hd.gap) < 0.001f);
     assert(compact.columns == 5 && compact.rows == 1 && compact.coverW >= 132.f);
     assert(Wall(868.f, 400.f, 1.4f, 0, 20).columns < compact.columns);
     assert(Wall(32.f, 64.f, 1.f, 3, 1).columns == 1);
