@@ -244,11 +244,15 @@ Private 0.1.2.18 and 0.1.2.21 reports recorded native x86 exit code 3 after a fr
 
 **Open on hardware.** A Series X player reported a startup installation retry and failure. The installed version and failing step were not confirmed. The private 0.1.2.21 Geometry Dash and Half-Life reports both reached game execution. Neither captured the separate setup retry. The loader can now replace read-only partial files and distinguish a provisioning failure from an account change that requires a fresh process. Runtime download, storage and validation failures still need a console retest.
 
+Two subsequent Half-Life reports from 0.1.2.24 captured `steam_setup_cache_contents` before game launch. The runtime's primary and repair directories failed the loader's contents check. The inbox intentionally omits their file names.
+
 ## NXP-GD-001
 
 **Open · Launch blocker.** Geometry Dash closed at startup on Series X. An opt-in 0.1.2.11 report identified an x64 access violation during guest execution (`0xC0000005`). The launcher had not recorded a presented frame. No missing API indicator or exit code was present. The report alone cannot identify the faulting component.
 
 The 0.1.2.21 signed package maps the latest reported launcher fault to `CrashObserverVehInner`. Investigate whether the observer can preserve the original exception when its own diagnostic reads fail. The original startup failure and the reason the whole app closed remain open. [Versioned findings](COMPATIBILITY.md#geometry-dash-launch-report)
+
+The observer's checked diagnostic reads shipped in 0.1.2.24. Two reports from that build attributed the read access violation to a game-engine module after entry. The startup blocker remains open. Neither record establishes whether Nexia itself closed or why the game made that read.
 
 Source review found that the x64 first-chance observer could terminate the main guest thread before native DLL exception handlers ran. Guest-handled access violations now continue inside guarded startup and entry. The remaining terminal report distinguishes read, write and execute faults, including whether the faulting instruction was inside the mapped game executable. Two 0.1.2.13 runs now show repeated reads outside the known main image, and a third ended without exit evidence. On 0.1.2.14 a read fault was attributed to an instruction in the launcher. Another session ended without an exit record. The revised crash observer bounds its instruction reads. If guest threads cannot be confirmed stopped, Nexia keeps their image mapped and offers recovery in a fresh launcher process. Windows fixtures cover both paths. The game and host failure remain open on Series X. [Compatibility report](COMPATIBILITY.md#geometry-dash-launch-report)
 

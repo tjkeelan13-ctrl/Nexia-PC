@@ -164,6 +164,8 @@ A private 0.1.2.21 report recorded a presented frame and a native x86 exit with 
 
 The player liked the updated cursor but reported unexpected directional speed when jumping with RT and said the selected Half-Life profile appeared ineffective. The active game binds and the input sequence at the exit are unknown.
 
+Two 0.1.2.24 Half-Life setup reports stopped before guest entry with `steam_setup_cache_contents`. Both managed runtime folders failed the directory-content check. Those records describe a different failure from the 0.1.2.21 guest exit and do not identify the files or folders that triggered the check. [Steam setup issue](KNOWN_ISSUES.md#nxp-steam-setup-001--steam-runtime-asks-to-retry-setup)
+
 [HL-004](KNOWN_ISSUES.md#hl-004--half-life-session-ended)
 
 ## Geometry Dash launch report
@@ -182,6 +184,8 @@ On 0.1.2.14 Nexia closed after the player pressed Play. The inbox received one x
 The private inbox received another Geometry Dash report from 0.1.2.18. The x64 guest reached executable entry before a read access violation inside the launcher. This record contains no function name.
 
 On 0.1.2.21, the x64 launch reached the call to the game's entry point and recorded a read access violation (`0xC0000005`). Site 371 in that exact signed package maps to Nexia's exception observer, `CrashObserverVehInner`. The report identifies the function handling the exception. The original game failure and the precise instruction are unknown. No presented frame was recorded. [Observer in the tested release](https://github.com/tjkeelan13-ctrl/Nexia-PC/blob/v0.1.2.21/src/loader/guest_loader.cpp#L49654)
+
+Two 0.1.2.24 Geometry Dash reports reached the x64 guest's entry point before recording `0xC0000005` at an instruction in a game-engine module. Neither recorded a presented frame. The private reports identify a component category only. They contain no precise function or evidence identifying a graphics, input or installation cause.
 
 [NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
 
