@@ -1248,6 +1248,10 @@ static void gh_diag_path(char* out) {
         snprintf(out, MAX_PATH, "%s\\Packages\\%s\\LocalState\\gh_ccm.txt", lad, GH_PKG_FAMILY);
     } else { strcpy_s(out, MAX_PATH, "gh_ccm.txt"); }
 }
+#ifdef GH_STEAM_PRIVATE_LOGS
+static void gh_diag_reset() {}
+static void gh_diag_writef(const char*, ...) {}
+#else
 static void gh_diag_reset() {   // truncate for a clean single-scan capture
     char path[MAX_PATH]; gh_diag_path(path);
     HANDLE h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -1268,6 +1272,8 @@ static void gh_diag_writef(const char* fmt, ...) {
     CloseHandle(h);
     GH_ENGINE_LOG("%s\n", buf);   // also to the normal log (harmless if that one is frozen)
 }
+
+#endif
 
 // ---- Find the CONNECTED CCMInterface at runtime (2026-08-07) ----------------
 // The CUser-embedded CCMInterface (cu+0x48) has session [+0x5f4]=0 in our Path-X engine, so the
