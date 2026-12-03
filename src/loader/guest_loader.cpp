@@ -5009,7 +5009,7 @@ struct Gfx
     // the live back buffer each Present at g_kmCurX/Y. There is no hardware cursor
     // in a sideloaded Xbox app, so a mouse-driven guest (e.g. a Unity menu) shows
     // no pointer; this draws one. Created once (CopySubresourceRegion sources).
-    com_ptr<ID3D11Texture2D>        curHBar, curVBar;
+    com_ptr<ID3D11Texture2D>        cursorRing;
     bool                            cursorInit = false;
 };
 static Gfx g_gfx;
@@ -6664,41 +6664,26 @@ static bool EnsureGuestRT12(UINT w, UINT h)
     return true;
 }
 
-// Build a WxH RGBA8 buffer: 1-px black border, white interior, fully opaque. The
-// baked border keeps the crosshair visible on both dark and light UI.
-static std::vector<uint8_t> GhBarPixels(int w, int h)
-{
-    std::vector<uint8_t> px((size_t)w * h * 4);
-    for (int yy = 0; yy < h; ++yy)
-        for (int xx = 0; xx < w; ++xx){
-            bool border = (xx == 0 || yy == 0 || xx == w - 1 || yy == h - 1);
-            uint8_t v = border ? 0 : 255;
-            size_t i = ((size_t)yy * w + xx) * 4;
-            px[i+0] = v; px[i+1] = v; px[i+2] = v; px[i+3] = 255;
-        }
-    return px;
-}
-
-// Create the two crosshair-bar textures once (CopySubresourceRegion sources). Same
-// format as the back buffer (R8G8B8A8_UNORM); IMMUTABLE + initial data, so they are
-// always-valid copy sources needing no acquire/state handling.
+#include "gh_cursor_ring.h"
+#include "gh_pro_controls.h"
+static_assert(WHEEL_DELTA == ghcontrols::WheelStep);
 static void EnsureCursorTextures()
 {
     if (!g_gfx.ready || g_gfx.cursorInit) return;
-    g_gfx.cursorInit = true;   // one-shot regardless of outcome (no retry spam)
-    auto make = [](int w, int h, com_ptr<ID3D11Texture2D>& out){
-        std::vector<uint8_t> px = GhBarPixels(w, h);
-        D3D11_TEXTURE2D_DESC td{};
-        td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
-        td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        D3D11_SUBRESOURCE_DATA srd{}; srd.pSysMem = px.data(); srd.SysMemPitch = (UINT)(w * 4);
-        return g_gfx.d11->CreateTexture2D(&td, &srd, out.put());
-    };
-    HRESULT h1 = make(21, 5, g_gfx.curHBar);   // horizontal bar
-    HRESULT h2 = make(5, 21, g_gfx.curVBar);   // vertical bar
-    Diag(std::string("CURSOR overlay textures h1=") + Hex(h1) + " h2=" + Hex(h2) +
-         ((SUCCEEDED(h1) && SUCCEEDED(h2)) ? " OK" : " FAILED"));
+    g_gfx.cursorInit = true;
+    std::array<uint32_t,ghcursor::Size*ghcursor::Size> pixels{};
+    for (int y=0; y<ghcursor::Size; ++y)
+        for (int x=0; x<ghcursor::Size; ++x)
+            pixels[y*ghcursor::Size+x] = ghcursor::Pixel(x,y);
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = desc.Height = ghcursor::Size;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA data{pixels.data(),ghcursor::Size*4,0};
+    const HRESULT hr = g_gfx.d11->CreateTexture2D(&desc,&data,g_gfx.cursorRing.put());
+    if (FAILED(hr)) Diag(std::string("CURSOR ring texture failed hr=") + Hex(hr));
 }
 
 // Body defined after the g_km*/g_winW cursor-state globals (declared further down);
@@ -35789,11 +35774,13 @@ static LONG              g_kmCurX = 0, g_kmCurY = 0; // cursor, client space (==
 static volatile bool     g_overlayOpen  = false;
 static volatile bool     g_overlayDrawn = false;  // UI thread has painted uiTex this open
 static volatile bool     g_ovlChordClosed = false; // Start+Back closed; OverlayTick may decline
-static volatile bool     g_kmRemapOn    = false;
+static std::atomic<bool> g_kmRemapOn{false};
+static std::atomic<bool> g_kmPadPointer{false};
+static std::atomic<bool> g_guestInputReady{false};
 static volatile bool     g_guestRunning = false;
 static void GhInputApply();
 static void GhInputReleaseAll();
-static void GhInputOnGuestStart(uint32_t app, const wchar_t* guestDir);
+static void GhInputOnGuestStart(uint32_t app, const wchar_t* guestDir, const std::wstring& guest);
 static volatile bool     g_guestUserQuit  = false;  // skip SESSION ENDED splash
 static volatile bool     g_ovlConfirm     = false;  // quit "Are you sure?" panel
 static DWORD             g_uiThreadId     = 0;      // App::Run — never TerminateThread this
@@ -35985,7 +35972,7 @@ static void PushRawFromButtons(int buttons, int prev, int wheel, LONG dx, LONG d
     if (!(buttons&2)&& (prev&2)) rf |= RI_MOUSE_RIGHT_BUTTON_UP;
     if (( buttons&4)&&!(prev&4)) rf |= RI_MOUSE_MIDDLE_BUTTON_DOWN;
     if (!(buttons&4)&& (prev&4)) rf |= RI_MOUSE_MIDDLE_BUTTON_UP;
-    if (wheel){ rf |= RI_MOUSE_WHEEL; rdata = (USHORT)(SHORT)(wheel * WHEEL_DELTA); }
+    if (wheel){ rf |= RI_MOUSE_WHEEL; rdata = (USHORT)(SHORT)wheel; }
     if (rf || dx || dy) PushRawMouse(rf, rdata, dx, dy);
 }
 
@@ -35993,34 +35980,35 @@ static void PushRawFromButtons(int buttons, int prev, int wheel, LONG dx, LONG d
 static std::atomic<int>  g_guestCursorCount{0};
 static std::atomic<bool> g_guestCursorNull{false};
 
-// Stamp the crosshair into `dst` (the live back buffer) at the current cursor pos.
+// Stamp the cursor into `dst` (the live back buffer) at the current cursor pos.
 // No pipeline state is touched (CopySubresourceRegion only), so the guest's D3D
 // state is untouched. Gated on g_kmActive so pure-gamepad sessions show no cursor.
 // (Defined here, after the g_km*/g_winW globals; forward-declared near GfxPresent.)
 static void DrawCursorOverlay(ID3D11Resource* dst)
 {
-    if (!g_gfx.ready || !g_gfx.curHBar || !g_gfx.curVBar) return;
+    if (!g_gfx.ready || !g_gfx.cursorRing) return;
     LONG x, y; bool active;
     { std::lock_guard<std::mutex> lk(g_kmMutex); active = g_kmActive; x = g_kmCurX; y = g_kmCurY; }
 #ifdef GH_LAUNCHER
-    // Controller mouse mode owns this crosshair. Leaving it gated on g_kmActive
+    // Controller mouse mode owns this cursor. Leaving it gated on g_kmActive
     // alone left the cursor stamped after remap was turned off (SetRemap(true)
     // sets g_kmActive and never cleared it).
-    if (g_guestRunning && !g_kmRemapOn) return;
+    if (g_guestRunning && !g_kmPadPointer.load()) return;
     if (g_guestRunning && (g_guestCursorCount.load() < 0 || g_guestCursorNull.load())) return;
     if (!active && g_kmRemapOn) { active = true; }
 #endif
     if (!active) return;
-    const int HBW = 21, HBH = 5, VBW = 5, VBH = 21;
-    // Map window (g_winW/H) space -> render-target (rtW/H) space; normally 1:1.
-    int cx = (int)((int64_t)x * g_gfx.rtW / (g_winW ? g_winW : 1));
-    int cy = (int)((int64_t)y * g_gfx.rtH / (g_winH ? g_winH : 1));
-    auto clampi = [](int v, int lo, int hi){ return v < lo ? lo : (v > hi ? hi : v); };
-    // Clamp so each whole bar stays inside the RT (CopySubresourceRegion does no clip).
-    int hx = clampi(cx - HBW/2, 0, (int)g_gfx.rtW - HBW), hy = clampi(cy - HBH/2, 0, (int)g_gfx.rtH - HBH);
-    int vx = clampi(cx - VBW/2, 0, (int)g_gfx.rtW - VBW), vy = clampi(cy - VBH/2, 0, (int)g_gfx.rtH - VBH);
-    g_gfx.d11ctx->CopySubresourceRegion(dst, 0, (UINT)hx, (UINT)hy, 0, g_gfx.curHBar.get(), 0, nullptr);
-    g_gfx.d11ctx->CopySubresourceRegion(dst, 0, (UINT)vx, (UINT)vy, 0, g_gfx.curVBar.get(), 0, nullptr);
+    const int w = int(g_gfx.rtW), h = int(g_gfx.rtH);
+    if (w<=0 || h<=0) return;
+    const int left = std::clamp(int(int64_t(x)*w/(g_winW ? g_winW : 1)),0,w-1) - ghcursor::Radius;
+    const int top = std::clamp(int(int64_t(y)*h/(g_winH ? g_winH : 1)),0,h-1) - ghcursor::Radius;
+    for (int i=0; i<ghcursor::Mask.count; ++i) {
+        auto run = ghcursor::Mask.rects[i];
+        if (!ghcursor::Clip(run,left,top,w,h)) continue;
+        D3D11_BOX source{UINT(run.l),UINT(run.t),0,UINT(run.r),UINT(run.b),1};
+        g_gfx.d11ctx->CopySubresourceRegion(dst,0,UINT(left+run.l),UINT(top+run.t),0,
+                                            g_gfx.cursorRing.get(),0,&source);
+    }
 }
 
 // RECON: log the first time the guest touches each input path, so we can see
@@ -38862,7 +38850,7 @@ static void ApplyMouseSample(unsigned buttons, short dx, short dy, short wheel)
 #ifdef GH_LAUNCHER
 static void OverlayPollChord()
 {
-    if (!g_guestRunning) return;
+    if (!g_guestRunning || !g_guestInputReady.load()) return;
     WORD b;
     { std::lock_guard<std::mutex> lk(g_padMutex); b = g_padState.wButtons; }
     static WORD prev = 0;
@@ -38925,7 +38913,7 @@ static void NetMouseThread(){
             if (!firstPkt){ firstPkt = true; Diag("NETMOUSE first packet (bridge alive) btn=" + std::to_string(btn)); }
             if ((dx||dy) && !firstMove){ firstMove = true; Diag("NETMOUSE first movement dx=" + std::to_string(dx) + " dy=" + std::to_string(dy)); }
 
-            ApplyMouseSample(btn, dx, dy, wheel);
+            ApplyMouseSample(btn, dx, dy, ghcontrols::WheelDelta(wheel));
         }
         closesocket(s); Sleep(1000);
     }
@@ -39623,7 +39611,7 @@ static BOOL  WINAPI Bed_SetCursorPos(int x, int y){
 }
 // The guest's own cursor visibility (g_guestCursor*, declared above
 // DrawCursorOverlay): the ShowCursor display count and whether its last SetCursor
-// was NULL. Either one hides the crosshair DrawCursorOverlay
+// was NULL. Either one hides the cursor DrawCursorOverlay
 // stamps, as Windows would hide the real cursor. Source in particular sets a NULL
 // cursor for mouse-look and an arrow in its menus; the stamp used to sit on screen
 // through gameplay, pinned to an edge.
@@ -54664,7 +54652,8 @@ static void RunGuest()
                  " crt_after="  + (post ? post : "(null)"));
         }
     }
-    GhInputOnGuestStart(g_launcherSelectedApp, g_guestDir.c_str());
+    GhInputOnGuestStart(g_launcherSelectedApp, g_guestDir.c_str(), guestName);
+    g_guestInputReady.store(true);
 #endif
     // Relative-save redirect. The REAL process cwd is the read-only WindowsApps
     // launch drive (S:\...); we bed SetCurrentDirectoryW so the guest can never
@@ -55788,6 +55777,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                      " SSE invalid-operation faults, then re-mask and run on");
             g_guestSessionLive = true;
             LuiRemoteSetPlaying(g_launcherSelectedName);   // §66: a phone sees "Playing <name>"
+            g_guestInputReady.store(false);
             g_guestRunning = true;
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
             g_sessionFailureReady.store(false, std::memory_order_relaxed);

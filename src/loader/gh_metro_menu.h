@@ -173,5 +173,18 @@ inline GhDashboardAction GhMetroClick(GhMetroMenu& menu, const GhMetroFrame& fra
             return menu.Focus();
         }
     }
+    // A narrow halo fits inside half the tile gutter. Corners stay empty,
+    // so a point between two diagonal tiles never activates a neighbour.
+    const float reach = 0.40f * frame.gap;
+    for (int i=0; i<board.count; ++i) {
+        const auto r = frame.Tile(board.tiles[i]);
+        const bool alongX = x >= r.l && x < r.r;
+        const bool alongY = y >= r.t && y < r.b;
+        if ((alongX && y >= r.t-reach && y < r.b+reach) ||
+            (alongY && x >= r.l-reach && x < r.r+reach)) {
+            menu.SelectTile(board.tiles[i]);
+            return menu.Focus();
+        }
+    }
     return GhDashboardAction::None;
 }

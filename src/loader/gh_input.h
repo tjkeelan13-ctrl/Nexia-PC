@@ -7,6 +7,8 @@
 #pragma once
 
 #include "gh_universal_input.h"
+#include "gh_pro_controls.h"
+#include "gh_repo.h"
 
 static_assert(ghinput::DpadUp == XINPUT_GAMEPAD_DPAD_UP &&
               ghinput::DpadDown == XINPUT_GAMEPAD_DPAD_DOWN &&
@@ -51,6 +53,10 @@ struct GhInputProfile {
     int      invertY  = 0;
     int      dead     = 8000;
     GhBind   bind[GH_SRC_COUNT]{};
+    ghcontrols::Modifiers modifiers{};    // optional hold + press binding for each digital source
+    GhBind   combo[ghcontrols::ButtonCount]{};
+    bool     menuNavigation = false;
+    bool     precisionPointer = false;
 };
 
 struct GhProfileInfo {
@@ -69,6 +75,18 @@ static std::atomic<uint32_t> g_ghGameKey = 0;
 static bool           g_ghProfOn  = false;  // applied this session (mirrors g_kmRemapOn)
 static bool           g_synVk[256] = {};
 static unsigned       g_synMouse   = 0;
+static_assert(GH_SRC_LS == ghcontrols::ButtonCount);
+static ghcontrols::Chords g_inputChords;
+static ghcontrols::StickPointer g_inputPointer[2];
+static ULONGLONG g_inputTick = 0;
+static ghcontrols::MenuFocus g_inputMenuFocus{};
+static uint16_t g_inputPublishedCombos{};
+static bool g_inputIsSteam = false;
+static int g_inputPlayer = 1;
+// Guest polling is concurrent with overlay customization: read one published
+// immutable mask instead of dereferencing the UI's editable profile.
+static std::atomic<uint32_t> g_inputSwallowMask{};
+static void GhPublishInputMask(uint16_t combos = 0);
 
 static const wchar_t* GhSrcLabel(int src)
 {
@@ -202,7 +220,8 @@ static bool GhInputIsBuiltinId(const char* id)
 {
     return id && (strcmp(id, "builtin-off") == 0 ||
                   strcmp(id, "builtin-mouse") == 0 ||
-                  strcmp(id, "builtin-wasd") == 0);
+                  strcmp(id, "builtin-wasd") == 0 ||
+                  strcmp(id, "builtin-source") == 0 || strcmp(id, "builtin-equipment") == 0);
 }
 
 static void GhInputClearBinds(GhInputProfile& p)
@@ -223,6 +242,7 @@ static void GhInputMakeMouse(GhInputProfile& p)
     GhInputMakeOff(p);
     strncpy(p.id, "builtin-mouse", 31);
     wcsncpy(p.name, L"Mouse", 31);
+    p.precisionPointer = true;
     p.bind[GH_SRC_A].kind  = GH_TGT_MOUSE_LEFT;
     p.bind[GH_SRC_B].kind  = GH_TGT_MOUSE_RIGHT;
     p.bind[GH_SRC_RT].kind = GH_TGT_WHEEL_UP;
@@ -251,9 +271,35 @@ static void GhInputMakeWasd(GhInputProfile& p)
     p.bind[GH_SRC_RS].kind = GH_TGT_MOUSE;
 }
 
+static void GhInputMakeSource(GhInputProfile& p)
+{
+    GhInputMakeWasd(p); // preserve the already tested movement, aim and face controls
+    strcpy(p.id, "builtin-source");
+    wcscpy(p.name, L"Classic FPS + menus");
+    p.dead = 4500;
+    p.menuNavigation = p.precisionPointer = true;
+    p.bind[GH_SRC_DU] = {GH_TGT_KEY,VK_UP};
+    p.bind[GH_SRC_DD] = {GH_TGT_KEY,VK_DOWN};
+    p.bind[GH_SRC_DL] = {GH_TGT_KEY,VK_LEFT};
+    p.bind[GH_SRC_DR] = {GH_TGT_KEY,VK_RIGHT};
+    p.bind[GH_SRC_LB] = {GH_TGT_WHEEL_DOWN,0};
+    p.bind[GH_SRC_RB] = {GH_TGT_WHEEL_UP,0};
+}
+
+static void GhInputMakeEquipment(GhInputProfile& p)
+{
+    GhInputMakeOff(p);
+    strcpy(p.id, "builtin-equipment");
+    wcscpy(p.name, L"Native + bumper wheel");
+    p.bind[GH_SRC_LB] = {GH_TGT_WHEEL_DOWN,0};
+    p.bind[GH_SRC_RB] = {GH_TGT_WHEEL_UP,0};
+}
+
 static bool GhInputBuiltinById(const char* id, GhInputProfile& p)
 {
     if (!id) return false;
+    if (strcmp(id, "builtin-source") == 0) { GhInputMakeSource(p); return true; }
+    if (strcmp(id, "builtin-equipment") == 0) { GhInputMakeEquipment(p); return true; }
     if (strcmp(id, "builtin-off") == 0)   { GhInputMakeOff(p);   return true; }
     if (strcmp(id, "builtin-mouse") == 0) { GhInputMakeMouse(p); return true; }
     if (strcmp(id, "builtin-wasd") == 0)  { GhInputMakeWasd(p);  return true; }
@@ -263,13 +309,7 @@ static bool GhInputBuiltinById(const char* id, GhInputProfile& p)
 static bool GhInputWriteBytes(const std::wstring& path, const std::string& body)
 {
     EnsureParentOf(path);
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    DWORD w = 0;
-    BOOL ok = WriteFile(h, body.data(), (DWORD)body.size(), &w, nullptr);
-    CloseHandle(h);
-    return ok != 0;
+    return ghrepo::WriteFileAtomic(path, body);
 }
 
 static int GhTgtFromTok(const char* t, int* vkOut)
@@ -317,6 +357,7 @@ static const char* GhTgtTok(const GhBind& b)
 
 static bool GhInputParse(const std::string& text, GhInputProfile& p)
 {
+    if (text.size() > 8192) return false;
     GhInputMakeOff(p);
     p.id[0] = 0; p.name[0] = 0;
     size_t i = 0;
@@ -345,6 +386,24 @@ static bool GhInputParse(const std::string& text, GhInputProfile& p)
             p.dead = atoi(v.c_str());
             if (p.dead < 0) p.dead = 0;
             if (p.dead > 30000) p.dead = 30000;
+        } else if (k == "precision") {
+            p.precisionPointer = v == "1";
+        } else if (k == "menu") {
+            p.menuNavigation = v == "1";
+        } else if (k == "chord") {
+            // chord <hold> <press> <target> [VK]
+            const auto first = v.find(' ');
+            const auto second = first == v.npos ? v.npos : v.find(' ', first+1);
+            if (second == v.npos) continue;
+            const int mod = GhSrcFromTok(v.substr(0,first).c_str());
+            const int src = GhSrcFromTok(v.substr(first+1,second-first-1).c_str());
+            if (!ghcontrols::ValidPair(src,mod)) continue;
+            int vk = 0;
+            const int kind = GhTgtFromTok(v.c_str()+second+1, &vk);
+            if (kind < GH_TGT_MOUSE_LEFT || (kind > GH_TGT_WHEEL_DOWN && kind != GH_TGT_KEY) ||
+                (kind == GH_TGT_KEY && (vk < 1 || vk > 255))) continue;
+            p.modifiers[src] = uint8_t(mod+1);
+            p.combo[src] = {kind,vk};
         } else if (k == "bind") {
             size_t sp2 = v.find(' ');
             std::string src = (sp2 == std::string::npos) ? v : v.substr(0, sp2);
@@ -380,14 +439,24 @@ static std::string GhInputSerialize(const GhInputProfile& p)
         }
         s += buf;
     }
+    if (p.precisionPointer) s += "precision 1\n";
+    if (p.menuNavigation) s += "menu 1\n";
+    for (int i = 0; i < GH_SRC_LS; ++i) {
+        if (!p.modifiers[i]) continue;
+        s += std::string("chord ") + GhSrcTok(p.modifiers[i]-1) + " " + GhSrcTok(i) + " ";
+        const auto& binding = p.combo[i];
+        s += binding.kind == GH_TGT_KEY ? "key " + std::to_string(binding.vk) : GhTgtTok(binding);
+        s += '\n';
+    }
     return s;
 }
 
 static bool GhInputLoadFile(const char* id, GhInputProfile& p)
 {
+    if (!id || !ghcontrols::ProfileId(id)) return false;
     if (GhInputBuiltinById(id, p)) return true;
     std::vector<uint8_t> b;
-    if (!ReadWholeFile(GhInputProfPath(id), b) || b.empty()) return false;
+    if (!ghrepo::ReadFileAll(GhInputProfPath(id), b, 8192) || b.empty()) return false;
     std::string t((char*)b.data(), b.size());
     if (!GhInputParse(t, p)) return false;
     strncpy(p.id, id, 31);
@@ -417,6 +486,32 @@ static uint32_t GhInputHashDir(const wchar_t* dir)
     return h;
 }
 
+struct GhInputScope {
+    uint32_t game;
+    bool steam;
+    int player;
+    std::wstring File(int seat) const {
+        return GhInputDir()+L"seats\\" + ghcontrols::ScopeName(game,steam,seat);
+    }
+    std::string ProfileId() const {
+        char id[32]{};
+        snprintf(id,sizeof(id),"pro-%c%08x-%d", steam?'s':'l',game,player);
+        return id;
+    }
+    int Selected() const {
+        std::vector<uint8_t> b;
+        return ghrepo::ReadFileAll(File(0),b,4) && b.size()==1 && b[0]=='2' ? 2 : 1;
+    }
+    bool Activate() const { return GhInputWriteBytes(File(0),player==2 ? "2" : "1"); }
+    bool Store(const char* id, bool on) const {
+        return GhInputWriteBytes(File(player),std::string(on ? "+" : "-")+id);
+    }
+    bool Load(char (&id)[32],int& on) const {
+        std::vector<uint8_t> b;
+        return ghrepo::ReadFileAll(File(player),b,32) && !b.empty() &&
+            ghcontrols::ReadChoice({reinterpret_cast<const char*>(b.data()),b.size()},id,on);
+    }
+};
 // Accessible A and B remain available when a scope's alternate bindings differ.
 static ghinput::MenuBindings GhUniversalLoadMenuBindings(ghinput::ProfileScope scope)
 {
@@ -472,43 +567,11 @@ static bool GhInputReadActive(uint32_t key, char* idOut, int idCap, int* onOut)
     return true;
 }
 
-static void GhInputWriteActive(uint32_t key, const char* id, int on)
-{
-    std::vector<uint8_t> b;
-    std::string t;
-    if (ReadWholeFile(GhInputActivePath(), b) && !b.empty())
-        t.assign((char*)b.data(), b.size());
-    std::string out;
-    size_t i = 0;
-    bool replaced = false;
-    while (i < t.size()) {
-        size_t e = t.find('\n', i);
-        if (e == std::string::npos) e = t.size();
-        std::string line = t.substr(i, e - i);
-        i = e + 1;
-        unsigned long k = 0; char dummy[32] = {};
-        if (sscanf(line.c_str(), "%lu %31s", &k, dummy) >= 2 && (uint32_t)k == key) {
-            char buf[80];
-            snprintf(buf, sizeof(buf), "%u %s %d\n", key, id, on);
-            out += buf;
-            replaced = true;
-        } else if (!line.empty()) {
-            out += line;
-            if (out.empty() || out.back() != '\n') out += '\n';
-        }
-    }
-    if (!replaced) {
-        char buf[80];
-        snprintf(buf, sizeof(buf), "%u %s %d\n", key, id, on);
-        out += buf;
-    }
-    GhInputWriteBytes(GhInputActivePath(), out);
-}
-
 static void GhInputApplyEnabled(bool on)
 {
     g_ghProfOn = on;
     g_kmRemapOn = on;
+    GhPublishInputMask();
 }
 
 static void GhInputSyncCursor(bool on)
@@ -523,21 +586,22 @@ static void GhInputSyncCursor(bool on)
     }
 }
 
+static void GhInputSetSynKey(int vk, bool down);
 static void GhInputReleaseAll()
 {
+    g_inputChords.Reset();
+    for (auto& pointer : g_inputPointer) pointer.Reset();
+    g_inputTick = 0;
+    const bool transient = g_inputMenuFocus.active || g_inputMenuFocus.blockedFace || g_inputPublishedCombos;
+    g_inputMenuFocus = {};
+    if (transient) GhPublishInputMask();
     if (g_synMouse) {
         ApplyMouseSample(0, 0, 0, 0);
         g_synMouse = 0;
     }
     for (int vk = 1; vk < 256; ++vk) {
         if (!g_synVk[vk]) continue;
-        g_synVk[vk] = false;
-        {
-            std::lock_guard<std::mutex> lk(g_kmMutex);
-            g_vkDown[vk] = false;
-        }
-        LPARAM lp = 1 | ((LPARAM)1 << 30) | ((LPARAM)1 << 31);
-        KM_Push(WM_KEYUP, (WPARAM)vk, lp);
+        GhInputSetSynKey(vk,false);
     }
 }
 
@@ -619,12 +683,23 @@ static short GhInputClampS(int v)
 
 static void GhInputApply()
 {
+    if (!g_guestInputReady.load()) return;
     if (!g_guestRunning || !g_kmRemapOn || g_overlayOpen) {
         GhInputReleaseAll();
         return;
     }
     XINPUT_GAMEPAD g{};
-    { std::lock_guard<std::mutex> lk(g_padMutex); g = g_padState; }
+    bool connected;
+    {
+        std::lock_guard<std::mutex> lk(g_padMutex);
+        g = g_padState;
+        connected = g_padConnected || g_synSticky;
+    }
+    if (!connected) {
+        GhInputReleaseAll();
+        GhPublishInputMask();
+        return;
+    }
 
     const bool chord = (g.wButtons & (XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_BACK)) ==
                        (XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_BACK);
@@ -657,14 +732,29 @@ static void GhInputApply()
         }
     };
 
-    auto applyTgt = [&](const GhBind& b, bool held) {
+    const auto now = GetTickCount64();
+    const unsigned elapsed = g_inputTick ? unsigned((std::min)(now-g_inputTick,45ull)) : 16;
+    g_inputTick = now;
+    uint16_t held = 0;
+    for (int s=0; s<GH_SRC_LS; ++s) if (down(s)) held |= ghcontrols::Bit(s);
+    if (chord) held |= ghcontrols::Bit(GH_SRC_START) | ghcontrols::Bit(GH_SRC_BACK);
+    const auto sources = g_inputChords.Poll(held,g_ghProf.modifiers);
+    const bool menuVisible = g_guestCursorCount.load() >= 0 && !g_guestCursorNull.load();
+    const bool wasFocused = g_inputMenuFocus.active;
+    const auto blocked = g_inputMenuFocus.blockedFace;
+    const double magnitude = std::hypot(double(g.sThumbRX),double(g.sThumbRY));
+    g_inputMenuFocus.Update(g_ghProf.menuNavigation && menuVisible,magnitude>g_ghProf.dead,
+                            sources.single,sources.newSingle);
+    if (sources.combo!=g_inputPublishedCombos || wasFocused!=g_inputMenuFocus.active ||
+        blocked!=g_inputMenuFocus.blockedFace) GhPublishInputMask(sources.combo);
+    auto applyTgt = [&](const GhBind& b, bool held, bool edge) {
         if (!held) return;
         switch (b.kind) {
             case GH_TGT_MOUSE_LEFT:   mouse |= 1; wantMouse = true; break;
             case GH_TGT_MOUSE_RIGHT:  mouse |= 2; wantMouse = true; break;
             case GH_TGT_MOUSE_MIDDLE: mouse |= 4; wantMouse = true; break;
-            case GH_TGT_WHEEL_UP:     wheel = (short)(wheel + 1); wantMouse = true; break;
-            case GH_TGT_WHEEL_DOWN:   wheel = (short)(wheel - 1); wantMouse = true; break;
+            case GH_TGT_WHEEL_UP:     if (edge) wheel += ghcontrols::WheelStep; wantMouse = true; break;
+            case GH_TGT_WHEEL_DOWN:   if (edge) wheel -= ghcontrols::WheelStep; wantMouse = true; break;
             case GH_TGT_KEY:
                 if (b.vk > 0 && b.vk < 256) wantKey[b.vk] = true;
                 break;
@@ -672,8 +762,15 @@ static void GhInputApply()
         }
     };
 
-    for (int s = 0; s < GH_SRC_LS; ++s)
-        applyTgt(g_ghProf.bind[s], down(s));
+    for (int s=0; s<GH_SRC_LS; ++s) {
+        const auto bit = ghcontrols::Bit(s);
+        auto binding = g_ghProf.bind[s];
+        if (g_inputMenuFocus.active && (s==GH_SRC_A || s==GH_SRC_B))
+            binding = {GH_TGT_KEY,s==GH_SRC_A ? VK_RETURN : VK_ESCAPE};
+        if (!(g_inputMenuFocus.blockedFace & bit))
+            applyTgt(binding, sources.single & bit, sources.newSingle & bit);
+        applyTgt(g_ghProf.combo[s], sources.combo & bit, sources.newCombo & bit);
+    }
 
     auto applyStick = [&](int src, int sx, int sy) {
         const GhBind& b = g_ghProf.bind[src];
@@ -682,13 +779,13 @@ static void GhInputApply()
         if (ax > -dead && ax < dead) ax = 0;
         if (ay > -dead && ay < dead) ay = 0;
         if (b.kind == GH_TGT_MOUSE) {
-            int sens = g_ghProf.sens;
-            if (sens < 25) sens = 100;
-            int mdx = ax * 28 * sens / 100 / 32767;
-            int mdy = -ay * 28 * sens / 100 / 32767;
-            if (g_ghProf.invertY) mdy = -mdy;
-            dx = GhInputClampS((int)dx + mdx);
-            dy = GhInputClampS((int)dy + mdy);
+            // Retain the established camera response for games in mouse-look mode.
+            // Radial precision is for menus and the optional pointer profile.
+            const auto d = menuVisible && g_ghProf.precisionPointer
+                ? g_inputPointer[src-GH_SRC_LS].Poll(sx,sy,dead,g_ghProf.sens,elapsed)
+                : ghcontrols::Delta{ax*28*g_ghProf.sens/100/32767, ay*28*g_ghProf.sens/100/32767};
+            dx = GhInputClampS(int(dx)+d.x);
+            dy = GhInputClampS(int(dy)+(g_ghProf.invertY ? d.y : -d.y));
             wantMouse = true;
         } else if (b.kind == GH_TGT_WASD || b.kind == GH_TGT_ARROWS) {
             int up, dn, lf, rt;
@@ -699,7 +796,7 @@ static void GhInputApply()
             if (ax < -dead) wantKey[lf] = true;
             if (ax >  dead) wantKey[rt] = true;
         } else {
-            applyTgt(b, ax || ay); // digital-on-deflect, unused in templates
+            applyTgt(b, ax || ay, false); // digital-on-deflect, unused in templates
         }
     };
     applyStick(GH_SRC_LS, g.sThumbLX, g.sThumbLY);
@@ -715,11 +812,17 @@ static void GhInputApply()
     g_synMouse = mouse;
 }
 
-static GhPadSwallow GhInputSwallow()
+static GhPadSwallow GhInputBuildSwallow(uint16_t combos)
 {
     GhPadSwallow s{};
     if (!g_kmRemapOn) return s;
-    auto bound = [](int src) { return g_ghProf.bind[src].kind != GH_TGT_NONE; };
+    auto bound = [combos](int src) {
+        if (g_ghProf.bind[src].kind != GH_TGT_NONE) return true;
+        if ((src==GH_SRC_A || src==GH_SRC_B) &&
+            (g_inputMenuFocus.active || (g_inputMenuFocus.blockedFace & ghcontrols::Bit(src)))) return true;
+        return src < GH_SRC_LS && ((combos & ghcontrols::Bit(src)) ||
+            std::find(g_ghProf.modifiers.begin(),g_ghProf.modifiers.end(),src+1) != g_ghProf.modifiers.end());
+    };
     if (bound(GH_SRC_A))     s.buttons |= XINPUT_GAMEPAD_A;
     if (bound(GH_SRC_B))     s.buttons |= XINPUT_GAMEPAD_B;
     if (bound(GH_SRC_X))     s.buttons |= XINPUT_GAMEPAD_X;
@@ -739,6 +842,22 @@ static GhPadSwallow GhInputSwallow()
     s.ls = bound(GH_SRC_LS);
     s.rs = bound(GH_SRC_RS);
     return s;
+}
+
+static void GhPublishInputMask(uint16_t combos)
+{
+    g_inputPublishedCombos = combos;
+    auto s = GhInputBuildSwallow(combos);
+    g_kmPadPointer.store(g_kmRemapOn && (g_ghProf.bind[GH_SRC_LS].kind==GH_TGT_MOUSE ||
+                                          g_ghProf.bind[GH_SRC_RS].kind==GH_TGT_MOUSE));
+    g_inputSwallowMask.store(s.buttons | (unsigned(s.ls)<<16) | (unsigned(s.rs)<<17) |
+                             (unsigned(s.lt)<<18) | (unsigned(s.rt)<<19));
+}
+
+static GhPadSwallow GhInputSwallow()
+{
+    auto bits = g_inputSwallowMask.load();
+    return {WORD(bits),bool(bits&(1u<<16)),bool(bits&(1u<<17)),bool(bits&(1u<<18)),bool(bits&(1u<<19))};
 }
 
 static void GhInputMaskXInput(XINPUT_GAMEPAD* g)
@@ -785,13 +904,14 @@ static void GhInputBoot()
 static void GhInputRemember()
 {
     if (!g_ghGameKey) return;
-    GhInputWriteActive(g_ghGameKey, g_ghProf.id, g_kmRemapOn ? 1 : 0);
+    GhInputScope{g_ghGameKey.load(),g_inputIsSteam,g_inputPlayer}.Store(g_ghProf.id,g_kmRemapOn);
 }
 
 static bool GhInputSelectId(const char* id, bool persist)
 {
     GhInputProfile p{};
     if (!GhInputLoadFile(id, p)) return false;
+    GhInputReleaseAll();
     g_ghProf = p;
     bool on = (strcmp(p.id, "builtin-off") != 0);
     bool was = (bool)g_kmRemapOn;
@@ -810,13 +930,18 @@ static bool GhInputSelectId(const char* id, bool persist)
     return true;
 }
 
-static void GhInputOnGuestStart(uint32_t app, const wchar_t* guestDir)
+static void GhInputOnGuestStart(uint32_t app, const wchar_t* guestDir, const std::wstring& guest)
 {
     GhInputBoot();
-    g_ghGameKey = app ? app : GhInputHashDir(guestDir);
+    g_guestCursorCount.store(0);
+    g_guestCursorNull.store(false);
+    g_inputIsSteam = app != 0;
+    g_ghGameKey = app ? app : ghcontrols::LocalKey(guest);
+    GhInputScope scope{g_ghGameKey.load(),g_inputIsSteam,1};
+    g_inputPlayer = scope.player = scope.Selected();
     char id[32] = {};
     int on = 0;
-    if (GhInputReadActive(g_ghGameKey, id, 32, &on) && id[0]) {
+    if (scope.Load(id,on) || (scope.player == 1 && GhInputReadActive(app ? app : GhInputHashDir(guestDir), id, 32, &on) && id[0])) {
         if (!GhInputSelectId(id, false)) {
             GhRecordDiagnostic(ghdiag::Cause::SavedProfileUnavailable);
             GhInputSelectId("builtin-mouse", false);
@@ -927,12 +1052,22 @@ static void GhInputRename(const wchar_t* name)
     GhInputSaveProfile(g_ghProf);
 }
 
-static void GhInputSetBind(int src, int kind, int vk)
+static void GhInputSetBind(int src, int kind, int vk, int modifier = -1)
 {
-    if (src < 0 || src >= GH_SRC_COUNT) return;
-    GhInputForkIfBuiltin();
-    g_ghProf.bind[src].kind = kind;
-    g_ghProf.bind[src].vk = (kind == GH_TGT_KEY) ? vk : 0;
+    if (src < 0 || src >= GH_SRC_COUNT || (modifier>=0 && !ghcontrols::ValidPair(src,modifier))) return;
+    if (modifier>=0 && kind==GH_TGT_NONE && g_ghProf.modifiers[src]!=modifier+1) return;
+    if (strcmp(g_ghProf.id,"builtin-off")==0) {
+        if (kind==GH_TGT_NONE || !GhInputNewFrom("builtin-off")) return;
+    } else {
+        GhInputForkIfBuiltin();
+    }
+    const GhBind target{kind,kind==GH_TGT_KEY ? vk : 0};
+    if (modifier<0) g_ghProf.bind[src] = target;
+    else {
+        g_ghProf.modifiers[src] = kind==GH_TGT_NONE ? 0 : uint8_t(modifier+1);
+        g_ghProf.combo[src] = target;
+    }
+    GhPublishInputMask();
     GhInputSaveProfile(g_ghProf);
     GhInputRemember();
 }
@@ -981,7 +1116,10 @@ static int GhInputList(GhProfileInfo* out, int cap)
     add("builtin-off",   L"Off",           true);
     add("builtin-mouse", L"Mouse",         true);
     add("builtin-wasd",  L"WASD + Mouse",  true);
+    add("builtin-source", L"Classic FPS + menus", true);
+    add("builtin-equipment", L"Native + bumper wheel", true);
 
+    const auto localProfile = GhInputScope{g_ghGameKey.load(),g_inputIsSteam,g_inputPlayer}.ProfileId();
     WIN32_FIND_DATAW fd{};
     std::wstring glob = GhInputProfDir() + L"*.txt";
     HANDLE h = FindFirstFileW(glob.c_str(), &fd);
@@ -993,7 +1131,7 @@ static int GhInputList(GhProfileInfo* out, int cap)
             int i = 0;
             for (; w[i] && w[i] != L'.' && i < 31; ++i) id[i] = (char)w[i];
             id[i] = 0;
-            if (!id[0] || GhInputIsBuiltinId(id)) continue;
+            if (!id[0] || GhInputIsBuiltinId(id) || (!strncmp(id,"pro-",4) && id!=localProfile)) continue;
             GhInputProfile p{};
             if (!GhInputLoadFile(id, p)) continue;
             add(p.id, p.name[0] ? p.name : L"Profile", false);

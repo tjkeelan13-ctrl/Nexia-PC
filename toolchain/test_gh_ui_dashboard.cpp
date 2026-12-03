@@ -77,7 +77,9 @@ static void CheckMosaic()
                         auto pointer = menu;
                         assert(GhMetroClick(pointer,frame,(r.l+r.r)*.5f,(r.t+r.b)*.5f)==b.tiles[i].action);
                         assert(pointer.Focus()==b.tiles[i].action);
-                        // The exclusive bottom-right is a gutter or outside the board.
+                        // An edge accepts a near miss, the centre of the gutter and corners do not.
+                        assert(GhMetroClick(pointer,frame,r.r+frame.gap*.25f,(r.b+r.t)*.5f)==b.tiles[i].action);
+                        assert(GhMetroClick(pointer,frame,r.r+frame.gap*.5f,(r.b+r.t)*.5f)==None);
                         assert(GhMetroClick(pointer,frame,r.r,r.b)==None);
                         for (int tab=0;tab<3;++tab) {
                             const auto rect=frame.tabs[tab];

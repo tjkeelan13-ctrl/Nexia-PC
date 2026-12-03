@@ -69,11 +69,11 @@ Unknown tokens are ignored without an error, so a typo is a silent no-op.
 
 ## Pad-to-keyboard/mouse profiles (`gh_input.h`)
 
-Many PC games expect a keyboard and mouse. A profile maps controller inputs to keys, mouse buttons, the wheel, or cursor movement, for the running game only. Profiles are chosen and edited in the overlay.
+Many PC games expect a keyboard and mouse. A profile maps controller inputs to keys, mouse buttons, the wheel, or cursor movement, for the running game only. Choose **Settings → Controls**, select a game and open Player 1 or Player 2. **Save and use for this game** selects that personal layout for the next launch. **Save without switching players** keeps the current selection. During play, **Menu + View → Input settings → Layout** edits the active layout immediately.
 
 - Sources (`GH_SRC_*`): `A B X Y LB RB L3 R3 DU DD DL DR START BACK LT RT LS RS`.
 - Targets (`GH_TGT_*`): `none`, `mouse_left`, `mouse_right`, `mouse_middle`, `wheel_up`, `wheel_down`, `mouse` (a stick moves the cursor), `wasd`, `arrows` (a stick presses four keys), `key <vk>` (a letter, a digit, or a numeric virtual-key code).
-- Built-ins: `builtin-off`, `builtin-mouse` (right stick moves the cursor, A/B click, triggers scroll), `builtin-wasd` (left stick WASD, right stick mouse, face buttons on common keys).
+- Built-ins include native controls, Pointer, WASD + mouse, Classic FPS + menus, and Native + bumper wheel. The last preset changes only the bumpers. Each press sends one signed wheel detent to the guest through window messages and Raw Input.
 
 Profile file format, one per file in `LocalState\gh_input\profiles\<id>.txt`:
 
@@ -87,11 +87,18 @@ bind LS wasd
 bind RS mouse
 bind A mouse_left
 bind X key R
+chord LB X wheel_up
+menu 1
+precision 1
 ```
 
 `sens` is 25 to 200, `dead` is 0 to 30000. Lines starting with `#` are comments.
 
-Which profile a game uses is stored per game in `LocalState\gh_input\active.txt` as `<key> <profile id> <on>` lines, where the key is the Steam app id or a hash of the game folder name. `GhInputOnGuestStart` resolves it in this order: the player's saved choice, the title config's default input profile, then off. A title default is never written to `active.txt`, so changing the default later still reaches everyone who did not choose.
+**Button combinations** assigns one hold modifier and an additional action to each digital button or trigger. For example, hold LB and press X to scroll up while tapping X alone still reloads. A mapped modifier's own action fires on release when tapped alone. Using it as a modifier consumes its tap. An unbound modifier is reserved for combinations. Menu + View always opens the guide. In the in-game layout editor LB and RB cycle the modifier, including the ordinary unmodified layer.
+
+**Stick and menu settings** controls sensitivity, deadzone, vertical inversion, menu focus and the precision pointer. Half-Life and Garry’s Mod default to Classic FPS + menus. With a visible game cursor, pressing the D-pad selects keyboard navigation. A sends Enter and B sends Escape. Moving the right stick restores pointer selection. Games decide which menus accept those inputs and report cursor visibility. The pointer uses a radial deadzone, fractional motion and a hollow ring with a contrasting outline. Half-Life 2 retains its existing default layout. These new title defaults still need Xbox verification.
+
+Nexia PC saves private profile choices in `LocalState\gh_input\seats\`. It keys Steam games by app ID and local games by a hash of the launcher entry, including the executable. Each game has two personal layout slots and one active choice. Player 1 inherits an existing selection from `gh_input\active.txt` until the player saves a scoped choice. Otherwise the title default applies, followed by the existing legacy fallback. The two personal layouts share the guest’s existing local controller route. Simultaneous two-player guest routing remains an independent workstream.
 
 At run time `GhInputApply` (called from the UI pump) turns the pad state into synthetic key and mouse events. Controls a profile binds are hidden from the game on both pad surfaces (`GhInputMaskXInput`, `GhInputMaskWgi`), so a bound button does not act twice. Menu + View held together is never forwarded, because that chord belongs to the overlay. All synthetic keys are released when the overlay opens or the profile is switched off (`GhInputReleaseAll`).
 
