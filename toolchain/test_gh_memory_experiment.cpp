@@ -1,5 +1,6 @@
 // Exercise the same page loop as the Xbox launcher with real VA and file I/O.
-#include "gh_memory_experiment.h"
+#define GH_NEXIA_CRASH_COLLECTION_TEST
+#include "gh_memory_report.h"
 #include <cassert>
 #include <cerrno>
 #include <cstdio>
@@ -48,6 +49,55 @@ public:
     bool Flush() { return !failFlush && fdatasync(fileno(file)) == 0; }
 };
 
+static void CheckFieldSharing(const Result& measurement)
+{
+    using namespace ghmemreport;
+    auto body = Json(measurement);
+    const auto legacy = ParseResult(body);
+    assert(legacy && Json(*legacy) == body);
+    body.pop_back();
+    auto invalid = body;
+    invalid.insert(1, R"("notes":"unexpected",)");
+    assert(!ParseResult(invalid));
+    invalid = body;
+    invalid.replace(invalid.find("verified"), 8, "writing");
+    assert(!ParseResult(invalid));
+    invalid = body;
+    invalid.insert(invalid.find(std::to_string(measurement.target)), "-");
+    assert(!ParseResult(invalid));
+    auto bad = measurement;
+    --bad.verified;
+    assert(!ParseResult(Json(bad)));
+
+    constexpr uint64_t saved = 500, now = 550, originalVersion = 0x100020019;
+    const std::string id = "00000000-0000-4000-8000-000000000001";
+    const std::string other = "00000000-0000-4000-8000-000000000002";
+    Journal journal;
+    auto* row = journal.Observe(saved, body, id, now, originalVersion);
+    assert(row && journal.Observe(saved, body, other, now, originalVersion + 1) == row);
+    assert(!row->Eligible(0, now, false) && !row->Eligible(saved + 1, now, false));
+    assert(!journal.Begin(*row, saved, now, false, [] { return false; }) && !row->attempts);
+    assert(journal.Begin(*row, saved, now, false, [] { return true; }));
+    assert(!Journal::Finish(*row, 201, other) && !Journal::Finish(*row, 503, id));
+    Journal restored;
+    assert(restored.Restore(journal.Encode()));
+    row = restored.Find(id);
+    assert(row && row->version == originalVersion && row->body == body);
+    assert(restored.Begin(*row, saved, now + 1, false, [] { return true; }));
+    assert(!row->Eligible(saved, now + 2, false));
+    assert(row->Eligible(0, now + 2, true) && !row->Eligible(0, now + SendWindow, true));
+    assert(restored.Begin(*row, 0, now + 2, true, [] { return true; }));
+    assert(Journal::Finish(*row, 200, id) && !row->Eligible(saved, now + 2, true));
+    assert(journal.Restore(restored.Encode()) && journal.Find(id)->sent);
+    for (const unsigned status : {404u, 410u}) {
+        auto retired = *row;
+        retired.sent = false;
+        assert(Journal::Finish(retired, status, "") && retired.retired);
+        assert(!retired.Eligible(saved, now + 2, true));
+    }
+    assert(!journal.Restore("damaged journal") && journal.Find(id)->sent);
+}
+
 int main(int argc, char** argv)
 {
     const uint64_t target = argc == 1 ? QuickBytes : FullBytes;
@@ -62,6 +112,7 @@ int main(int argc, char** argv)
     assert(r.read == r.written && r.written <= BackingLimit(target));
     assert(r.rawPages == target / WindowBytes && r.lz4Pages == target / PageBytes - r.rawPages);
     assert(r.written == r.rawPages * PageBytes + r.lz4Pages * ghspill::kDefaultAlignment);
+    CheckFieldSharing(r);
     std::fputs(Json(r).c_str(), stdout);
     if (argc == 2) return 0;
 
