@@ -2,11 +2,13 @@
 
 ## Sending a report to Nexia PC
 
-Open **Diagnostics → Send crash report**, or press **Y** on a game failure screen. You can send one report with automatic sharing turned off. The screen shows the upload in progress and displays a receipt when the private Nexia inbox acknowledges the report. If the connection drops, retry from the same screen. Retrying a delivered report returns its original receipt. Reports expire after three days.
+Open **Settings → Diagnostics → Crash reports → Send crash report**, or press **Y** on a game failure screen. You can send one report with automatic sharing turned off. The screen shows the upload in progress and displays a receipt when the private Nexia inbox acknowledges the report. If the connection drops, retry from the same screen. Retrying a delivered report returns its original receipt. Reports expire after three days.
+
+New installations enable automatic failure reports. You can turn them off under **Sharing settings**. An upgrade retains an explicit choice. Older installations without a saved choice keep reporting off.
 
 Reports include the game’s recorded outcome, the loader phase, error codes and up to 16 observed loader events. The full local ZIP stays on the console. Nexia maintainers can inspect the received report through the connected private workspace. [Inbox fields and retention](../../services/crash-intake/README.md)
 
-For a game that closes Nexia entirely, open **Diagnostics → Sharing settings → Capture next launch** before pressing Play. Waiting for the checkpoint confirmation lets the inbox record the launch before handing control to the game. If the launcher disappears, the inbox can retain the last stage it received. A checkpoint alone cannot identify the cause or show that a crash occurred.
+For a game that closes Nexia entirely, open **Settings → Diagnostics → Crash reports → Sharing settings → Capture next launch** before pressing Play. Waiting for the checkpoint confirmation lets the inbox record the launch before handing control to the game. If the launcher disappears, the inbox can retain the last stage it received. A checkpoint alone cannot identify the cause or show that a crash occurred.
 
 ## Upstream crash reporting
 

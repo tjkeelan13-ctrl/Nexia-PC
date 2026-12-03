@@ -91,7 +91,7 @@ The packaged Steam profile keeps the working sign-in in the app's private `Local
 
 The recovery directory and files require a protected access list restricted to the owning Windows user and the exact app package. Nexia checks the owner and access list, rejects reparse points and linked files, and uses local app storage alone if secure persistence is unavailable. A device administrator controls the console and can access the existing private working credential. Keep Device Portal credentials private.
 
-A reinstall with the same package identity and Windows user attempts recovery when its working sign-in is absent. Recovery requires the development volume, the OS protection keys and a Steam session that remains valid. A dev-storage reset, account removal or expired session can require QR sign-in. Xbox storage and reinstall behavior still need a hardware test. Confirmed sign-out under **Packages → Steam** removes the recovery envelope and the provider's working copy. If removal of a prior recovery copy cannot be confirmed, the launcher keeps Sign out available for retry.
+A reinstall with the same package identity and Windows user attempts recovery when its working sign-in is absent. Recovery requires the development volume, the OS protection keys and a Steam session that remains valid. A dev-storage reset, account removal or expired session can require QR sign-in. Xbox storage and reinstall behavior still need a hardware test. Confirmed sign-out under **Updates → Steam** removes the recovery envelope and the provider's working copy. If removal of a prior recovery copy cannot be confirmed, the launcher keeps Sign out available for retry.
 
 ## Later launches
 
