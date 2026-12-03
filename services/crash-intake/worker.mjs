@@ -15,7 +15,10 @@ const reasons = new Set(['none', 'title_initialization', 'unreadable_executable'
   'missing_exit_evidence', ...nativeStops, ...accessFaults]);
 
 function matchesReason(r) {
-  if (nativeStops.has(r.reason)) return r.architecture === 'x86_native' && r.outcome === 'runtime_failed';
+  if (nativeStops.has(r.reason)) {
+    return r.architecture === 'x86_native' && (r.outcome === 'runtime_failed' ||
+      (r.reason === 'native_thread_setup' && r.outcome === 'launch_failed'));
+  }
   if (accessFaults.has(r.reason)) return r.architecture === 'x64' && r.outcome === 'crash' && r.exceptionCode === 0xc0000005;
   return r.outcome !== 'unknown' || r.reason === 'missing_exit_evidence';
 }

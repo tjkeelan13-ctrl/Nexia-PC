@@ -43,6 +43,7 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
       assert.equal(validReport(stop), true, reason);
       assert.equal(validReport({...stop,architecture:'x64'}), false);
     }
+    assert.equal(validReport({...r,reason:'native_thread_setup',phase:'mapping_image',outcome:'launch_failed',exceptionCode:null}), true);
     for (const reason of ['access_read', 'access_write', 'access_execute',
       'main_image_access_read', 'main_image_access_write', 'main_image_access_execute']) {
       const fault = {...r, architecture:'x64', reason};
