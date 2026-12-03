@@ -23,6 +23,10 @@ generated code and no `.proto` dependency.
 
 ## QR sign-in
 
+On a fresh Nexia integration build, open the launcher while online. Scan the on-screen QR code with the
+Steam mobile app and approve the sign-in, or press **B** to skip. An in-place app update reuses the
+saved account when its sign-in is still valid. A previously installed Steam provider retains priority.
+
 There is no password entry anywhere in Greenhouse. The user approves the sign-in in the Steam mobile app.
 
 1. `login_anon()` logs the connection on anonymously.
@@ -89,8 +93,8 @@ limited for library and download calls.
 | Result | What happens |
 | --- | --- |
 | Logon accepted | Label "signed in · <account>"; no QR code shown |
-| Token refused (`-2`) | The QR flow runs again |
-| No network | Label ends "· offline"; cached library is used |
+| Saved credential rejected as invalid, revoked or expired | The bundled add-on asks for a new QR sign-in |
+| Network interruption, temporary login failure or rate limit | The bundled add-on keeps the saved account and uses the cached library |
 
 ## Signing out
 

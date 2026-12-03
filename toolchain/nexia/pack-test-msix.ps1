@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Stage,
     [Parameter(Mandatory)][string]$Output,
     [Parameter(Mandatory)][string]$Version,
-    [switch]$HostedRunnerTrust
+    [switch]$HostedRunnerTrust,
+    [ValidateSet('baseline', 'steam-library')][string]$ProfileName = 'baseline'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,7 +27,7 @@ if ($Output.StartsWith("$Stage\", [StringComparison]::OrdinalIgnoreCase)) {
     throw 'The output directory must be outside the stage.'
 }
 # Check the staged identity before generating the resource index or signing.
-& python "$PSScriptRoot/check-payload.py" $Stage $Version
+& python "$PSScriptRoot/check-payload.py" $Stage $Version --profile $ProfileName
 
 $work = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))
 $cert = $null
@@ -67,7 +68,7 @@ try {
     $unpacked = Join-Path $work unpacked
     Write-Host 'Unpacking the signed MSIX and comparing its payload'
     & "$bin/makeappx.exe" unpack /p $package /d $unpacked
-    & python "$PSScriptRoot/check-payload.py" $payload $Version --compare $unpacked
+    & python "$PSScriptRoot/check-payload.py" $payload $Version --profile $ProfileName --compare $unpacked
     $hash = (Get-FileHash -Algorithm SHA256 $package).Hash.ToLowerInvariant()
     "$hash  $([IO.Path]::GetFileName($package))" | Set-Content (Join-Path $result SHA256SUMS.txt)
     Move-Item -LiteralPath $result -Destination $Output

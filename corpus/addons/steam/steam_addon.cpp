@@ -14,7 +14,7 @@
 // (corpus/shims/steam_api64.cpp), so the engine that runs Steam games logs in
 // from it with no scan of its own. The refresh token is a SECRET: it is written
 // to that file and nowhere else, scrubbed from memory after use, and never
-// logged -- log lines name the account and the public SteamID only.
+// logged. The sign-in diagnostics also omit the account name and SteamID.
 //
 // The engine itself (steamclient64 + the shim) is not here: the add-on declares
 // the "steam-runtime" service, and the Launcher brings the engine up only when a
@@ -289,8 +289,7 @@ static int QrSignIn(Cred& out, int timeoutSec)
                     Scrub(out.token); return 0;
                 }
                 if (!CredWrite(out)) { Log("sign-in: approved but gh_cred.txt could not be written"); Scrub(out.token); return 0; }
-                Log("sign-in OK account=\"" + out.account + "\" steamid=" + std::to_string((unsigned long long)out.sid) +
-                    " (token saved to gh_cred.txt, withheld)");
+                Log("sign-in approved and saved");
                 ScreenFor(900, nullptr, 0, L"Signed in ✓", L"");
                 return 1;
             }
@@ -307,17 +306,16 @@ static int SignIn(wchar_t* label, uint32_t cap)
     auto setLabel = [&](const std::wstring& s) { if (label && cap) { wcsncpy_s(label, cap, s.c_str(), _TRUNCATE); } };
     OwnedLoad();
     Cred c;
-    bool have = CredRead(c);
-    if (!have) {
+    const bool usedSavedLogin = CredRead(c);
+    if (!usedSavedLogin) {
         Log("no saved sign-in: QR");
-        have = QrSignIn(c, /*timeoutSec=*/600) != 0;
-        if (!have) { setLabel(L"not signed in · skipped"); return 0; }
+        if (!QrSignIn(c, /*timeoutSec=*/600)) { setLabel(L"not signed in · skipped"); return 0; }
     } else {
-        Log("saved sign-in for \"" + c.account + "\" steamid=" + std::to_string((unsigned long long)c.sid));
+        Log("using saved sign-in");
     }
     if (GH_HOST_HAS(g_host, status)) g_host->status(L"Loading your Steam library…");
     int rc = FetchLibrary(c);
-    if (rc == -2) {                                // logon refused: the saved token is dead
+    if (rc == -2 && usedSavedLogin) {
         Log("saved sign-in refused by Steam: QR");
         Scrub(c.token);
         Cred fresh;
@@ -328,6 +326,7 @@ static int SignIn(wchar_t* label, uint32_t cap)
         rc = FetchLibrary(c);
     }
     Scrub(c.token);
+    if (rc == -2) { setLabel(L"not signed in · sign-in refused"); return 0; }
     g_account = c.account;
     setLabel(L"signed in · " + W(c.account) + (rc == -1 ? L" · offline" : L""));
     return 1;

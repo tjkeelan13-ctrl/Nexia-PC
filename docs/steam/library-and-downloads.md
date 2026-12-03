@@ -71,7 +71,7 @@ In Steam on the PC, open the game's **Manage → Browse local files**. Use Xbox 
 
 In the Nexia experimental launcher, open **Menu → Packages** from the library and press **LB** to switch **Fast downloads** on or off. The setting defaults to off. With the existing Steam add-on, this reduces how often the launcher waits for a display refresh during installation. Input and cancellation still run between updates.
 
-The updated Steam add-on also reuses the WinHTTP session and host connection across successive game chunks. Each request is still checked, decoded and written in order. This second change requires the updated add-on from a package repository trusted by the launcher. The experimental CI companion DLL is an input for the package publisher. [Package publication](runtime-fetch.md)
+The Steam library add-on bundled in Nexia integration builds also reuses the WinHTTP session and host connection across successive game chunks. Each request is still checked, decoded and written in order. When an existing repository-installed Steam provider is active, connection reuse requires a version of that provider with the change. [Package publication](runtime-fetch.md)
 
 For a Series X comparison, time the same game and branch on the same drive and network, starting from an empty install folder for each run. Compare elapsed time and completed game bytes. The launcher's MB/s measures install progress, and resuming also counts matching data already on disk. The host transport test measures session and connection counts. Xbox throughput remains unmeasured.
 

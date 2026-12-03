@@ -1,5 +1,7 @@
 # Add-ons
 
+Nexia integration builds include the project-built Steam library add-on inside the signed launcher MSIX. At startup the launcher first checks its installed providers. If none supplies the Steam library, it can load the bundled DLL from the MSIX install directory. The full Steam package remains available through **Packages** for games with an in-game runtime dependency. [Sign-in behavior](steam/sign-in.md)
+
 What this covers: what an add-on is, the C ABI between the Launcher and an add-on DLL,
 how the Launcher finds, verifies and loads one, and how to write, build and package
 your own, with the sample and the Steam add-on as worked examples.

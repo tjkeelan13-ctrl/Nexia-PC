@@ -68,12 +68,22 @@ PYEOF
   GH_PACK_ONLY=1 GH_RELEASE=1 GH_REPO_DEV_KEY=0 GH_STEAM_RUNTIME_FETCH=1
   GH_BUNDLE_FIRSTPARTY=0 GH_X86_GUEST=1
   unset EXTRACL EXTRALIBS GH_CRASH_TOKEN
+  case "${GH_STAGE_PROFILE:-baseline}" in
+    baseline) ;;
+    steam-library) EXTRACL=/DGH_PACKAGED_STEAM_LIBRARY ;;
+    *) echo "Unknown Nexia stage profile: $GH_STAGE_PROFILE" >&2; exit 2 ;;
+  esac
   LINK_REPRO=(/Brepro)
   REPRO_PE=1
   mkdir "$OUT"
   mkdir "$STAGE"
   cp -r "$GH/src/host/Assets" "$STAGE/"
   cp "$GH/LICENSE" "$GH/THIRD-PARTY-NOTICES.md" "$STAGE/"
+  if [[ "${GH_STAGE_PROFILE:-baseline}" == steam-library ]]; then
+    "$GH/toolchain/nexia/build-steam-addon.sh" "$OUT/steam-addon"
+    mkdir -p "$STAGE/addons/steam"
+    cp "$OUT/steam-addon/"{addon.dll,LICENSE-zlib.txt} "$STAGE/addons/steam/"
+  fi
 else
   : "${TMP:?set GH_TOOLS to a working directory holding wdp.py (the Device Portal client)}"
 fi

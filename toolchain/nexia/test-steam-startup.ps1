@@ -1,0 +1,46 @@
+# Exercise the verified Linux-staged DLL on the native Windows signing runner.
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Stage)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$repo = (Resolve-Path "$PSScriptRoot/../..").Path
+$dll = (Resolve-Path -LiteralPath (Join-Path $Stage 'addons/steam/addon.dll')).Path
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $vs) { throw 'The native Steam startup smoke test needs the x64 MSVC toolchain.' }
+& "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+
+$id = [guid]::NewGuid().ToString()
+$work = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) $id)
+Push-Location $work.FullName
+try {
+    & cl.exe /nologo /std:c++20 /utf-8 /EHsc /MT /O1 "/I$repo/src/loader" "/I$repo/corpus/downloader" `
+        "$repo/toolchain/test_gh_steam_startup.cpp" /Fe:startup.exe
+    $exe = (Resolve-Path startup.exe).Path
+    # Even a regression that ignores the synthetic B press must not contact Steam.
+    $rule = New-NetFirewallRule -Name "nexia-smoke-$id" -DisplayName 'Nexia offline startup test' `
+        -Direction Outbound -Action Block -Program $exe -Profile Any
+    try {
+        $start = [Diagnostics.ProcessStartInfo]::new($exe)
+        $start.UseShellExecute = $false
+        $start.ArgumentList.Add($dll)
+        $start.ArgumentList.Add((Join-Path $work.FullName 'empty-state'))
+        $probe = [Diagnostics.Process]::Start($start)
+        try {
+            if (-not $probe.WaitForExit(30000)) {
+                $probe.Kill($true)
+                $probe.WaitForExit()
+                throw 'The Steam add-on did not return after the synthetic B press.'
+            }
+            if ($probe.ExitCode -ne 0) { throw "Steam startup smoke test exited with $($probe.ExitCode)." }
+        } finally {
+            $probe.Dispose()
+        }
+    } finally {
+        $rule | Remove-NetFirewallRule
+    }
+} finally {
+    Pop-Location
+    Remove-Item -LiteralPath $work.FullName -Recurse -Force
+}

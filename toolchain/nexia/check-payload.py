@@ -50,7 +50,7 @@ def check_machine(path, machine):
             raise ValueError(f"wrong PE architecture in {path}")
 
 
-def verify(stage, version, unpacked):
+def verify(stage, version, unpacked, profile):
     source_files = {
         "LICENSE": ROOT / "LICENSE",
         "THIRD-PARTY-NOTICES.md": ROOT / "THIRD-PARTY-NOTICES.md",
@@ -82,10 +82,16 @@ def verify(stage, version, unpacked):
         *(f"guest/dxc/{name}" for name in dxc),
         *(f"guest/x86/{name}" for name in x86),
     }
+    if profile == "steam-library":
+        expected.update(("addons/steam/addon.dll", "addons/steam/LICENSE-zlib.txt"))
     if unpacked:
         expected.add("resources.pri")
     staged = files(stage)
     check_inventory(staged, expected)
+    if profile == "steam-library":
+        license_hash = hashlib.sha256(staged["addons/steam/LICENSE-zlib.txt"].read_bytes()).hexdigest()
+        if license_hash != "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243":
+            raise ValueError("Steam add-on licence differs from the pinned zlib release")
     manifest = ET.parse(staged["AppxManifest.xml"])
     identity = manifest.find(f"{NS}Identity")
     family = manifest.find(f"{NS}Dependencies/{NS}TargetDeviceFamily")
@@ -126,13 +132,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", type=Path)
     parser.add_argument("version")
+    parser.add_argument("--profile", choices=("baseline", "steam-library"), default="baseline")
     parser.add_argument("--compare", type=Path, metavar="UNPACKED_MSIX")
     inventory = parser.add_mutually_exclusive_group()
     inventory.add_argument("--write-sha256", type=Path, metavar="FILE")
     inventory.add_argument("--verify-sha256", type=Path, metavar="FILE")
     args = parser.parse_args()
     try:
-        staged = verify(args.stage, args.version, args.compare)
+        staged = verify(args.stage, args.version, args.compare, args.profile)
         if args.write_sha256:
             with args.write_sha256.open("xb") as output:
                 output.write(payload_checksums(staged))

@@ -1,5 +1,9 @@
 # Changelog
 
+## Experimental integration builds
+
+- Included Greenhouse's Steam library add-on in the signed launcher. Fresh installs can open QR sign-in at startup. In-place updates keep the saved account, and an installed Steam provider takes precedence. Games that require the separate in-game runtime can get it through Packages.
+
 ## v0.1 · In progress
 
 - Established the Nexia PC vision, shared roadmap, architecture audit, build instructions, and Series X verification record.

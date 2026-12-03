@@ -15,6 +15,7 @@ suites=(
   toolchain/test_gh_spill_codec.sh
   toolchain/test_gh_cdn_transport.sh
   toolchain/test_gh_download_redraw.sh
+  toolchain/test_gh_steam_startup.sh
 )
 passed=()
 failed=()

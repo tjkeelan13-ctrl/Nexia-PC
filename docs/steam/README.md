@@ -26,8 +26,8 @@ These are not negotiable and apply to every contribution:
 
 ## It is an add-on, not part of the loader
 
-The loader has no Steam code path of its own for sign-in, library or downloads. Those live in an
-optional add-on package:
+Sign-in, library access and downloads live in the Steam add-on. Nexia integration builds ship the
+project-built library add-on inside the signed MSIX. The baseline launcher gets its add-on through Packages.
 
 | Piece | Path | Role |
 | --- | --- | --- |
@@ -45,14 +45,17 @@ Build the add-on with `toolchain/build-addon.sh --steam corpus/addons/steam/stea
 It needs a zlib source tree under `toolchain/msix-packaging-src/lib/zlib` (see [../building.md](../building.md)).
 Packaging and installing add-ons is covered in [../packages.md](../packages.md).
 
-The add-on identifies itself as `id = "steam"` and provides the service `"steam-runtime"`. A title
-config that lists `"services": ["steam-runtime"]` is shown as blocked ("needs the Steam add-on") until a
-source providing that service is installed.
+The library provider identifies itself as `steam`. The full repository package also provides the
+`steam-runtime` service for games that require it. Install that package through **Menu → Packages**
+and restart to use its provider. The preinstalled library add-on supports QR sign-in, owned games,
+downloads and Workshop on its own.
 
 ### How the loader talks to the add-on
 
-The loader only loads add-ons listed in `LocalState\gh_packages\installed.json`, re-hashes the entry DLL,
-then calls `GhAddonInit(host, hostAbi, out)`. Both structs are size-prefixed and append-only; test for a
+The loader re-hashes the entry DLL of each repository add-on listed in
+`LocalState\gh_packages\installed.json`. In the integration build it can also load the Steam library
+add-on from a fixed path inside the signed MSIX when an installed Steam provider has not registered.
+Both paths call `GhAddonInit(host, hostAbi, out)`. Both structs are size-prefixed and append-only; test for a
 field with `GH_HOST_HAS` / `GH_ADDON_HAS` before using it.
 
 | Add-on function | What the Steam add-on does |

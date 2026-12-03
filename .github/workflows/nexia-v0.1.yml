@@ -15,6 +15,7 @@ permissions:
 env:
   MSIX_VERSION: ${{ inputs.version || (github.ref_name == 'nexia/v1-integration' && format('0.1.2.{0}', github.run_number)) || '0.1.0.0' }}
   BUILD_TRACK: ${{ github.ref_name == 'nexia/v1-integration' && 'experimental' || 'baseline' }}
+  STAGE_PROFILE: ${{ github.ref_name == 'nexia/v1-integration' && 'steam-library' || 'baseline' }}
   PYTHONUTF8: '1'
 
 jobs:
@@ -58,9 +59,11 @@ jobs:
         shell: bash
         run: |
           repeat=()
+          archive=(stage)
           if [[ "$BUILD_TRACK" == baseline ]]; then repeat=(--repeat); fi
-          python3 toolchain/nexia/stage-verified.py "$MSIX_VERSION" "$RUNNER_TEMP/nexia-build" "${repeat[@]}"
-          tar -C "$RUNNER_TEMP/nexia-build" -czf "$RUNNER_TEMP/launcher-stage.tar.gz" stage
+          if [[ "$STAGE_PROFILE" == steam-library ]]; then archive+=(steam-addon/zlib-1.3.1.tar.gz); fi
+          python3 toolchain/nexia/stage-verified.py "$MSIX_VERSION" "$RUNNER_TEMP/nexia-build" --profile "$STAGE_PROFILE" "${repeat[@]}"
+          tar -C "$RUNNER_TEMP/nexia-build" -czf "$RUNNER_TEMP/launcher-stage.tar.gz" "${archive[@]}"
           cp "$RUNNER_TEMP/nexia-build/"{PAYLOAD-SHA256SUMS.txt,BUILD-TOOLS.txt} "$RUNNER_TEMP/"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -71,18 +74,17 @@ jobs:
             ${{ runner.temp }}/BUILD-TOOLS.txt
           retention-days: 1
           if-no-files-found: error
-      - name: Build the experimental Steam add-on for repository publishers
+      - name: Include corresponding source for Steam repository publishers
         if: env.BUILD_TRACK == 'experimental'
         run: |
-          output="$RUNNER_TEMP/steam-addon"
-          toolchain/nexia/build-steam-addon.sh "$output"
+          output="$RUNNER_TEMP/nexia-build/steam-addon"
           git archive --format=zip --output="$output/Nexia-PC-source.zip" "$GITHUB_SHA"
           echo "$GITHUB_SHA" > "$output/BUILD-COMMIT.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: env.BUILD_TRACK == 'experimental'
         with:
           name: Nexia-PC-Steam-addon-${{ env.MSIX_VERSION }}-publisher
-          path: ${{ runner.temp }}/steam-addon/
+          path: ${{ runner.temp }}/nexia-build/steam-addon/
           retention-days: 14
           if-no-files-found: error
 
@@ -102,14 +104,25 @@ jobs:
         with:
           name: launcher-stage
           path: ${{ runner.temp }}
+      - name: Verify the transferred launcher payload
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          tar -xf "$env:RUNNER_TEMP/launcher-stage.tar.gz" -C $env:RUNNER_TEMP
+          python toolchain/nexia/check-payload.py "$env:RUNNER_TEMP/stage" $env:MSIX_VERSION --profile $env:STAGE_PROFILE --verify-sha256 "$env:RUNNER_TEMP/PAYLOAD-SHA256SUMS.txt"
+      - name: Test staged Steam add-on startup
+        if: env.STAGE_PROFILE == 'steam-library'
+        shell: pwsh
+        run: ./toolchain/nexia/test-steam-startup.ps1 -Stage "$env:RUNNER_TEMP/stage"
       - name: Generate resources, pack and verify signature
         timeout-minutes: 15
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          tar -xf "$env:RUNNER_TEMP/launcher-stage.tar.gz" -C $env:RUNNER_TEMP
-          python toolchain/nexia/check-payload.py "$env:RUNNER_TEMP/stage" $env:MSIX_VERSION --verify-sha256 "$env:RUNNER_TEMP/PAYLOAD-SHA256SUMS.txt"
-          ./toolchain/nexia/pack-test-msix.ps1 -Stage "$env:RUNNER_TEMP/stage" -Output artifact -Version $env:MSIX_VERSION -HostedRunnerTrust
+          ./toolchain/nexia/pack-test-msix.ps1 -Stage "$env:RUNNER_TEMP/stage" -Output artifact -Version $env:MSIX_VERSION -ProfileName $env:STAGE_PROFILE -HostedRunnerTrust
+          if ($env:STAGE_PROFILE -eq 'steam-library') {
+            Copy-Item "$env:RUNNER_TEMP/steam-addon/zlib-1.3.1.tar.gz" -Destination artifact
+          }
           Copy-Item "$env:RUNNER_TEMP/PAYLOAD-SHA256SUMS.txt","$env:RUNNER_TEMP/BUILD-TOOLS.txt" -Destination artifact
           git archive --format=zip --output=artifact/Nexia-PC-source.zip HEAD
           @(

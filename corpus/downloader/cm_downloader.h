@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <memory>
 #include "cm_cdn_transport.h"
+#include "cm_saved_login.h"
 #include "zlib.h"
 
 #pragma comment(lib, "ws2_32.lib")
@@ -446,6 +447,7 @@ inline void parse_app_depots_vdf(const Bytes& vdf,const std::string& branch,std:
 struct CmClient {
     SOCKET s=INVALID_SOCKET; uint8_t key[32]={0},hmac[16]={0}; bool secured=false;
     uint64_t steamid=ANON_STEAMID; int32_t sessionid=0; uint64_t jobid=1;
+    int32_t logonResult = 0;  // No CM response until ClientLogOnResponse arrives.
     std::vector<uint32_t> licenses; bool want_licenses=false;   // captured during token logon
     bool recv_message(Bytes& out){ uint8_t hd[8]; if(!recv_all(s,hd,8))return false; uint32_t len; memcpy(&len,hd,4); if(memcmp(hd+4,"VT01",4))return false; out.resize(len); return len?recv_all(s,out.data(),len):true; }
     bool send_message(const Bytes& m){ uint8_t pre[8]; uint32_t len=(uint32_t)m.size(); memcpy(pre,&len,4); memcpy(pre+4,"VT01",4); return send_all(s,pre,8)&&send_all(s,m.data(),m.size()); }
@@ -563,7 +565,8 @@ struct CmClient {
             for(auto&m:q){
                 if(m.emsg==EMsg_ClientLogOnResponse){ if(m.steamid)steamid=m.steamid; sessionid=m.sessionid;   // don't clobber our sid with a 0 header
                     PbReader r(m.body.data(),m.body.size()); uint32_t f,w; int32_t er=0; while(r.next(f,w)){if(f==1&&w==0)er=(int32_t)r.varint();else r.skip(w);} logged=true; ok=(er==1);
-                    ghlog("logon-resp er="+std::to_string(er)+" cm.steamid="+std::to_string(m.steamid)+" sess="+std::to_string(m.sessionid)); }
+                    logonResult = er;
+                    ghlog("logon-resp er="+std::to_string(er)); }
                 else if(m.emsg==EMsg_ClientLicenseList){ parse_licenses(m.body); }
             }
             if(logged){ if(!ok)return false; if(!want_licenses||!licenses.empty())break; if(++after>=60)break; }   // read on for the license list (token login only)
@@ -669,7 +672,7 @@ struct CmClient {
     //   bool include_played_free_games=3; }  Response { repeated Game games=2 { int32 appid=1;
     //   string name=2; uint32 playtime_2weeks=3; uint32 playtime_forever=4; uint32 rtime_last_played=11 } }.
     bool list_owned_games(uint64_t sid,std::vector<OwnedGame>& out){
-        ghlog("list_owned licenses(pkgs)="+std::to_string(licenses.size())+" conn.steamid="+std::to_string(steamid));
+        ghlog("list_owned licenses(pkgs)="+std::to_string(licenses.size()));
         // Player.GetOwnedGames#1 (matches GameNative/JavaSteam): appid + name in one call.
         // CRITICAL: request-body steamid is `uint64` = VARINT (pb_u64), NOT fixed64 -- unlike the
         // CMsgProtoBufHeader steamid which IS fixed64. Sending fixed64 here is a wiretype mismatch
@@ -702,8 +705,11 @@ struct CmClient {
 // negative on failure. The token stays local; only public appids+names come back.
 inline int ListOwnedGames(uint64_t sid,const std::string& token,const std::string& account,std::vector<OwnedGame>& out){
     if(!sid||token.empty())return -10;
-    CmClient c; if(!c.connect_and_secure())return -1;
-    if(!c.login_token(sid,token,account)){ if(c.s!=INVALID_SOCKET)closesocket(c.s); return -2; }
+    CmClient c;
+    if (!c.connect_and_secure() || !c.login_token(sid,token,account)) {
+        if (c.s != INVALID_SOCKET) closesocket(c.s);
+        return saved_login_needs_qr(c.logonResult) ? -2 : -1;
+    }
     bool ok=c.list_owned_games(sid,out); closesocket(c.s); return ok?0:-3;
 }
 

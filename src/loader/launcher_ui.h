@@ -78,6 +78,7 @@
 #include "gh_ui_dashboard.h"
 #include "gh_nexia_config.h"
 #include "gh_download_redraw.h"
+#include "gh_steam_library_source.h"
 #include "gh_ui_layout.h"
 #include "gh_ui_layouts.h"
 #include "gh_ui_page_dashboard.h" // shared with the native UI preview harness
@@ -1586,9 +1587,15 @@ struct LuiAddon {
     HMODULE mod = nullptr;
     GhHostApi host{};
     GhAddonApi api{};
+    bool bundled = false;
 };
-static constexpr int kLuiMaxAddons = 4;
-static LuiAddon g_luiAddons[kLuiMaxAddons];
+static constexpr int kLuiMaxInstalledAddons = 4;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+static constexpr int kLuiAddonSlots = kLuiMaxInstalledAddons + 1;
+#else
+static constexpr int kLuiAddonSlots = kLuiMaxInstalledAddons;
+#endif
+static LuiAddon g_luiAddons[kLuiAddonSlots];
 static int g_luiAddonN = 0;
 
 static void LuiAddonLog(const char* s) { if (s) Diag(std::string(s)); }
@@ -1964,8 +1971,12 @@ template <int K> static LibrarySource LuiAddonMakeSource()
              a.nameFor ? LuiAddonName<K> : nullptr,
              a.acquire ? LuiAddonAcquire<K> : nullptr, a.canVerify ? LuiAddonCanVerify<K> : nullptr, a.service };
 }
-static LibrarySource (*const kLuiAddonMake[kLuiMaxAddons])() = {
-    LuiAddonMakeSource<0>, LuiAddonMakeSource<1>, LuiAddonMakeSource<2>, LuiAddonMakeSource<3> };
+static LibrarySource (*const kLuiAddonMake[kLuiAddonSlots])() = {
+    LuiAddonMakeSource<0>, LuiAddonMakeSource<1>, LuiAddonMakeSource<2>, LuiAddonMakeSource<3>,
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    LuiAddonMakeSource<4>,
+#endif
+};
 
 // GhAddonInit behind SEH, in a frame with no C++ objects (a fault in the add-on's
 // init refuses the add-on instead of taking the Launcher down).
@@ -2145,6 +2156,93 @@ static std::wstring GhSteamRuntimeFor(const std::wstring& base)
     return std::wstring();
 }
 
+// The add-on retains its host table and directory pointers, so initialise its final slot in place.
+static bool LuiRegisterAddon(LuiAddon& a, const std::vector<std::string>& taken, const std::string& label)
+{
+    auto refuse = [&](const std::string& why) {
+        Diag("ADDON " + label + " REFUSED " + why);
+        FreeLibrary(a.mod);
+        return false;
+    };
+    auto init = (GhAddonInitFn)GetProcAddress(a.mod, "GhAddonInit");
+    if (!init) return refuse("no GhAddonInit export");
+    a.host.size = sizeof(GhHostApi);
+    a.host.abi = GH_ADDON_ABI;
+    a.host.loaderVersion = GhOwnPackageVersion();
+    a.host.localState = kLocalState;
+    a.host.devRoot = kDevRoot;
+    a.host.addonDir = a.dir.c_str();
+    a.host.log = LuiAddonLog;
+    a.host.progress = LuiAddonProgress;
+    a.host.status = LuiAddonStatus;
+    a.host.progressFiles = LuiAddonProgressFiles;
+    a.host.signInScreen = LuiAddonSignInScreen;
+    a.host.installDir = LuiAddonInstallDir;
+    a.host.steamBranch = LuiAddonSteamBranch;
+    a.host.cancelRequested = LuiAddonCancelRequested;
+    a.host.steamSkipDepots = LuiAddonSteamSkipDepots;
+    a.host.steamFastDownloads = []() -> int { return g_dlProg.fastSteamAcquire; };
+    a.api.size = sizeof(GhAddonApi);
+    const int rc = LuiAddonCallInit(init, &a.host, &a.api);
+    if (rc != 0 || a.api.abi != GH_ADDON_ABI || !a.api.id || !*a.api.id)
+        return refuse("GhAddonInit rc=" + std::to_string(rc) + " abi=" + std::to_string(a.api.abi));
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (a.bundled) {
+        if (!ghsteamlib::ConfigureBundledApi(a.api)) return refuse("invalid packaged Steam library provider");
+    } else if (!strcmp(a.api.id, "steam") && !ghsteamlib::IsLibraryProvider(a.api)) {
+        return refuse("incomplete Steam library provider");
+    }
+#endif
+    bool duplicate = std::find(taken.begin(), taken.end(), a.api.id) != taken.end();
+    for (int k = 0; k < g_luiAddonN; ++k)
+        if (!strcmp(g_luiAddons[k].api.id, a.api.id)) duplicate = true;
+    if (duplicate) {
+        // An already initialised duplicate remains resident, as in the upstream loader.
+        Diag("ADDON " + label + " REFUSED duplicate source id " + a.api.id);
+        return false;
+    }
+    ++g_luiAddonN;
+    Diag("ADDON " + label + " loaded source=" + a.api.id + " service=" + (a.api.service ? a.api.service : "-"));
+    return true;
+}
+
+static const GhAddonApi* LuiSteamSource()
+{
+    for (int k = 0; k < g_luiAddonN; ++k)
+        if (!strcmp(g_luiAddons[k].api.id, "steam")) return &g_luiAddons[k].api;
+    return nullptr;
+}
+
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+static void LuiLoadBundledSteam(const std::vector<std::string>& taken)
+{
+    if (!ghsteamlib::ShouldLoadBundled(LuiSteamSource())) return;
+    // Get the registered MSIX root, independent of the guest's directory or any writable setting.
+    UINT32 len = 0;
+    if (GetCurrentPackagePath(&len, nullptr) != ERROR_INSUFFICIENT_BUFFER || len < 2 || len > 32768) {
+        Diag("ADDON packaged Steam library unavailable: no package path"); return;
+    }
+    std::vector<wchar_t> root(len);
+    if (GetCurrentPackagePath(&len, root.data()) != ERROR_SUCCESS) {
+        Diag("ADDON packaged Steam library unavailable: package path lookup failed"); return;
+    }
+    LuiAddon& a = g_luiAddons[g_luiAddonN];
+    a = LuiAddon{};
+    a.bundled = true;
+    a.pkg = "packaged Steam library";
+    a.dir = root.data();
+    if (a.dir.back() != L'\\') a.dir += L'\\';
+    a.dir += ghsteamlib::kAddonDirectory;
+    const std::wstring dll = a.dir + L"addon.dll";
+    a.mod = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!a.mod) {
+        Diag("ADDON packaged Steam library unavailable: LoadLibrary error " + std::to_string(GetLastError()));
+        return;
+    }
+    LuiRegisterAddon(a, taken, a.pkg);
+}
+#endif
+
 // Load every installed add-on. `taken` holds the built-in source ids.
 static void LuiAddonsLoad(const std::vector<std::string>& taken)
 {
@@ -2159,7 +2257,7 @@ static void LuiAddonsLoad(const std::vector<std::string>& taken)
             Diag("ADDON " + p.id + " " + p.version + " data-only (no addon.dll) -- nothing to load");
             continue;
         }
-        if (g_luiAddonN >= kLuiMaxAddons) { refuse("too many add-ons (max " + std::to_string(kLuiMaxAddons) + ")"); continue; }
+        if (g_luiAddonN >= kLuiMaxInstalledAddons) { refuse("too many add-ons (max " + std::to_string(kLuiMaxInstalledAddons) + ")"); continue; }
         LuiAddon& a = g_luiAddons[g_luiAddonN];
         a = LuiAddon{};
         a.pkg = p.id;
@@ -2171,37 +2269,7 @@ static void LuiAddonsLoad(const std::vector<std::string>& taken)
         if (h != p.entrySha256) { refuse("addon.dll sha256 " + h.substr(0, 16) + " is not the installed " + p.entrySha256.substr(0, 16)); continue; }
         a.mod = LoadLibraryExW(dll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (!a.mod) { refuse("LoadLibrary error " + std::to_string(GetLastError())); continue; }
-        auto init = (GhAddonInitFn)GetProcAddress(a.mod, "GhAddonInit");
-        if (!init) { refuse("no GhAddonInit export"); FreeLibrary(a.mod); continue; }
-        a.host.size = sizeof(GhHostApi);
-        a.host.abi = GH_ADDON_ABI;
-        a.host.loaderVersion = GhOwnPackageVersion();
-        a.host.localState = kLocalState;
-        a.host.devRoot = kDevRoot;
-        a.host.addonDir = a.dir.c_str();
-        a.host.log = LuiAddonLog;
-        a.host.progress = LuiAddonProgress;
-        a.host.status = LuiAddonStatus;
-        a.host.progressFiles = LuiAddonProgressFiles;
-        a.host.signInScreen = LuiAddonSignInScreen;
-        a.host.installDir = LuiAddonInstallDir;
-        a.host.steamBranch = LuiAddonSteamBranch;
-        a.host.cancelRequested = LuiAddonCancelRequested;
-        a.host.steamSkipDepots = LuiAddonSteamSkipDepots;
-        a.host.steamFastDownloads = []() -> int { return g_dlProg.fastSteamAcquire; };
-        a.api.size = sizeof(GhAddonApi);
-        const int rc = LuiAddonCallInit(init, &a.host, &a.api);
-        if (rc != 0 || a.api.abi != GH_ADDON_ABI || !a.api.id || !*a.api.id) {
-            refuse("GhAddonInit rc=" + std::to_string(rc) + " abi=" + std::to_string(a.api.abi));
-            FreeLibrary(a.mod); continue;   // nothing it handed back is used
-        }
-        bool dup = false;
-        for (const auto& t : taken) if (t == a.api.id) dup = true;
-        for (int k = 0; k < g_luiAddonN; ++k) if (!strcmp(g_luiAddons[k].api.id, a.api.id)) dup = true;
-        if (dup) { refuse(std::string("source id \"") + a.api.id + "\" is already present"); continue; }  // stays loaded, unused
-        Diag("ADDON " + p.id + " " + p.version + " loaded source=" + a.api.id +
-             " service=" + (a.api.service ? a.api.service : "-") + " sha256=" + h.substr(0, 16));
-        ++g_luiAddonN;
+        LuiRegisterAddon(a, taken, p.id + " " + p.version + " sha256=" + h.substr(0, 16));
     }
 }
 
@@ -2217,6 +2285,9 @@ static const LibrarySource* LuiSources(size_t& n)
         std::vector<std::string> taken;
         for (const LibrarySource& b : s) taken.push_back(b.id);
         LuiAddonsLoad(taken);
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        LuiLoadBundledSteam(taken);
+#endif
         for (int k = 0; k < g_luiAddonN; ++k) s.push_back(kLuiAddonMake[k]());
     }
     n = s.size();
@@ -2268,7 +2339,7 @@ static std::wstring LuiServiceFile(const std::string& service, const wchar_t* fi
 
 static std::wstring LuiServiceLabel(const std::string& service)
 {
-    if (service == "steam-runtime") return L"Steam";
+    if (service == "steam-runtime") return L"Steam runtime";
     return std::wstring(service.begin(), service.end());
 }
 
@@ -2376,12 +2447,8 @@ static std::wstring LauncherAddonsSignIn()
         g_luiAddonAcquiring = false;
         label[127] = 0;
         Diag("ADDON " + a.pkg + " signIn -> " + std::to_string(ok) + " in " +
-             std::to_string(GetTickCount() - t0) + " ms label='" + LuiNarrow(label) + "'");
-        // ...and that line is the measured reason gh_crash.h exists: the account
-        // name is in the diag we would upload. The scrub already kills it by
-        // SHAPE (quoted text never survives), but tell it the string too, so a
-        // label that turns up somewhere unquoted later is still removed. Every
-        // add-on's label, not just the one that becomes the header.
+             std::to_string(GetTickCount() - t0) + " ms");
+        // Register all account labels with the scrubber before displaying any of them.
         if (label[0]) ghcrash::AddSensitive(LuiNarrow(label));
         if (!signedIn && label[0]) header = label;
         if (ok) signedIn = true;
@@ -4078,6 +4145,7 @@ static void LuiShaderBakeStop()
 
 struct LuiPkgRow {
     std::string id, type, name, inst, repo; uint64_t instV = 0, repoV = 0;
+    bool bundled = false;    // built into the launcher, excluded from package mutations
     int addon = -1;          // g_luiAddons index of this package's loaded add-on when it can sign out
     std::wstring account;    // the account its saved sign-in belongs to (empty = none saved)
 };
@@ -4119,7 +4187,8 @@ static void LuiPkgFillRow(void* ctx, int index, GhUiRow& out)
     // "not in repository" named our data structure. What the row means to the
     // person reading it is that this one is on the console but is not on offer
     // any more -- so it stays installed, and there is nothing to update to.
-    if (r.repo.empty())            st = L"installed " + ghrepo::Widen(r.inst) + L" · no longer offered";
+    if (r.bundled)                 st = L"included with launcher";
+    else if (r.repo.empty())       st = L"installed " + ghrepo::Widen(r.inst) + L" · no longer offered";
     else if (r.inst.empty())       st = L"available " + ghrepo::Widen(r.repo);
     else if (r.repoV > r.instV)    st = L"update " + ghrepo::Widen(r.inst) + L" → " + ghrepo::Widen(r.repo);
     else                           st = L"installed " + ghrepo::Widen(r.inst);
@@ -4166,8 +4235,10 @@ static void LuiDrawPackages(const std::vector<LuiPkgRow>& rows, int sel, const s
     vm.emptyText.set(L"Nothing to install");
     vm.emptySub.set(L"Nothing is installed on this console, and there is nothing on offer yet.");
 
-    vm.chrome.addHint(GH_GLYPH_A, L"Install / update");
-    vm.chrome.addHint(GH_GLYPH_X, L"Remove");
+    if (!(sel >= 0 && sel < total && rows[sel].bundled)) {
+        vm.chrome.addHint(GH_GLYPH_A, L"Install / update");
+        vm.chrome.addHint(GH_GLYPH_X, L"Remove");
+    }
     vm.chrome.addHint(GH_GLYPH_Y, L"Refresh");
     if (ask.empty())
         vm.chrome.addHint(GH_GLYPH_LB, LuiSteamFastDownloadsSetting() ? L"Fast downloads: on" : L"Fast downloads: off");
@@ -4392,8 +4463,14 @@ static void LauncherPackages()
             LuiPkgRow r; r.id = p.id; r.type = p.type; r.inst = p.version; r.instV = p.ver;
             rows.push_back(r);
         }
+        for (int k = 0; k < g_luiAddonN; ++k) {
+            if (!g_luiAddons[k].bundled) continue;
+            LuiPkgRow r;
+            r.bundled = true; r.name = "Steam library"; r.addon = k;
+            rows.push_back(r);
+        }
         for (auto& r : rows) {   // #262: who is signed in, for the row and the Sign out button
-            r.addon = r.inst.empty() ? -1 : LuiAddonSignOutFor(r.id);
+            if (!r.bundled) r.addon = r.inst.empty() ? -1 : LuiAddonSignOutFor(r.id);
             if (r.addon < 0) continue;
             wchar_t acct[128] = {};
             const uint32_t n = g_luiAddons[r.addon].api.account(acct, 128);
@@ -4501,7 +4578,7 @@ static void LauncherPackages()
             // #262: the only place gh_cred.txt is ever deleted on purpose -- the user
             // pressed Menu on the add-on's row and then A on this prompt.
             if (pressed & XINPUT_GAMEPAD_A) {
-                const int k = LuiAddonSignOutFor(askRow.id);
+                const int k = askRow.addon;   // loaded add-on slots are fixed until restart
                 const int rc = k >= 0 ? g_luiAddons[k].api.signOut() : 0;
                 Diag("REPO page sign-out " + askRow.id + " (user confirmed) -> " + std::to_string(rc));
                 bad = !rc;
@@ -8044,7 +8121,7 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
             LauncherItem it; it.display = L"No games installed";
             it.kind = LauncherItem::kPlaceholder;
             it.guest = L"@@none";
-            it.sub = GhSteamRuntimeProvided() ? L"download or add a game on USB" : L"add a game on USB";
+            it.sub = LuiSteamSource() ? L"download or add a game on USB" : L"add a game on USB";
             all.push_back(it);
         }
         sel = 0; prev = 0xFFFF;

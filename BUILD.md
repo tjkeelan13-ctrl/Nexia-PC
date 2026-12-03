@@ -37,9 +37,9 @@ The script fetches Microsoft BuildTools, creates `resources.pri` from the staged
 
 ## Experimental Steam add-on
 
-Integration builds publish `Nexia-PC-Steam-addon-<version>-publisher` alongside the signed launcher. This artifact supplies the package publisher with `addon.dll`, its checksum, sources and notices. With the launcher SDK inputs present on Linux, run `toolchain/nexia/build-steam-addon.sh artifacts/steam-addon` for a local build. The script checks the pinned zlib source archive and the DLL's x64 format and `GhAddonInit` export.
+The `nexia/v1-integration` workflow stages the `steam-library` profile. Its signed MSIX includes the project's x64 Steam library add-on at `addons/steam/addon.dll`. A fresh install can open Steam's QR sign-in from the launcher. An existing verified Steam add-on takes precedence. The v0.1 staging workflow uses the `baseline` profile. To reproduce the experimental stage locally, add `--profile steam-library` to the Linux staging command above and `-ProfileName steam-library` to the Windows packaging command.
 
-The launcher's **Fast downloads** setting reduces progress redraws with the installed Steam add-on. To enable connection reuse too, the repository publisher must include the updated DLL in the signed Steam package. [Steam package publication](docs/steam/runtime-fetch.md#the-published-package-one-package-called-steam)
+The workflow also publishes the bundled DLL, its checksum, corresponding sources and notices in `Nexia-PC-Steam-addon-<version>-publisher`. The **Fast downloads** setting applies to the selected Steam provider. The bundled version supports connection reuse. Games requiring Valve's in-game runtime still use the Steam package under **Packages**. [Steam package publication](docs/steam/runtime-fetch.md#the-published-package-one-package-called-steam)
 
 ## Dependency provenance
 
