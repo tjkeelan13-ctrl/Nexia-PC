@@ -155,6 +155,22 @@ inline void Tile(const GhDashboardPageContext& vm, const GhMetroFrame& f, const 
         Stroke(GhUiInset(r,5.f*s,5.f*s),0xC7F55C,2.f*s);
     }
 }
+inline void Hint(float& x, const D2D1_RECT_F& bar, float fontScale, const wchar_t* key,
+                 const wchar_t* label, unsigned color, float labelWidth)
+{
+    const float y = (bar.top + bar.bottom) * .5f;
+    const float height = 33.f * fontScale;
+    const float width = wcslen(key) > 1 ? height * 2.7f : height;
+    const auto badge = D2D1::RectF(x, y - height * .5f, x + width, y + height * .5f);
+    if (auto* brush = Brush(color)) {
+        g_ghUi.dc->FillRoundedRectangle(D2D1::RoundedRect(badge, height * .48f, height * .48f), brush);
+    }
+    Text(key, Type::Hint, badge, white, DWRITE_TEXT_ALIGNMENT_CENTER);
+    x += width + 10.f * fontScale;
+    Text(label, Type::Hint, D2D1::RectF(x, bar.top, x + labelWidth * fontScale, bar.bottom), ink);
+    x += (labelWidth + 27.f) * fontScale;
+}
+
 inline void Page(const GhDashboardPageContext& vm)
 {
     const auto f = Frame();
@@ -191,20 +207,10 @@ inline void Page(const GhDashboardPageContext& vm)
     for (int i=0;i<board.count;++i) Tile(vm,f,board.tiles[i]);
 
     const auto bar = Rect(f.footer);
-    const float y = (bar.top+bar.bottom)*.5f;
-    float x=bar.left;
-    auto hint=[&](const wchar_t* key,const wchar_t* label,unsigned color,float width) {
-        const float cap = 33.f*fs, capW = wcslen(key)>1 ? cap*2.7f : cap;
-        const auto badge = D2D1::RectF(x,y-cap*.5f,x+capW,y+cap*.5f);
-        if(auto* b=Brush(color)) g_ghUi.dc->FillRoundedRectangle(D2D1::RoundedRect(badge,cap*.48f,cap*.48f),b);
-        Text(key,Type::Hint,badge,white,DWRITE_TEXT_ALIGNMENT_CENTER);
-        x+=capW+10.f*fs;
-        Text(label,Type::Hint,D2D1::RectF(x,bar.top,x+width*fs,bar.bottom),ink);
-        x+=(width+27.f)*fs;
-    };
-    hint(L"A",L"Select",0x197342,85);
-    hint(L"B",vm.metro->Hub()==GhMetroHub::Home ? L"Library" : L"Home",0x8E3F3E,110);
-    hint(L"LB/RB",L"Switch hub",0x395B70,165);
+    float x = bar.left;
+    Hint(x, bar, fs, L"A", L"Select", 0x197342, 85.f);
+    Hint(x, bar, fs, L"B", vm.metro->Hub() == GhMetroHub::Home ? L"Library" : L"Home", 0x8E3F3E, 110.f);
+    Hint(x, bar, fs, L"LB/RB", L"Switch hub", 0x395B70, 165.f);
 }
 inline GhDashboardAction Click(GhMetroMenu& menu,float x,float y)
 {
