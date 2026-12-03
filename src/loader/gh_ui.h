@@ -440,6 +440,7 @@ inline float g_ghUiPointerX = -1.f, g_ghUiPointerY = -1.f; // normalized CoreWin
 inline unsigned g_ghUiClickSerial = 0;
 inline float g_ghUiClickX = -1.f, g_ghUiClickY = -1.f;
 inline ghuimotion::Items g_ghUiMotionItems;
+inline ghuimotion::MenuEntrance g_ghUiMenuEntrance;
 inline int64_t g_ghUiMotionClockPin = -1; // deterministic WIC fixture time
 
 struct GhUiCanvasScope {
@@ -832,6 +833,27 @@ inline void GhUiShade(const D2D1_RECT_F& r, float alpha, float radius = 0.f)
     else                g_ghUi.dc->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius),
                                                         g_ghUi.brushDim.get());
     g_ghUi.brushDim->SetOpacity(1.f);
+}
+
+// Paint above the finished page. A fade across stationary controls keeps every
+// pointer and focus target usable from frame one. The existing scrim brush is
+// shared with the WIC preview; the short sweep needs no offscreen surface.
+inline void GhUiRevealMenu(ghuimotion::MenuPage page, unsigned detail = 0,
+                           D2D1_RECT_F area = GhUiScreen())
+{
+    if (!g_ghUiInteractive) return;
+    const uint64_t now = g_ghUiMotionClockPin >= 0 ? uint64_t(g_ghUiMotionClockPin) : GetTickCount64();
+    const float progress = g_ghUiMenuEntrance.Progress(page, detail, now, g_ghUiMotionEnabled);
+    if (progress >= 1.f) return;
+    constexpr int strips = 24;
+    const float width = GhUiW(area) / strips;
+    for (int i = 0; i < strips; ++i) {
+        const float alpha = ghuimotion::MenuShade(progress, (i + .5f) / strips);
+        if (alpha <= 0.f) continue;
+        const float left = std::round(area.left + width * i);
+        const float right = std::round(area.left + width * (i + 1));
+        GhUiShade(D2D1::RectF(left, area.top, right, area.bottom), alpha);
+    }
 }
 
 // The gloss trick upside down and in the scrim's colour: bands anchored on the

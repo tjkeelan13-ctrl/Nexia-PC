@@ -1194,7 +1194,11 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
         GhUiPageSettings({menu,options,GhThemeCurrent().name,L"100%",L""});
         return true;
     }
-    if (page == "dashboard-library") { GhUiPageGrid(MakePickerFixture(1)); return true; }
+    if (page == "dashboard-library") {
+        GhUiPageGrid(MakePickerFixture(1));
+        GhUiRevealMenu(ghuimotion::MenuPage::Library);
+        return true;
+    }
     if (page == "dashboard" || page == "dashboard-recent" || page == "dashboard-cover" ||
         page == "dashboard-transition" || page == "dashboard-games" || page == "dashboard-system") {
         const bool cover = page == "dashboard-cover";
@@ -1361,7 +1365,11 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     // is the longest of the four. Those are the two that can overflow.
     if (page == "onboard1") { GhUiPageMessage(GhOnbPageVM(0)); return true; }
     if (page == "onboard4") { GhUiPageMessage(GhOnbPageVM(GhOnbCount() - 1)); return true; }
-    if (page == "packages") { GhUiPageList(MakePackagesFixture()); return true; }
+    if (page == "packages") {
+        GhUiPageList(MakePackagesFixture());
+        GhUiRevealMenu(ghuimotion::MenuPage::Updates);
+        return true;
+    }
     if (page == "mods")     { GhUiPageList(MakeModsFixture()); return true; }
     if (page == "workshop") { GhUiPageList(MakeWorkshopFixture()); return true; }
     if (page == "progress") { GhUiPageProgress(MakeProgressFixture()); return true; }
@@ -1495,6 +1503,7 @@ int wmain(int argc, wchar_t** argv)
             // state using the same transition and geometry as the console.
             g_ghUiInteractive = true;
             g_ghUiMotionItems = {};
+            g_ghUiMenuEntrance = {};
             g_ghUiMotionClockPin = 0;
             PaintPage(p, t);
             g_ghUiMotionClockPin = focusMs;

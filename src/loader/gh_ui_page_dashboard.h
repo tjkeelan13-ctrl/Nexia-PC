@@ -220,6 +220,7 @@ inline void GhDashboardDrawConsoleCard(const D2D1_RECT_F& rect, bool focused,
 
 inline void GhUiPageDashboard(const GhDashboardPageContext& vm)
 {
+    if (g_ghUiInteractive) g_ghUiMenuEntrance = {};  // Home and System have their own cross-hub slide.
     if (vm.metro) { GhMetroPage(vm); return; }
     GhUiChrome chrome;
     chrome.title.set(GhDashboardLabelsFor(1, 0).title);
