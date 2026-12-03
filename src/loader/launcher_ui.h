@@ -5578,11 +5578,11 @@ static void LuiRestartForSteam(const std::wstring& guest)
     try {
         auto restart = CoreApplication::RequestRestartAsync(L"");
         const auto start = GetTickCount64();
-        while (restart.Status() == AsyncStatus::Started && GetTickCount64() - start < 8000) {
+        while (restart.Status() == winrt::Windows::Foundation::AsyncStatus::Started && GetTickCount64() - start < 8000) {
             if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
             Sleep(30);
         }
-        if (restart.Status() == AsyncStatus::Started) restart.Cancel();
+        if (restart.Status() == winrt::Windows::Foundation::AsyncStatus::Started) restart.Cancel();
     } catch (...) {}
     DeleteFileW(GhLaunchMarkerPath().c_str());
 }
