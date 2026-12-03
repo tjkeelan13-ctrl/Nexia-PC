@@ -433,34 +433,34 @@ EXPORTS
     SteamAPI_ISteamInventory_TradeItems=steam_stub
     SteamAPI_ISteamInventory_TransferItemQuantity=steam_stub
     SteamAPI_ISteamInventory_TriggerItemDrop=steam_stub
-    SteamAPI_ISteamMatchmakingPingResponse_ServerFailedToRespond=steam_stub
-    SteamAPI_ISteamMatchmakingPingResponse_ServerResponded=steam_stub
-    SteamAPI_ISteamMatchmakingPlayersResponse_AddPlayerToList=steam_stub
-    SteamAPI_ISteamMatchmakingPlayersResponse_PlayersFailedToRespond=steam_stub
-    SteamAPI_ISteamMatchmakingPlayersResponse_PlayersRefreshComplete=steam_stub
-    SteamAPI_ISteamMatchmakingRulesResponse_RulesFailedToRespond=steam_stub
-    SteamAPI_ISteamMatchmakingRulesResponse_RulesRefreshComplete=steam_stub
-    SteamAPI_ISteamMatchmakingRulesResponse_RulesResponded=steam_stub
-    SteamAPI_ISteamMatchmakingServerListResponse_RefreshComplete=steam_stub
-    SteamAPI_ISteamMatchmakingServerListResponse_ServerFailedToRespond=steam_stub
-    SteamAPI_ISteamMatchmakingServerListResponse_ServerResponded=steam_stub
-    SteamAPI_ISteamMatchmakingServers_CancelQuery=steam_stub
-    SteamAPI_ISteamMatchmakingServers_CancelServerQuery=steam_stub
-    SteamAPI_ISteamMatchmakingServers_GetServerCount=steam_stub
-    SteamAPI_ISteamMatchmakingServers_GetServerDetails=steam_stub
-    SteamAPI_ISteamMatchmakingServers_IsRefreshing=steam_stub
-    SteamAPI_ISteamMatchmakingServers_PingServer=steam_stub
-    SteamAPI_ISteamMatchmakingServers_PlayerDetails=steam_stub
-    SteamAPI_ISteamMatchmakingServers_RefreshQuery=steam_stub
-    SteamAPI_ISteamMatchmakingServers_RefreshServer=steam_stub
-    SteamAPI_ISteamMatchmakingServers_ReleaseRequest=steam_stub
-    SteamAPI_ISteamMatchmakingServers_RequestFavoritesServerList=steam_stub
-    SteamAPI_ISteamMatchmakingServers_RequestFriendsServerList=steam_stub
-    SteamAPI_ISteamMatchmakingServers_RequestHistoryServerList=steam_stub
-    SteamAPI_ISteamMatchmakingServers_RequestInternetServerList=steam_stub
-    SteamAPI_ISteamMatchmakingServers_RequestLANServerList=steam_stub
-    SteamAPI_ISteamMatchmakingServers_RequestSpectatorServerList=steam_stub
-    SteamAPI_ISteamMatchmakingServers_ServerRules=steam_stub
+    SteamAPI_ISteamMatchmakingPingResponse_ServerFailedToRespond
+    SteamAPI_ISteamMatchmakingPingResponse_ServerResponded
+    SteamAPI_ISteamMatchmakingPlayersResponse_AddPlayerToList
+    SteamAPI_ISteamMatchmakingPlayersResponse_PlayersFailedToRespond
+    SteamAPI_ISteamMatchmakingPlayersResponse_PlayersRefreshComplete
+    SteamAPI_ISteamMatchmakingRulesResponse_RulesFailedToRespond
+    SteamAPI_ISteamMatchmakingRulesResponse_RulesRefreshComplete
+    SteamAPI_ISteamMatchmakingRulesResponse_RulesResponded
+    SteamAPI_ISteamMatchmakingServerListResponse_RefreshComplete
+    SteamAPI_ISteamMatchmakingServerListResponse_ServerFailedToRespond
+    SteamAPI_ISteamMatchmakingServerListResponse_ServerResponded
+    SteamAPI_ISteamMatchmakingServers_CancelQuery
+    SteamAPI_ISteamMatchmakingServers_CancelServerQuery
+    SteamAPI_ISteamMatchmakingServers_GetServerCount
+    SteamAPI_ISteamMatchmakingServers_GetServerDetails
+    SteamAPI_ISteamMatchmakingServers_IsRefreshing
+    SteamAPI_ISteamMatchmakingServers_PingServer
+    SteamAPI_ISteamMatchmakingServers_PlayerDetails
+    SteamAPI_ISteamMatchmakingServers_RefreshQuery
+    SteamAPI_ISteamMatchmakingServers_RefreshServer
+    SteamAPI_ISteamMatchmakingServers_ReleaseRequest
+    SteamAPI_ISteamMatchmakingServers_RequestFavoritesServerList
+    SteamAPI_ISteamMatchmakingServers_RequestFriendsServerList
+    SteamAPI_ISteamMatchmakingServers_RequestHistoryServerList
+    SteamAPI_ISteamMatchmakingServers_RequestInternetServerList
+    SteamAPI_ISteamMatchmakingServers_RequestLANServerList
+    SteamAPI_ISteamMatchmakingServers_RequestSpectatorServerList
+    SteamAPI_ISteamMatchmakingServers_ServerRules
     SteamAPI_ISteamMatchmaking_AddFavoriteGame=steam_stub
     SteamAPI_ISteamMatchmaking_AddRequestLobbyListCompatibleMembersFilter=steam_stub
     SteamAPI_ISteamMatchmaking_AddRequestLobbyListDistanceFilter

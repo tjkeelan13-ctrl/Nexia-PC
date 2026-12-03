@@ -88,7 +88,6 @@ static char g_iface_timeline;
 // Steamworks.NET path never did; add sentinels for those.
 static char g_iface_applist;
 static char g_iface_gamesearch;
-static char g_iface_mmservers;
 static char g_iface_musicremote;
 static char g_iface_parental;
 
@@ -1678,7 +1677,8 @@ static void gh_native_pump() {
 // ---- Interface accessors -----
 // Steamworks.NET 2024 / SDK 1.60 versions. Return a non-null sentinel; the C#
 // wrapper stores this and passes it as the first arg to every flat-C method.
-__declspec(dllexport) void* SteamAPI_SteamClient_v021()               { return &g_iface_client; }
+__declspec(dllexport) void* SteamInternal_CreateInterface(const char* ver);
+__declspec(dllexport) void* SteamAPI_SteamClient_v021()               { return SteamInternal_CreateInterface("SteamClient021"); }
 __declspec(dllexport) void* SteamAPI_SteamUser_v023()                 { return &g_iface_user; }
 __declspec(dllexport) void* SteamAPI_SteamFriends_v017()              { return &g_iface_friends; }
 __declspec(dllexport) void* SteamAPI_SteamUtils_v010()                { return &g_iface_utils; }
@@ -1720,7 +1720,7 @@ __declspec(dllexport) void* SteamAPI_SteamRemotePlay_v002()          { return &g
 __declspec(dllexport) void* SteamAPI_SteamController_v008()           { return &g_iface_input; }
 __declspec(dllexport) void* SteamAPI_SteamAppList_v001()             { return &g_iface_applist; }
 __declspec(dllexport) void* SteamAPI_SteamGameSearch_v001()          { return &g_iface_gamesearch; }
-__declspec(dllexport) void* SteamAPI_SteamMatchmakingServers_v002()  { return &g_iface_mmservers; }
+#include "gh_steam_server_browser.h"
 __declspec(dllexport) void* SteamAPI_SteamMusicRemote_v001()         { return &g_iface_musicremote; }
 __declspec(dllexport) void* SteamAPI_SteamParentalSettings_v001()    { return &g_iface_parental; }
 // GameServer-side accessors: non-null sentinels (game only touches these if it
@@ -2011,6 +2011,11 @@ static bool gh_stub_build_vtbl() {
 // functions they do -- one source of truth for "what is true about this user".
 static void* gh_handwritten_iface(const char* prefix);
 
+static void* gh_client_directory(void*, HSteamUser, HSteamPipe, const char* version) {
+    if (gh_is_server_directory(version)) return SteamAPI_SteamMatchmakingServers_v002();
+    return nullptr;
+}
+
 static void* gh_stub_object(const char* name) {
     if (InterlockedCompareExchange(&g_stub_cs_init, 1, 0) == 0) {
         InitializeCriticalSection(&g_stub_cs);
@@ -2026,6 +2031,14 @@ static void* gh_stub_object(const char* name) {
             GhStubIface* o = &g_stub_obj[g_stub_obj_n];
             memset(o, 0, sizeof(*o));
             o->vtbl = g_stub_vtbl;
+            if (strcmp(name, "SteamClientWithDirectory") == 0) {
+                // Preserve the existing client lifetime and pipe/user handling.
+                // Only the public directory accessor is implemented on this facade.
+                static void* clientMethods[GH_STUB_SLOTS];
+                memcpy(clientMethods, g_stub_vtbl, sizeof(clientMethods));
+                clientMethods[GH_SC_GetISteamMatchmakingServers] = (void*)&gh_client_directory;
+                o->vtbl = clientMethods;
+            }
             o->name = name;
             o->idx  = (unsigned)g_stub_obj_n;
             ++g_stub_obj_n;
@@ -2044,7 +2057,7 @@ static const GhIfaceRoute kGhIfaceRoutes[] = {
     { "SteamUser",                            GH_SC_GetISteamUser,             true,  &g_iface_user },
     { "SteamFriends",                         GH_SC_GetISteamFriends,          true,  &g_iface_friends },
     { "SteamUtils",                           GH_SC_GetISteamUtils,            false, &g_iface_utils },
-    { "SteamMatchMakingServers",              GH_SC_GetISteamGenericInterface, true,  &g_iface_mmservers },
+    { "SteamMatchMakingServers",              GH_SC_GetISteamMatchmakingServers, true, nullptr },
     { "SteamMatchMaking",                     GH_SC_GetISteamMatchmaking,      true,  &g_iface_matchmaking },
     { "STEAMAPPS_INTERFACE_VERSION",          GH_SC_GetISteamApps,             true,  &g_iface_apps },
     { "STEAMREMOTESTORAGE_INTERFACE_VERSION", GH_SC_GetISteamGenericInterface, true,  &g_iface_remotestorage },
@@ -2286,6 +2299,7 @@ static void* gh_ugc_wrap(void* real, const char* ver) {
 // it did before this existed.
 static void* gh_iface_for_version(const char* ver) {
     if (!ver || !*ver) return &g_iface_client;
+    if (gh_is_server_directory(ver)) return SteamAPI_SteamMatchmakingServers_v002();
 
     gh_iface_cs_ensure();
     EnterCriticalSection(&g_gh_iface_cs);
@@ -2399,7 +2413,9 @@ __declspec(dllexport) void* SteamInternal_CreateInterface(const char* ver) {
         // a char is the wrong shape for a C++ caller here too -- give it an
         // object. Whether this game ever virtual-calls ISteamClient is exactly
         // what the STUBCALL lines will say.
-        void* o = gh_stub_object("SteamClient");
+        const bool knownDirectorySlot = ver && (!strcmp(ver, "SteamClient017") ||
+            !strcmp(ver, "SteamClient020") || !strcmp(ver, "SteamClient021"));
+        void* o = gh_stub_object(knownDirectorySlot ? "SteamClientWithDirectory" : "SteamClient");
         return o ? o : (void*)&g_iface_client;
     }
     return gh_iface_for_version(ver);
@@ -2436,8 +2452,14 @@ __declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamGameServer(void*, HSt
 __declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamFriends(void*, HSteamUser, HSteamPipe, const char*) { return &g_iface_friends; }
 __declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamUtils(void*, HSteamPipe, const char*) { return &g_iface_utils; }
 __declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamMatchmaking(void*, HSteamUser, HSteamPipe, const char*) { return &g_iface_matchmaking; }
-__declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamMatchmakingServers(void*, HSteamUser, HSteamPipe, const char*) { return &g_iface_matchmaking; }
-__declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamGenericInterface(void*, HSteamUser, HSteamPipe, const char*) { return &g_iface_client; }
+__declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamMatchmakingServers(void*, HSteamUser, HSteamPipe, const char* version) {
+    if (gh_is_server_directory(version)) return SteamAPI_SteamMatchmakingServers_v002();
+    return version && g_gh_engine_state == 2 ? gh_sc_get_iface(GH_SC_GetISteamMatchmakingServers, version, true) : nullptr;
+}
+__declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamGenericInterface(void*, HSteamUser, HSteamPipe, const char* version) {
+    if (gh_is_server_directory(version)) return SteamAPI_SteamMatchmakingServers_v002();
+    return &g_iface_client;
+}
 __declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamUserStats(void*, HSteamUser, HSteamPipe, const char*) { return &g_iface_stats; }
 __declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamGameServerStats(void*, HSteamUser, HSteamPipe, const char*) { return &g_iface_gsstats; }
 __declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamApps(void*, HSteamUser, HSteamPipe, const char*) { return &g_iface_apps; }
@@ -3119,7 +3141,7 @@ static void* const* const g_friends_obj = g_friends_vtbl;
 static bool gh_iface_is_our_obj(const void* p) {
     if (!p) return false;
     return p == (const void*)&g_apps_obj || p == (const void*)&g_user_obj
-        || p == (const void*)&g_friends_obj || gh_stub_is_obj(p);
+        || p == (const void*)&g_friends_obj || p == gh_directory_proxy() || gh_stub_is_obj(p);
 }
 
 static void* gh_handwritten_iface(const char* prefix) {

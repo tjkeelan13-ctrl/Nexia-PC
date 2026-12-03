@@ -30,11 +30,19 @@ initialised", check for this first.
 | Boot path (`SteamAPI_Init`, `SteamAPI_RestartAppIfNecessary`, `SteamAPI_Shutdown`, `SteamAPI_IsSteamRunning`, ...) | Hand-written |
 | Interface accessors (`SteamUser`, `SteamFriends`, `SteamInternal_FindOrCreateUserInterface`, the versioned flat accessors) | Hand-written; both the Steamworks.NET and the Facepunch.Steamworks call patterns are covered |
 | Flat C API for User, Friends, Utils, Apps, UserStats, Matchmaking, NetworkingSockets, Input, UGC | Hand-written wrappers for the calls games have needed |
+| x64 multiplayer server browser | Version 002 passes list filters, recipients, request handles, results, refreshes and cancellations to the signed-in client's server directory. Internet and LAN discovery use their respective Steam methods. |
 | Callbacks (`SteamAPI_RunCallbacks`, `SteamAPI_ManualDispatch_*`, register/unregister) | Hand-written, see below |
 | Everything else in the export table | Aliased in `steam_api64.def` to one stub that returns zero |
 
 Zero is "no", "none", "invalid handle" or "unavailable" for nearly every call in this API, which is why a
 single zero stub is a safe default.
+
+The server directory uses a different interface from lobby matchmaking. If a game
+asks for the directory before the Steam session is available, it receives a callable
+object. A later request can use the connected session. Nexia neither stores a
+server catalog nor supplies synthetic results. The Windows fixture uses an
+in-process directory to test the bridge. Discovery and joining from Garry's Mod
+on Xbox still need separate hardware results. [Public interface order](https://github.com/SteamRE/open-steamworks/blob/master/Open%20Steamworks/ISteamMatchmakingServers002.h)
 
 **App id.** `gh_resolve_appid` reads the `SteamAppId` / `SteamGameId` environment variables, then
 `steam_appid.txt` in the game folder. The loader sets the environment variables for the picked title.
