@@ -42,8 +42,17 @@ static int CheckThreadScope(void*)
     return 0;
 }
 
-int main()
+int wmain(int argc, wchar_t** argv)
 {
+    if (argc > 1) {
+        HMODULE probe = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        assert(probe);
+        const auto create = reinterpret_cast<HGLRC(WINAPI*)(HDC)>(GetProcAddress(probe, "wglCreateContext"));
+        const auto take = reinterpret_cast<BOOL(WINAPI*)()>(GetProcAddress(probe, "NexiaTakeFailedGlContext"));
+        assert(create && take && !take());
+        assert(!create(nullptr) && take() && !take());
+        FreeLibrary(probe);
+    }
     assert(ghentry::ReadComponent(L"C:/Games/LIBCOCOS2D.DLL") == Reason::ReadGameEngine);
     assert(ghentry::ReadComponent(L"X:\\library\\fmod.dll") == Reason::ReadAudioLibrary);
     assert(ghentry::ReadComponent(L"opengl32.dll") == Reason::ReadGraphicsLibrary);

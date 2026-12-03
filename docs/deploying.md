@@ -83,7 +83,7 @@ The `wdp.py` client (in `$GH_TOOLS`, not in the repository) wraps these as `inst
 The second half of `toolchain/iterate-launcher.sh <new> <old>` does this:
 
 1. Stops the running Launcher and waits 15 seconds for the package to settle.
-2. Uploads `artifacts/GreenhouseLauncher.signed.msix`.
+2. Uploads `artifacts/Nexia-PC.signed.msix`.
 3. Polls the package list (up to 10 minutes) until the new PFN is registered **to a
    real user**, not only to `DefaultAccount`.
 4. Deletes the old diagnostic log.

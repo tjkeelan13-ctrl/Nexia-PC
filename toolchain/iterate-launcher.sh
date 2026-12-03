@@ -103,7 +103,7 @@ SDK="$GH/toolchain/xwin-sdk"; SDKVER=10.0.26100
 PATHMAP=("/clang:-ffile-prefix-map=$GH/=./")
 FAM="Greenhouse.Launcher_mgw46vk3ppz9w"
 [ -z "${GH_NO_STEAM:-}" ] || { echo "GH_NO_STEAM is retired (#261): every build is the no-Steam package; Steam is the add-on"; exit 1; }
-MSIX="GreenhouseLauncher"
+MSIX="Nexia-PC"
 SRC="${3:-$GH/src/loader/guest_loader.cpp}"
 # winhttp/bcrypt: the package repository client (gh_repo.h).
 EXTRALIBS="${EXTRALIBS:-d3d11.lib d3d12.lib dxgi.lib ws2_32.lib d2d1.lib dwrite.lib gdi32.lib user32.lib windowscodecs.lib winhttp.lib bcrypt.lib}"

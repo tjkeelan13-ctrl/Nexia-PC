@@ -25,7 +25,7 @@ project and no Windows build machine in the normal loop.
 | Guest-side shim DLLs (`steam_api64.dll` inert shim, `opengl32.dll`, `ghwmm.dll`, `ghtls0..15.dll`, a TBS stub) | `corpus/shims/` | `toolchain/iterate-launcher.sh`, `toolchain/build-shims.sh` |
 | 32-bit system DLLs for x86 guests (`msvcrt`, UCRT forwarders) | `corpus/x86sys/msvcrt/`, `corpus/x86sys/ucrt/` | their own `build.sh`, called by `iterate-launcher.sh` |
 | Add-on DLLs (`addon.dll`) | `corpus/addons/` | `toolchain/build-addon.sh` |
-| `GreenhouseLauncher.signed.msix` | the stage directory | `toolchain/iterate-launcher.sh` |
+| `Nexia-PC.signed.msix` | the stage directory | `toolchain/iterate-launcher.sh` |
 | BoxedWine JIT objects (optional, research build only) | `toolchain/boxedwine` + `toolchain/boxedwine.patch` | `toolchain/build_bwjit.sh` |
 
 The executable is still called `p0_spike_host.exe` for historical reasons. It is the
@@ -216,10 +216,10 @@ What the script does, in order:
    settings seed (`corpus/seed/GhostOfTsushima/hive.txt`) and
    `corpus/web/console.html`. With `GH_BUNDLE_FIRSTPARTY=1` it also packs the shader
    corpus from `corpus/redist/ghlo/` with `ghpkg.py bundle`.
-8. Packs with `toolchain/bin/makemsix pack -d <stage> -p artifacts/GreenhouseLauncher.msix`
+8. Packs with `toolchain/bin/makemsix pack -d <stage> -p artifacts/Nexia-PC.msix`
    (see [Building makemsix](#building-makemsix)).
 9. Signs with `osslsigncode`, using `toolchain/signing/greenhouse.pfx` and
-   `GH_PFX_PASS`, to `artifacts/GreenhouseLauncher.signed.msix`.
+   `GH_PFX_PASS`, to `artifacts/Nexia-PC.signed.msix`.
 10. Unless `GH_PACK_ONLY=1`: deploys and launches.
 
 For a fast syntax/type check that produces nothing, use

@@ -10,6 +10,8 @@ The baseline uses the upstream x64 UWP launcher package, with both guest archite
 
 The experimental package appears as **Nexia PC** in the Xbox app list. Its tile, phone management page and launcher use the Nexia PC name across themes.
 
+In Xbox Device Portal, choose **Development** if the package installer asks for a deploy drive. Install the MSIX as an in-place update in Developer Mode. The filename starts with `Nexia-PC`. Developer tools may still show the existing package identity `Greenhouse.Launcher`. Selecting the package drive does not move the Steam library. Nexia stores game downloads on the development volume. An update keeps the saved Steam sign-in in app-local storage. Uninstalling the app deletes that storage and can require QR sign-in again. [Deployment and storage](docs/deploying.md#update-do-not-uninstall) · [Xbox Developer Mode FAQ](https://learn.microsoft.com/en-us/windows/uwp/xbox-apps/frequently-asked-questions)
+
 Each run signs with a fresh 90-day certificate whose subject matches the inherited manifest publisher, `CN=Greenhouse`. The private key stays in the runner's current-user certificate store until cleanup. The certificate is for local Developer Mode testing. The inherited package identity means the test package can target an existing Greenhouse installation. Use a test console or back up its app data and confirm your deployment plan before updating. The build version must be higher than the installed version for an in-place update. Certificate trust and update behavior on Xbox still need verification.
 
 To configure the upstream fetch remote in a new clone, run `git remote add upstream https://github.com/eanjohnson/greenhouse.git` followed by `git fetch upstream`.

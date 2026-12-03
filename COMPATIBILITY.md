@@ -146,6 +146,8 @@ diagnostic evidence.
 | Build and trigger | Unspecified. The legacy screen did not distinguish a clean exit, an error exit, or an unidentified termination. |
 | Follow-up on Nexia PC 0.1.2.11 | The player saw “Game stopped during execution.” An opt-in report reached guest execution on the native x86 path and recorded a runtime failure without an exit code, exception code or missing-API flag. The specific stop and its relationship to the earlier keyboard settings crash are unknown. |
 
+On 0.1.2.13 a native x86 report confirmed that the game called a missing import during execution. This build did not report its name. The player also saw Nexia PC close after Half-Life failed. There is no separate host exception in the inbox to identify that cause.
+
 [HL-004](KNOWN_ISSUES.md#hl-004--half-life-session-ended)
 
 ## Geometry Dash launch report
@@ -157,7 +159,13 @@ diagnostic evidence.
 | Build and logs | Opt-in report from 0.1.2.11. The x64 guest reached execution and recorded access violation `0xC0000005`. No presented frame, exit code or missing API indicator was recorded. |
 | Evidence | User-reported launch failure with a matching structured report. The failing instruction, dependency and game version are unknown. Independent Series X reproduction is pending. |
 
+On 0.1.2.13 two opt-in sessions recorded matching x64 read access violations during guest execution. Neither reported a missing API or identified the instruction as inside the main game image. A third session was interrupted without an exit record. The Steam listing requires OpenGL 2.0. The package ships a probe DLL that declines OpenGL context creation. This is a known graphics gap. The reports do not establish which module faulted, whether the game reached context creation, or whether the install was incomplete. [Steam system requirements](https://store.steampowered.com/app/322170/Geometry_Dash/) · [Renderer support](docs/architecture/graphics.md)
+
 [NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
+
+## CastleMiner Z
+
+The player reports that a separate CastleMiner Z port ran on their Xbox. The Windows Steam release has no Nexia PC hardware result yet.
 
 ## Series X smoke test
 
