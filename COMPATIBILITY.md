@@ -187,6 +187,8 @@ On 0.1.2.21, the x64 launch reached the call to the game's entry point and recor
 
 Two 0.1.2.24 Geometry Dash reports reached the x64 guest's entry point before recording `0xC0000005` at an instruction in a game-engine module. Neither recorded a presented frame. The private reports identify a component category only. They contain no precise function or evidence identifying a graphics, input or installation cause.
 
+The player subsequently reported a startup crash and a second attempt that stopped on saved-account sign-in after runtime repair. The private inbox has no later Geometry Dash record that can be matched to those two attempts. The installed build is unknown.
+
 [NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
 
 ## CastleMiner Z

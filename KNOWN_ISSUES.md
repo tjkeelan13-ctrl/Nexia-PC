@@ -246,6 +246,8 @@ Private 0.1.2.18 and 0.1.2.21 reports recorded native x86 exit code 3 after a fr
 
 Two subsequent Half-Life reports from 0.1.2.24 captured `steam_setup_cache_contents` before game launch. The runtime's primary and repair directories failed the loader's contents check. The inbox intentionally omits their file names.
 
+A player also reported that after reinstalling the runtime, Geometry Dash stayed on “Signing in with the saved Steam account.” There is no matching build-specific account failure in the inbox. Keep this pre-launch stall separate from the game's recorded x64 exception. The other two games have no new hardware result for this run.
+
 ## NXP-GD-001
 
 **Open · Launch blocker.** Geometry Dash closed at startup on Series X. An opt-in 0.1.2.11 report identified an x64 access violation during guest execution (`0xC0000005`). The launcher had not recorded a presented frame. No missing API indicator or exit code was present. The report alone cannot identify the faulting component.
