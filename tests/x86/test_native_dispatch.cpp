@@ -7,6 +7,7 @@
 #include "x86/gh_x86_file_commit.h"
 #include <cassert>
 #include <cstdio>
+#include "x86/gh_x86_keyboard.h"
 #include <filesystem>
 #include <fstream>
 
@@ -82,6 +83,81 @@ static bool CheckPackagedCrt(const std::filesystem::path& directory, const std::
     return true;
 }
 
+// Model a slim USER32 that provides scan-code translation but no key-name
+// exports. A second resolver supplies a layout-aware query and a wide label.
+static UINT WINAPI FixtureMapKey(UINT code, UINT mode)
+{
+    if (mode == 0 && code == 'W') return 0x11;
+    if (mode == 2 && code == 'W') return 'W';
+    if (mode == 3 && code == 0x11) return 'W';
+    if (mode == 3 && code == 0x48) return VK_UP;
+    if (mode == 3 && code == 0xe048) return VK_UP;
+    if (mode == 3 && code == 0xe01d) return VK_RCONTROL;
+    return 0;
+}
+
+static UINT WINAPI FixtureMapLayout(UINT code, UINT mode, HKL layout)
+{
+    return code == 0x11 && mode == 3 && (uintptr_t)layout == 0x04090409 ? 'W' : 0;
+}
+
+static int WINAPI FixtureWideName(LONG, wchar_t* out, int capacity)
+{
+    const wchar_t label[] = L"Local";
+    const int n = (std::min)(5, capacity - 1);
+    std::copy_n(label, n, out);
+    out[n] = 0;
+    return n;
+}
+
+static void* SlimKeyboard(const char*, const char* name)
+{
+    return strcmp(name, "MapVirtualKeyW") == 0 ? reinterpret_cast<void*>(&FixtureMapKey) : nullptr;
+}
+
+static void* LayoutKeyboard(const char* dll, const char* name)
+{
+    if (strcmp(name, "MapVirtualKeyExW") == 0) return reinterpret_cast<void*>(&FixtureMapLayout);
+    if (strcmp(name, "GetKeyNameTextW") == 0) return reinterpret_cast<void*>(&FixtureWideName);
+    return SlimKeyboard(dll, name);
+}
+
+static void CheckGuestKeys(ghx86::Machine& machine)
+{
+    ghx86::KeyboardBeds<SlimKeyboard>::Register(machine.registry);
+    auto* page = static_cast<char*>(ghx86::low_reserve(4096));
+    assert(page && VirtualAlloc(page, 4096, MEM_COMMIT, PAGE_READWRITE));
+    const auto out = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(page));
+    auto call = [&](const char* name, std::initializer_list<uint32_t> args) {
+        const auto* fn = machine.registry.find("user32.dll", name);
+        assert(fn && fn->stack_bytes == args.size() * sizeof(uint32_t));
+        return fn->invoke(machine, args.begin());
+    };
+    assert(call("MapVirtualKeyA", {'W', 0}) == 0x11);
+    assert(call("MapVirtualKeyA", {'W', 2}) == 'W');
+    assert(call("MapVirtualKeyW", {0xe048, 3}) == VK_UP);
+    assert(call("MapVirtualKeyExA", {0x11, 3, 0}) == 'W');
+    assert(call("MapVirtualKeyExW", {0x11, 3, 0}) == 'W');
+    assert(call("GetKeyNameTextA", {0x00110000, out, 16}) == 1 && !strcmp(page, "W"));
+    assert(call("GetKeyNameTextA", {0x00480000, out, 16}) == 5 && !strcmp(page, "Num 8"));
+    assert(call("GetKeyNameTextW", {0x01480000, out, 16}) == 2 && !wcscmp((wchar_t*)page, L"Up"));
+    assert(call("GetKeyNameTextA", {0x011d0000, out, 16}) == 10 && !strcmp(page, "Right Ctrl"));
+    memset(page, 0x55, 16);
+    assert(call("GetKeyNameTextA", {0x031d0000, out, 3}) == 2 && !strcmp(page, "Ct") && page[3] == 0x55);
+    assert(call("GetKeyNameTextA", {0x00110000, out, 1}) == 0 && !page[0]);
+    page[0] = 'X';
+    assert(call("GetKeyNameTextA", {0x00110000, out, 0}) == 0 && page[0] == 'X');
+    assert(call("GetKeyNameTextW", {0x00110000, 0, 1}) == 0);
+    assert(call("GetKeyNameTextA", {0, out, 16}) == 0 && !page[0]);
+    // On a fuller host, prefer the caller's layout and the system's own name.
+    using Localized = ghx86::KeyboardBeds<LayoutKeyboard>;
+    assert(Localized::Map(0x11, 3, (HKL)(uintptr_t)0x04090409, true, true) == 'W');
+    assert(Localized::Map(0x11, 3, nullptr, true, false) == 0);
+    memset(page, '!', 16);
+    assert(Localized::AnsiName(0x00110000, page, 4) == 3 && !strcmp(page, "Loc") && page[4] == '!');
+    VirtualFree(page, 0, MEM_RELEASE);
+}
+
 static std::filesystem::path fixtureRoot;
 static std::wstring FixtureFile(const wchar_t* guest)
 {
@@ -149,6 +225,7 @@ int wmain(int argc, wchar_t** argv)
 {
     ghx86::Machine machine;
     CheckGuestConfigCommit(machine);
+    CheckGuestKeys(machine);
     auto reason = ghx86::Machine::CallFailure::PointerWidth;
     assert(!machine.dispatch_hostcall(&reason) && reason == ghx86::Machine::CallFailure::Frame);
     machine.thunks.emplace_back();
@@ -192,5 +269,5 @@ int wmain(int argc, wchar_t** argv)
     assert(machine.export_addr(forwarder, "Bad", 0) == 0);
     assert(machine.export_addr(forwarder, "Mixed", 0) == 0);
     if (argc > 1 && (argc != 3 || !CheckPackagedCrt(argv[1], argv[2]))) return 1;
-    puts("native dispatch classifications, guest ordinal resolution and atomic configuration overwrites passed");
+    puts("native dispatch, ordinal resolution, keyboard query ABI and atomic configuration overwrites passed");
 }

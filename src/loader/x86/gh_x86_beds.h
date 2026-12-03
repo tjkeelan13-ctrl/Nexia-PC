@@ -42,6 +42,7 @@
 
 #include "gh_x86_win.h"
 #include "gh_x86_file_commit.h"
+#include "gh_x86_keyboard.h"
 // The COM boundary. Included here rather than beside the run loop so that the
 // D3D entry points register alongside every other bed -- and so that they
 // register BEFORE the generated forward table, whose dynamically-resolved
@@ -2806,26 +2807,12 @@ inline void RegisterSourceGapBeds(ThunkRegistry& R)
     // filtering in the SDK headers does not declare them, and GH_X86_FWD_DYN
     // needs a declaration for decltype. dyn_resolve by string does not, which
     // is why several of these are hand beds over a call that is in fact present
-    // on the console -- the same shape as the MapVirtualKeyExA bed below.
+    // on the console, including the active-layout scan-code mapping.
     //
     // Pop sizes are written out rather than static_assert'ed for the same
     // reason: the function the assert would measure is not declared here.
 
-    // SDL2 builds its scancode table with this (WIN_UpdateKeymap), and with an
-    // empty table every WM_KEYDOWN becomes SDLK_UNKNOWN -- so the pad, which
-    // reaches the guest as keys, would press nothing. The console's user32 does
-    // export it; only the header hides it.
-    GH_X86_BED(R, "user32.dll", "MapVirtualKeyW", 8,            // (uCode, uMapType)
-        [](Machine&, const uint32_t* a) -> uint64_t {
-            using Fn = UINT (WINAPI*)(UINT, UINT);
-            static Fn p = (Fn)dyn_resolve("user32.dll", "MapVirtualKeyW");
-            static bool warned = false;
-            if (!p) {
-                if (!warned) { warned = true; log("X86 MapVirtualKeyW: absent, keymap will be empty"); }
-                return 0;
-            }
-            return (uint32_t)p(a[0], a[1]);
-        });
+    KeyboardBeds<dyn_resolve>::Register(R);
 
     // CharLowerW has two signatures in one: a pointer when the high word is
     // set, and a single character packed into the low word when it is not.
@@ -7109,16 +7096,6 @@ inline void RegisterStdBeds(Machine& m)
         [](Machine&, const uint32_t*) -> uint64_t { return 0; });      // FALSE: no proxy configured
 
     // -- odds and ends the guest asked for by name --------------------------
-    GH_X86_BED(R, "user32.dll", "MapVirtualKeyExA", 12,
-        [](Machine&, const uint32_t* a) -> uint64_t {
-            // The slim Xbox user32 has no ...ExA. The wide, non-Ex form is
-            // present and means the same thing for the default keyboard layout,
-            // which is the only layout this console has.
-            using Fn = UINT (WINAPI*)(UINT, UINT);
-            static Fn p = (Fn)dyn_resolve("user32.dll", "MapVirtualKeyW");
-            return p ? (uint32_t)p(a[0], a[1]) : 0;
-        });
-
     // SHGetFolderPathW is how a Unity player decides where persistentDataPath
     // goes. Answering with the guest's own directory keeps every write inside
     // the tree the loader's VFS already governs, rather than somewhere the app
