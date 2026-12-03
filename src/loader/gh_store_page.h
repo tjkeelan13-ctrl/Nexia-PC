@@ -26,6 +26,7 @@ struct LuiTitleView {
     std::shared_ptr<LuiTransferJob> transfer;
     GhTitleTransfer tray;
     ULONGLONG nextTransferRefresh = 0;
+    ghdownload::ProgressFrame lastFrame;
     std::wstring transferAction, transferNote;
     bool canStop = false;
 
@@ -39,7 +40,16 @@ struct LuiTitleView {
     }
     void UpdateTransfer(GhUiModalVM& vm) {
         const auto now = GetTickCount64();
-        if (now >= nextTransferRefresh) {
+        const auto frame = LuiDisplayTransfer(transfer, now);
+        const int percent = static_cast<int>(frame.percent);
+        tray.percent = static_cast<float>(frame.percent);
+        if (!nextTransferRefresh || percent != static_cast<int>(lastFrame.percent) ||
+            frame.files != lastFrame.files || frame.total != lastFrame.total) {
+            tray.amount = std::to_wstring(percent) + L"%";
+            if (frame.total) tray.amount += L"  ·  " + std::to_wstring(frame.files) + L"/" +
+                                           std::to_wstring(frame.total) + L" files";
+        }
+        if (now >= nextTransferRefresh || lastFrame.state != frame.state || lastFrame.stopping != frame.stopping) {
             const auto [state, p] = transfer->Read();
             using ghdownload::Result;
             const bool active = state == Result::Queued || state == Result::Running;
@@ -56,9 +66,7 @@ struct LuiTitleView {
             if (stopping) tray.phase = L"Stopping…";
             if (state == Result::Failed || state == Result::Stopped)
                 transferAction = p.verify ? L"Retry verification" : L"Resume install";
-            tray.percent = state == Result::Installed ? 100 : std::clamp(p.percent, 0, 99);
-            tray.amount = std::to_wstring(tray.percent) + L"%";
-            if (p.ftot > 0) tray.amount += L"  ·  " + std::to_wstring(p.fdone) + L"/" + std::to_wstring(p.ftot) + L" files";
+            if (state == Result::Running && !stopping && p.phase == L"done") tray.phase = L"Finishing install";
             const auto rates = active ? LuiTransferRates(p) : ghdownload::Speeds{true,0,0,0};
             const wchar_t* sample = p.hasTransferMetrics ? L"Measuring…" : L"Unavailable";
             wchar_t network[48]{};
@@ -78,6 +86,7 @@ struct LuiTitleView {
             }
             nextTransferRefresh = now + 125;
         }
+        lastFrame = frame;
         vm.hasChip = false;
         vm.choiceCount = vm.hintCount = 0;
         vm.addChoice(transferAction.c_str());
