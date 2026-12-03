@@ -130,7 +130,15 @@ try {
     # without copying it to the unsigned app's Dependencies folder.
     $nuget = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
     $retailVC = "${env:ProgramFiles(x86)}\Microsoft SDKs\Windows Kits\10\ExtensionSDKs\Microsoft.VCLibs\14.0\AppX\Retail\x64\Microsoft.VCLibs.x64.14.00.appx"
-    foreach ($fallback in @("$nuget\microsoft.ui.xaml\2.8.6\tools\AppX\x64\Release\Microsoft.UI.Xaml.2.8.appx", $retailVC)) {
+    $retailDesktopVC = "${env:ProgramFiles(x86)}\Microsoft SDKs\Windows Kits\10\ExtensionSDKs\Microsoft.VCLibs.Desktop\14.0\AppX\Retail\x64\Microsoft.VCLibs.x64.14.00.Desktop.appx"
+    $fallbacks = @(
+        "$nuget\microsoft.ui.xaml\2.8.6\tools\AppX\x64\Release\Microsoft.UI.Xaml.2.8.appx",
+        "$nuget\runtime.win10-x64.microsoft.net.native.compiler\2.2.12-rel-31116-00\tools\Runtime\x64\Microsoft.NET.Native.Runtime.2.2.appx",
+        "$nuget\runtime.win10-x64.microsoft.net.native.sharedlibrary\2.2.8-rel-31116-00\tools\SharedLibrary\ret\Native\Microsoft.NET.Native.Framework.2.2.appx",
+        $retailVC,
+        $retailDesktopVC
+    )
+    foreach ($fallback in $fallbacks) {
         if (Test-Path -LiteralPath $fallback -PathType Leaf) { $candidateFiles += Get-Item -LiteralPath $fallback }
     }
     $candidates = foreach ($file in $candidateFiles) {
@@ -146,12 +154,21 @@ try {
     while ($pending.Count) {
         $d = $pending.Dequeue()
         $name = [string]$d.Name
-        if ($name -cnotin @('Microsoft.UI.Xaml.2.8','Microsoft.NET.Native.Framework.2.2','Microsoft.NET.Native.Runtime.2.2','Microsoft.VCLibs.140.00')) { throw "Unreviewed research framework dependency: $name" }
+        if ($name -cnotin @('Microsoft.UI.Xaml.2.8','Microsoft.NET.Native.Framework.2.2','Microsoft.NET.Native.Runtime.2.2','Microsoft.VCLibs.140.00','Microsoft.VCLibs.140.00.UWPDesktop')) { throw "Unreviewed research framework dependency: $name" }
         $candidate = @($candidates | Where-Object {
             $_.Id.Name -ceq $name -and $_.Id.Publisher -ceq $msPublisher -and
             (!$d.Publisher -or $_.Id.Publisher -ceq $d.Publisher) -and ([version]$_.Id.Version -ge [version]$d.MinVersion)
         } | Sort-Object { [version]$_.Id.Version } -Descending) | Select-Object -First 1
+        if (!$candidate -and $name -ceq 'Microsoft.VCLibs.140.00.UWPDesktop' -and [version]$d.MinVersion -le [version]'14.0.33321.0') {
+            $desktopFile = "$work\Microsoft.VCLibs.x64.14.00.Desktop.appx"
+            Invoke-WebRequest 'https://download.microsoft.com/download/4/7/c/47c6134b-d61f-4024-83bd-b9c9ea951c25/Microsoft.VCLibs.x64.14.00.Desktop.appx' -OutFile $desktopFile
+            if ((Hash $desktopFile) -ne 'b56a9101f706f9d95f815f5b7fa6efbac972e86573d378b96a07cff5540c5961') { throw 'Desktop VC retail download differs from the pinned Microsoft package.' }
+            $m = (Read-Manifest $desktopFile).Package
+            if ($m.Properties.Framework -ne 'true' -or $m.Identity.Name -cne $name -or $m.Identity.Publisher -cne $msPublisher -or ($d.Publisher -and $d.Publisher -cne $msPublisher) -or $m.Identity.ProcessorArchitecture -ne 'x64' -or $m.Identity.Version -ne '14.0.33321.0') { throw 'Unexpected Microsoft Desktop VC retail identity.' }
+            $candidate = [pscustomobject]@{File=$desktopFile; Id=$m.Identity; Manifest=$m}
+        }
         if (!$candidate) { throw "Missing eligible signed framework: $name (minimum $($d.MinVersion))." }
+        if ($name -ceq 'Microsoft.VCLibs.140.00.UWPDesktop' -and @($candidate.Manifest.Dependencies.TargetDeviceFamily.Name) -notcontains 'Windows.Universal' -and @($candidate.Manifest.Dependencies.TargetDeviceFamily.Name) -notcontains 'Windows.Xbox') { throw "Framework $name has no compatible device family." }
         if ($included.ContainsKey($name)) { continue }
         & "$toolDir\signtool.exe" verify /pa $candidate.File
         $hash = Hash $candidate.File
