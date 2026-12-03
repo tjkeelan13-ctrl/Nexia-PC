@@ -1,0 +1,87 @@
+// Original dashboard illustrations shared by the native launcher and its preview host.
+#pragma once
+#include "gh_ui.h"
+
+enum class GhMetroGlyph {
+    Library, Installed, Recent, Play, Packages, Themes, Diagnostics,
+    Downloads, Settings, Profile, Home, Search, Manage
+};
+
+namespace ghmetroart {
+
+inline ID2D1Bitmap* Atlas()
+{
+    if (!g_ghUi.dc || g_ghUi.dashboardAtlasTried) return g_ghUi.dashboardAtlas.get();
+    g_ghUi.dashboardAtlasTried = true;
+    const int theme = GhThemeIndexOf("nexia-console");
+    if (theme < 0) return nullptr;
+    const auto path = GhThemeAssetDir(g_ghThemes[theme]) + L"dashboard-atlas.png";
+    GhCom<IWICImagingFactory> wic;
+    GhCom<IWICBitmapDecoder> decoder;
+    GhCom<IWICBitmapFrameDecode> frame;
+    GhCom<IWICFormatConverter> converter;
+    UINT width = 0, height = 0;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                __uuidof(IWICImagingFactory), (void**)wic.put())) ||
+        FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                    WICDecodeMetadataCacheOnDemand, decoder.put())) ||
+        FAILED(decoder->GetFrame(0, frame.put())) || FAILED(frame->GetSize(&width, &height)) ||
+        width != 1440 || height != 1482 || FAILED(wic->CreateFormatConverter(converter.put())) ||
+        FAILED(converter->Initialize(frame.get(), GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapDitherTypeNone, nullptr, 0.f, WICBitmapPaletteTypeCustom))) return nullptr;
+
+    // The atlas slices are in pixels. Explicit 96 DPI keeps them aligned even
+    // when the desktop or console uses a different presentation DPI.
+    const auto properties = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.f, 96.f);
+    g_ghUi.dc->CreateBitmapFromWicBitmap(converter.get(), &properties, g_ghUi.dashboardAtlas.put());
+    return g_ghUi.dashboardAtlas.get();
+}
+
+// Crop in source space so wide TV canvases and differently shaped feature tiles
+// retain circular rings and the intended proportions of the controller.
+inline void Cover(const D2D1_RECT_F& area, D2D1_RECT_F source, unsigned fallback)
+{
+    if (!g_ghUi.dc || GhUiW(area) <= 0 || GhUiH(area) <= 0) return;
+    if (auto* image = Atlas()) {
+        const float ratio = GhUiW(area) / GhUiH(area);
+        const float cropX = (std::max)(0.f, (GhUiW(source) - GhUiH(source) * ratio) * .5f);
+        const float cropY = (std::max)(0.f, (GhUiH(source) - GhUiW(source) / ratio) * .5f);
+        source.left += cropX;
+        source.right -= cropX;
+        source.top += cropY;
+        source.bottom -= cropY;
+        g_ghUi.dc->DrawBitmap(image, area, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, source);
+    } else {
+        GhCom<ID2D1SolidColorBrush> brush;
+        if (SUCCEEDED(g_ghUi.dc->CreateSolidColorBrush(D2D1::ColorF(fallback), brush.put())))
+            g_ghUi.dc->FillRectangle(area, brush.get());
+    }
+}
+
+} // namespace ghmetroart
+
+inline void GhMetroBackdrop(const D2D1_RECT_F& fullScreen)
+{
+    ghmetroart::Cover(fullScreen, D2D1::RectF(0, 0, 1440, 810), 0xc2e1eb);
+}
+
+inline void GhMetroFeatureArt(const D2D1_RECT_F& area, bool library = true)
+{
+    const float x = library ? 0.f : 720.f;
+    ghmetroart::Cover(area, D2D1::RectF(x, 810, x + 720, 1290), 0x233b4b);
+}
+
+inline void GhMetroTileGlyph(const D2D1_RECT_F& area, GhMetroGlyph kind, bool darkInk = false)
+{
+    const float side = (std::min)(GhUiW(area), GhUiH(area));
+    if (side <= 0.f) return;
+    if (auto* image = ghmetroart::Atlas()) {
+        const float x = 96.f * static_cast<unsigned>(kind);
+        const float y = darkInk ? 1386.f : 1290.f;
+        const float left = (area.left + area.right - side) * .5f;
+        const float top = (area.top + area.bottom - side) * .5f;
+        g_ghUi.dc->DrawBitmap(image, D2D1::RectF(left, top, left + side, top + side), 1.f,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1::RectF(x, y, x + 96, y + 96));
+    }
+}

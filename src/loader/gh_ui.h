@@ -69,6 +69,8 @@ struct GhUiState {
     GhCom<IDWriteTextFormat>      fmt[GH_TYPE_COUNT];
     GhCom<ID2D1LinearGradientBrush> gradBg;   // GH_BG_VGRADIENT (opaque stops only)
     GhCom<ID2D1Bitmap>            bgBitmap;    // GH_BG_IMAGE, decoded once per apply
+    GhCom<ID2D1Bitmap>            dashboardAtlas;  // lazily decoded once per dashboard target
+    bool                          dashboardAtlasTried = false;
     GhCom<ID2D1SolidColorBrush>   brushGloss;  // the gloss motif, stacked in bands
     GhCom<ID2D1SolidColorBrush>   brushDim;    // the scrim behind a modal
 
@@ -211,6 +213,8 @@ inline bool GhUiLoadThemeFont(const GhTheme& t)
 inline bool GhUiApply(const GhTheme& t)
 {
     if (!g_ghUi.dc || !g_ghUi.dw) return false;
+    g_ghUi.dashboardAtlas.reset();
+    g_ghUi.dashboardAtlasTried = false;
 
     for (int i = 0; i < GH_ROLE_COUNT; ++i) {
         g_ghUi.brush[i].reset();
