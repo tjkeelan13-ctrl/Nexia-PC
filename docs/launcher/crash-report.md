@@ -47,7 +47,7 @@ in the `STAGE=guest_done` block of `guest_loader.cpp`:
 
 | State | Set by |
 |---|---|
-| `g_guestCrashed` | The crash observer (unhandled fault on the guest worker thread, in image code); `CallGuestEntry` catching an exception out of the entry point (`STAGE=guest_seh`); the 32-bit track returning a reason that starts with `FAULT ` |
+| `g_guestCrashed` | The crash observer ending the guest worker, the x64 startup guard catching an exception that escaped the game (`STAGE=guest_seh`), or the 32-bit track reporting a fault |
 | `g_guestFailWhy` | A human-readable reason: the observer's fault line, a refused import, "not PE32+", and similar |
 | `g_guestExitCode` | The guest's exit code; `-999` is the loader's own "did not run" code |
 | `g_guestUserQuit` | The user quit from the in-game overlay |

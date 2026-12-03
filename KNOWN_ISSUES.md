@@ -223,11 +223,13 @@ result. The current classifier uses typed evidence from the current run.
 Native x86 exit publication now retains the winning thread’s exit code and
 fault type together. On 0.1.2.11 the player saw “Game stopped during execution.”
 The corresponding native x86 report reached guest execution and recorded a generic runtime failure.
-It carried no exit or exception code and did not flag a missing API. The exact native stop is still open.
+It carried no exit or exception code and did not flag a missing API. Later code distinguishes native setup, wait, dispatch and unreported-thread failures and gives the runner its own wait handle. The exact cause on Xbox is still open.
 
 ## NXP-GD-001
 
-**Open · Launch blocker.** The player reproduced the startup crash on Series X with 0.1.2.11. The private summary recorded an x64 access violation (`0xC0000005`) during guest execution and no missing-API flag. The faulting component and cause remain unknown. [Compatibility report](COMPATIBILITY.md#geometry-dash-launch-report)
+**Open · Launch blocker.** Geometry Dash closed at startup on Series X. An opt-in 0.1.2.11 report identified an x64 access violation during guest execution (`0xC0000005`). The launcher had not recorded a presented frame. No missing API indicator or exit code was present. The report alone cannot identify the faulting component.
+
+Source review found that the x64 first-chance observer could terminate the main guest thread before native DLL exception handlers ran. Guest-handled access violations now continue inside guarded startup and entry. The remaining terminal report distinguishes read, write and execute faults, including whether the faulting instruction was inside the mapped game executable. A new Series X run is needed to determine whether this changes the Geometry Dash failure. [Compatibility report](COMPATIBILITY.md#geometry-dash-launch-report)
 
 ## Hardware baseline test #001 follow-ups
 

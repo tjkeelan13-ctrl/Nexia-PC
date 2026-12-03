@@ -154,8 +154,8 @@ diagnostic evidence.
 |---|---|
 | Platform | Xbox Series X Developer Mode |
 | Launch | The game crashes immediately on launch. |
-| Follow-up on Nexia PC 0.1.2.11 | An opt-in report reached x64 guest execution and recorded an access violation (`0xC0000005`) without a missing-API flag. This build did not record the access type or the faulting component. |
-| Evidence | Player-tested on Series X. Independent hardware reproduction is pending. |
+| Build and logs | Opt-in report from 0.1.2.11. The x64 guest reached execution and recorded access violation `0xC0000005`. No presented frame, exit code or missing API indicator was recorded. |
+| Evidence | User-reported launch failure with a matching structured report. The failing instruction, dependency and game version are unknown. Independent Series X reproduction is pending. |
 
 [NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
 
