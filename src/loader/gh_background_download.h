@@ -28,6 +28,7 @@ struct Job {
     const bool fast;
     std::atomic<bool> stop{false};
     std::atomic<bool> metadataFinished{false};
+    std::atomic<bool> signedOut{false};
 
     Job(uint32_t id, bool fastDownloads, Progress initial)
         : app(id), fast(fastDownloads), progress(std::move(initial)) {}
@@ -71,16 +72,16 @@ public:
     bool Start(uint32_t app, bool fast, Progress initial, F acquire) {
         std::lock_guard lock(mutex);
         if (!app || (current && current->Running())) return false;
-        auto next = std::make_shared<Transfer>(app, fast, std::move(initial));
         try {
+            auto next = std::make_shared<Transfer>(app, fast, std::move(initial));
             std::thread([next, task=std::move(acquire)]() mutable {
                 bool ok = false;
                 try { ok = task(*next); } catch (...) {}
                 next->Finish(ok);
             }).detach();
+            current = std::move(next);
+            return true;
         } catch (...) { return false; }
-        current = std::move(next);
-        return true;
     }
 };
 } // namespace ghdownload
