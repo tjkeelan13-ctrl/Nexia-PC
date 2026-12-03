@@ -3650,7 +3650,8 @@ struct Machine {
 
     // Services one Status::HostCall. Guest stack on entry: [esp]=return address,
     // [esp+4...]=arguments.
-    bool dispatch_hostcall()
+    enum class CallFailure { Frame, MissingImport, PointerWidth };
+    bool dispatch_hostcall(CallFailure* failure = nullptr)
     {
         hostcalls++;
         // Scoped so every one of this function's many returns is covered.
@@ -3673,21 +3674,31 @@ struct Machine {
         } all_in(*this);
         uint32_t idx = (cpu.host_call_target - cpu.thunk_base) / kThunkStride;
         if (idx >= thunks.size()) {
+            if (failure) *failure = CallFailure::Frame;
             err = "thunk index out of range at " + hex(cpu.host_call_target);
             return false;
         }
         ThunkSlot& t = thunks[idx];
         if (!t.fn) {
+            if (failure) *failure = CallFailure::MissingImport;
             err = "unimplemented import " + t.dll + "!" + t.name;
             return false;
         }
 
         bool ok = true;
         uint32_t ret = cpu.read(cpu.gpr[REG_ESP], 4, ok);
-        if (!ok) { err = "bad stack on call to " + t.name; return false; }
+        if (!ok) {
+            if (failure) *failure = CallFailure::Frame;
+            err = "bad stack on call to " + t.name;
+            return false;
+        }
 
         uint8_t* argp = cpu.ptr(cpu.gpr[REG_ESP] + 4, 4);
-        if (!argp) { err = "bad argument area on call to " + t.name; return false; }
+        if (!argp) {
+            if (failure) *failure = CallFailure::Frame;
+            err = "bad argument area on call to " + t.name;
+            return false;
+        }
 
         hostcall_ret = ret;
         hostcall_esp = cpu.gpr[REG_ESP] + 4 + (t.fn->caller_cleans ? 0 : t.fn->stack_bytes);
@@ -3794,6 +3805,7 @@ struct Machine {
         if (t.fn->returns_pointer && r >= 0xFFFFFFFFFFFFFFF0ull) r = (uint32_t)r;
 
         if (t.fn->returns_pointer && (r >> 32) != 0) {
+            if (failure) *failure = CallFailure::PointerWidth;
             err = t.dll + "!" + t.name + " returned a host pointer " + hex(r) +
                   " above 4GB -- it must be a BED, not a FORWARD";
             log("X86 " + err);

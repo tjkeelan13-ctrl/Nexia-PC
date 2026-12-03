@@ -20,7 +20,9 @@ enum class Architecture : uint8_t { Unknown, X86Interpreter, X86Native, X64 };
 enum class Title : uint8_t { Other, HalfLife, GeometryDash };
 enum class Reason : uint8_t {
     None, TitleInitialization, UnreadableExecutable, InvalidExecutable, UnsupportedImage,
-    ImageAllocation, ImageMapping, RuntimeFailure, GuestException, MissingExitEvidence
+    ImageAllocation, ImageMapping, RuntimeFailure, GuestException, MissingExitEvidence,
+    NativeMissingImport, NativeCallFrame, NativePointerWidth, NativeThreadSetup, NativeWait, NativeUnreported,
+    AccessRead, AccessWrite, AccessExecute, MainImageAccessRead, MainImageAccessWrite, MainImageAccessExecute
 };
 
 inline constexpr auto OutcomeNames = std::to_array<std::string_view>({
@@ -40,6 +42,8 @@ inline constexpr auto TitleNames = std::to_array<std::string_view>({
 inline constexpr auto ReasonNames = std::to_array<std::string_view>({
     "none", "title_initialization", "unreadable_executable", "invalid_executable", "unsupported_image",
     "image_allocation", "image_mapping", "runtime_failure", "guest_exception", "missing_exit_evidence",
+    "native_missing_import", "native_call_frame", "native_pointer_width", "native_thread_setup", "native_wait", "native_unreported",
+    "access_read", "access_write", "access_execute", "main_image_access_read", "main_image_access_write", "main_image_access_execute",
 });
 
 template<class Enum, size_t N>
@@ -78,13 +82,19 @@ inline bool Recent(const Result& result, uint64_t now)
 
 inline Result Finish(Result result, bool userQuit, bool crashed, bool didExit, uint32_t code)
 {
+    const bool accessReason = result.reason >= Reason::AccessRead && result.reason <= Reason::MainImageAccessExecute;
+    if (!crashed) {
+        if (accessReason) result.reason = Reason::None;
+        result.exceptionCode = 0;
+    }
     if (userQuit) {
         result.outcome = Outcome::UserQuit;
         result.reason = Reason::None;
         result.exceptionCode = 0;
     } else if (crashed) {
         result.outcome = Outcome::Crash;
-        result.reason = Reason::GuestException;
+        if (!accessReason || result.exceptionCode != 0xc0000005u)
+            result.reason = Reason::GuestException;
     } else if (result.reason != Reason::None) {
         result.outcome = result.phase < Phase::GuestExecution ? Outcome::LaunchFailed : Outcome::RuntimeFailed;
     } else if (didExit) {
@@ -134,23 +144,26 @@ enum class NativeEnd : uint8_t { Unreported, Exit, Fault, RuntimeFailure };
 struct NativeResult {
     NativeEnd kind = NativeEnd::Unreported;
     uint32_t code = 0;
+    Reason reason = Reason::None;
 };
 
 class NativeExitSignal {
 public:
     void Reset() noexcept { packed.store(0); }
 
-    bool Request(NativeEnd kind, uint32_t code) noexcept
+    bool Request(NativeEnd kind, uint32_t code, Reason reason = Reason::None) noexcept
     {
         if (kind == NativeEnd::Unreported) return false;
         uint64_t previous = 0;
-        return packed.compare_exchange_strong(previous, (uint64_t(kind) << 32) | code);
+        const uint64_t next = (uint64_t(reason) << 40) | (uint64_t(kind) << 32) | code;
+        return packed.compare_exchange_strong(previous, next);
     }
 
     NativeResult Read() const noexcept
     {
         const auto value = packed.load();
-        return {static_cast<NativeEnd>(value >> 32), static_cast<uint32_t>(value)};
+        return {static_cast<NativeEnd>((value >> 32) & 0xff), static_cast<uint32_t>(value),
+                static_cast<Reason>(value >> 40)};
     }
 
     bool Requested() const noexcept { return packed.load() != 0; }

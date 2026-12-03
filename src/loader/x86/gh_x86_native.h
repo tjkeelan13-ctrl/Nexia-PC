@@ -274,9 +274,10 @@ inline NativeCtl* ctl_here()
     return (NativeCtl*)(uintptr_t)((uint32_t)(uintptr_t)NtCurrentTeb() + kCtlOffset);
 }
 
-inline void request_exit(uint32_t code, ghsession::NativeEnd kind = ghsession::NativeEnd::Exit)
+inline void request_exit(uint32_t code, ghsession::NativeEnd kind = ghsession::NativeEnd::Exit,
+                         ghsession::Reason reason = ghsession::Reason::None)
 {
-    const bool first = S.exitState.Request(kind, code);
+    const bool first = S.exitState.Request(kind, code, reason);
     if (first && S.exit_event) SetEvent(S.exit_event);
     t_abort = true;
     t_abort_code = code;
@@ -511,7 +512,7 @@ inline uint32_t host_dispatch(NativeCtl* c)
         if (fn->returns_pointer && (r >> 32)) {
             log(std::string("X86N ") + fn->dll + "!" + fn->name + " returned host pointer " + hex(r) +
                 " above 4GB -- it must be a BED");
-            request_exit(0xC0000005u, ghsession::NativeEnd::RuntimeFailure);
+            request_exit(0xC0000005u, ghsession::NativeEnd::RuntimeFailure, ghsession::Reason::NativePointerWidth);
             return abort_frames(c);
         }
         c->eax = (uint32_t)r;
@@ -531,14 +532,19 @@ inline uint32_t host_dispatch(NativeCtl* c)
     const uint32_t slot = m.cpu.thunk_base + idx * Machine::kThunkStride;
     m.cpu.eip = m.cpu.host_call_target = slot;
 
-    const bool ok = m.dispatch_hostcall();
+    Machine::CallFailure failure = Machine::CallFailure::Frame;
+    const bool ok = m.dispatch_hostcall(&failure);
     if (ok && idx < S.nslots && idx < m.thunks.size() && m.thunks[idx].fn &&
         !S.fns[idx].load(std::memory_order_relaxed))
         S.fns[idx].store(m.thunks[idx].fn, std::memory_order_release);
 
     if (!ok) {
         log("X86N host call failed on tid " + std::to_string(GetCurrentThreadId()) + ": " + m.err);
-        request_exit(0xC0000139u, ghsession::NativeEnd::RuntimeFailure);                   // STATUS_ENTRYPOINT_NOT_FOUND, the usual cause
+        ghsession::Reason reason = ghsession::Reason::NativeCallFrame;
+        if (failure == Machine::CallFailure::MissingImport) reason = ghsession::Reason::NativeMissingImport;
+        if (failure == Machine::CallFailure::PointerWidth) reason = ghsession::Reason::NativePointerWidth;
+        request_exit(failure == Machine::CallFailure::MissingImport ? 0xc0000139u : 0xc0000005u,
+                     ghsession::NativeEnd::RuntimeFailure, reason);
     } else if (m.exit_requested && !S.exitState.Requested()) {
         request_exit(m.exit_code);                   // a std bed asked for the process to end
     }
@@ -839,7 +845,7 @@ inline DWORD WINAPI NativeThreadProc(void* p)
         S.gil.lock();
         m.threads[(size_t)nt->idx].state = GuestThread::St::Done;
         S.gil.unlock();
-        if (nt->root) request_exit(0xC0000017u, ghsession::NativeEnd::RuntimeFailure);
+        if (nt->root) request_exit(0xC0000017u, ghsession::NativeEnd::RuntimeFailure, ghsession::Reason::NativeThreadSetup);
         return 0xC0000017u;
     }
     nt->teb32 = teb;
@@ -1822,8 +1828,17 @@ inline bool RunPe32Native(const std::vector<uint8_t>& file, uint32_t& result, st
     for (uint32_t i = 0; i < S.nslots && i < m.thunks.size(); ++i) S.fns[i] = m.thunks[i].fn;
     m.native_call = &native_call;
 
+    // A null wait handle or missing fault handler cannot support guest execution.
+    const auto threadSetupFailed = [&](const char* operation, DWORD error) {
+        if (completion) *completion = {ghsession::NativeEnd::RuntimeFailure, error, ghsession::Reason::NativeThreadSetup};
+        why = std::string(operation) + " failed err=" + std::to_string(error);
+        end_run(m);
+        return false;
+    };
     S.exit_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!S.exit_event) return threadSetupFailed("CreateEvent", GetLastError());
     S.veh = AddVectoredExceptionHandler(1, NativeVeh);
+    if (!S.veh) return threadSetupFailed("AddVectoredExceptionHandler", GetLastError());
     trace::start();
     log("X86N native runtime: gates " + hex(S.gates) + " slots " + std::to_string(S.nslots) +
         " teb band " + std::to_string(band) + " granules, stack " + hex(stack));
@@ -1835,18 +1850,25 @@ inline bool RunPe32Native(const std::vector<uint8_t>& file, uint32_t& result, st
     nt0->start = m.entry;
     nt0->root = true;
     DWORD tid = 0;
-    HANDLE h = CreateThread(nullptr, host_stack_bytes(), NativeThreadProc, nt0,
+    nt0->own = CreateThread(nullptr, host_stack_bytes(), NativeThreadProc, nt0,
                             CREATE_SUSPENDED | STACK_SIZE_PARAM_IS_A_RESERVATION, &tid);
-    if (!h) { why = "CreateThread failed err=" + std::to_string(GetLastError()); end_run(m); return false; }
-    DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &nt0->own, 0, FALSE,
-                    DUPLICATE_SAME_ACCESS);
+    if (!nt0->own) return threadSetupFailed("CreateThread", GetLastError());
+    HANDLE guestHandle = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), nt0->own, GetCurrentProcess(), &guestHandle, 0, FALSE,
+                         DUPLICATE_SAME_ACCESS))
+        return threadSetupFailed("DuplicateHandle", GetLastError());
     m.threads[0].id = tid;
-    m.threads[0].handle = G(h);
+    m.threads[0].handle = G(guestHandle);
     const ULONGLONG t0 = GetTickCount64();
+    if (ResumeThread(nt0->own) == DWORD(-1)) {
+        const DWORD error = GetLastError();
+        CloseHandle(guestHandle);
+        return threadSetupFailed("ResumeThread", error);
+    }
     if (onExecution) onExecution();
-    ResumeThread(h);
 
-    HANDLE w[2] = { S.exit_event, h };
+    // The guest may close and recycle its own handle while this wait is pending.
+    HANDLE w[2] = { S.exit_event, nt0->own };
     DWORD r;
     for (;;) {
         DWORD slice = timeout_ms;
@@ -1860,13 +1882,14 @@ inline bool RunPe32Native(const std::vector<uint8_t>& file, uint32_t& result, st
         if (r != WAIT_TIMEOUT || !S.sample_ms) break;
         sample_threads(m, GetTickCount64() - t0);
     }
-    if (r == WAIT_TIMEOUT) {
-        why = "guest still running after " + std::to_string(timeout_ms) + " ms";
-        S.exitState.Request(ghsession::NativeEnd::RuntimeFailure, WAIT_TIMEOUT);
-        end_run(m);
-        return false;
+    if (r != WAIT_OBJECT_0 && r != WAIT_OBJECT_0 + 1) {
+        const DWORD error = r == WAIT_FAILED ? GetLastError() : r;
+        if (S.exitState.Request(ghsession::NativeEnd::RuntimeFailure, error, ghsession::Reason::NativeWait))
+            why = r == WAIT_TIMEOUT ? "guest still running after " + std::to_string(timeout_ms) + " ms"
+                                    : "native guest wait failed err=" + std::to_string(error);
     }
-    const auto stopped = S.exitState.Read();
+    auto stopped = S.exitState.Read();
+    if (stopped.kind == ghsession::NativeEnd::Unreported) stopped.reason = ghsession::Reason::NativeUnreported;
     if (completion) *completion = stopped;
     result = stopped.code;
     log("X86N guest exited " + hex(result) + " after " + std::to_string(GetTickCount64() - t0) +
@@ -1877,8 +1900,26 @@ inline bool RunPe32Native(const std::vector<uint8_t>& file, uint32_t& result, st
     end_run(m);
     if (stopped.kind == ghsession::NativeEnd::Exit) return true;
     if (stopped.kind == ghsession::NativeEnd::Fault) why = "FAULT x86 native guest exception " + hex(result);
-    else if (stopped.kind == ghsession::NativeEnd::RuntimeFailure) why = "x86 native runtime stopped " + hex(result);
-    else why = "native runtime ended without a guest exit result";
+    else if (stopped.kind == ghsession::NativeEnd::RuntimeFailure) {
+        if (why.empty()) {
+            switch (stopped.reason) {
+                case ghsession::Reason::NativeMissingImport:
+                    why = "the game called a Windows function the 32-bit runtime does not implement";
+                    break;
+                case ghsession::Reason::NativeCallFrame:
+                    why = "the 32-bit runtime could not read the game's Windows call or its arguments";
+                    break;
+                case ghsession::Reason::NativePointerWidth:
+                    why = "a Windows call returned a pointer outside the 32-bit address range";
+                    break;
+                case ghsession::Reason::NativeThreadSetup:
+                    why = "the 32-bit runtime could not prepare the game's entry thread";
+                    break;
+                default:
+                    why = "32-bit runtime status " + hex(result);
+            }
+        }
+    } else why = "the game's entry thread ended without reporting an exit code";
     return false;
 }
 
