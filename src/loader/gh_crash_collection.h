@@ -157,8 +157,9 @@ struct HttpResponse {
     std::string receipt;
 };
 
+template<class Allowed>
 inline HttpResponse PostPrivate(std::wstring_view route, std::string_view body, std::string_view id,
-                                bool (*allowed)(uint64_t) noexcept, uint64_t permission)
+                                const Allowed& allowed, uint64_t permission)
 {
     if ((route != kEndpoint.path && route != L"/v1/checkpoints") || body.empty() || body.size() > kMaxBody ||
         (!id.empty() && !ValidReportId(id)) || (route == kEndpoint.path && id.empty()) || !allowed(permission))
