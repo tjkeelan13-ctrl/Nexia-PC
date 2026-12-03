@@ -44,6 +44,7 @@
 #include "gh_ui_page_dashboard.h"
 #include "gh_ui_page_themes.h"
 #include "gh_ui_page_settings.h"
+#include "gh_ui_page_bindings.h"
 #include "gh_ui_store.h"
 #include "gh_ui_page_report.h"
 #include "gh_ui_workshop_detail.h"
@@ -1135,7 +1136,7 @@ static void PaintTokenSheet(const GhTheme& t)
 // review before a deploy: every page the launcher draws, in one theme, in one
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
-    "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-transition", "dashboard-system", "dashboard-library", "settings", "settings-dropdown", "settings-diagnostics", "title", "title-owned", "title-wall",
+    "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-transition", "dashboard-system", "dashboard-library", "settings", "settings-dropdown", "settings-diagnostics", "bindings", "bindings-player", "bindings-local", "title", "title-owned", "title-wall",
     "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "trailer-fullscreen", "trailer-fullscreen-unknown", "title-install", "title-install-trailer", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "workshop-item", "entry", "crash", "report", "report-fail", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
@@ -1192,6 +1193,37 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
         }
         if (page == "settings-diagnostics") menu.StepTab(-1);
         GhUiPageSettings({menu,options,GhThemeCurrent().name,L"100%",L""});
+        return true;
+    }
+    if (page == "bindings" || page == "bindings-player" || page == "bindings-local") {
+        const bool picker = page != "bindings-player";
+        const bool local = page == "bindings-local";
+        struct Row { const wchar_t* title; const wchar_t* value; uint32_t app; };
+        static const Row games[] = {
+            {L"Harbor Crossing",L"",1}, {L"Orbital Relay",L"",2},
+            {L"Frostline",L"",3}, {L"Local co-op prototype",L"",0}
+        };
+        static const Row controls[] = {
+            {L"Preset",L"Classic FPS + menus",0}, {L"Buttons and sticks",L"",0},
+            {L"Button combinations",L"",0}, {L"Stick and menu settings",L"",0},
+            {L"Save and use for this game",L"",0}, {L"Save without switching players",L"",0}
+        };
+        GhUiListVM vm;
+        vm.chrome.title.set(picker ? L"Controller bindings" : L"Player 2 bindings");
+        vm.chrome.status.set(picker ? L"Choose a game." : L"Use a separate layout for each game and player.");
+        vm.chrome.addHint(GH_GLYPH_A,L"Select");
+        vm.chrome.addHint(GH_GLYPH_B,L"Back");
+        vm.count = picker ? int(std::size(games)) : int(std::size(controls));
+        vm.sel = local ? 3 : picker ? 1 : 2;
+        vm.ctx = const_cast<Row*>(picker ? games : controls);
+        vm.fill = [](void* ctx, int i, GhUiRow& row) {
+            const auto& item = static_cast<const Row*>(ctx)[i];
+            row.title.setElided(item.title); row.right.setElided(item.value); row.appId = item.app;
+        };
+        const auto& selected = games[local ? 3 : 1];
+        const GhBindingGame card{selected.title,local ? L"Local game on this console" :
+            L"Guide a survey ship through a chain of abandoned orbital stations. Repair the relay, chart the route home and find out why the final transmission stopped at the far side of the moon.",selected.app};
+        GhUiPageBindings(vm,&card,picker);
         return true;
     }
     if (page == "dashboard-library") {

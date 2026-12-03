@@ -1,3 +1,4 @@
+#include "../src/loader/gh_binding_preview.h"
 #include "../src/loader/gh_metro_menu.h"
 #include "../src/loader/gh_settings_menu.h"
 #include <set>
@@ -199,6 +200,26 @@ int main()
             settings.StepTab(1);
         }
         assert(settings.tab == Tab::Display && settings.Input(ghinput::Back,0,0) == Action::Close);
+    }
+    {
+        ghbinding::PreviewSource preview;
+        assert(preview.Select(220,false,true,1,0));
+        assert(!preview.Art(150) && !preview.Poll(150));
+        // Rapidly moving to another title discards the first title immediately.
+        assert(preview.Select(70,false,true,1,150));
+        assert(!preview.Art(200) && !preview.Poll(200));
+        assert(preview.Art(330) == 70 && preview.Poll(330));
+        assert(!preview.Select(70,false,true,1,340) && !preview.Poll(340));
+        // Opening the player selector and deeper editors leaves the source intact.
+        assert(preview.Poll(580) && preview.Art(580) == 70);
+        // An independent local file, a signed-out store row, and a new account
+        // sharing the same app ID must never inherit the previous description.
+        assert(preview.Select(70,true,true,1,600));
+        assert(!preview.Art(800) && !preview.Poll(800));
+        assert(!preview.Select(70,false,false,1,810));
+        assert(preview.Select(70,false,true,2,820));
+        assert(preview.Select(70,false,true,3,900));
+        assert(!preview.Poll(1050) && preview.Poll(1080));
     }
     using enum GhDashboardAction;
 

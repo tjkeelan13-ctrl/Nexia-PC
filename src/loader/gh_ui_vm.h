@@ -78,9 +78,13 @@ struct GhUiStr {
         if (!s) { v[0] = 0; return; }
         const size_t n = wcslen(s);
         if (n < (size_t)N) { set(s); return; }
-        for (size_t i = 0; i < (size_t)N - 2; ++i) v[i] = s[i];
-        v[N - 2] = L'\x2026';   // HORIZONTAL ELLIPSIS
-        v[N - 1] = 0;
+        size_t keep = N - 2;
+        // Windows uses UTF-16. Leave a complete scalar before the ellipsis
+        // when the buffer boundary lands between an emoji's surrogate pair.
+        if (keep && s[keep - 1] >= 0xd800 && s[keep - 1] <= 0xdbff) --keep;
+        std::wmemcpy(v, s, keep);
+        v[keep] = L'\x2026';
+        v[keep + 1] = 0;
     }
     void clear() { v[0] = 0; }
     bool empty() const { return v[0] == 0; }
