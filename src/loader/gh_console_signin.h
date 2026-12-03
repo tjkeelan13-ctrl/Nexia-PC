@@ -260,42 +260,34 @@ inline Result RunBound(Action action, std::wstring local, std::wstring root, Pri
         }
         GH_RECOVERY_FIXTURE_STEP("make_private_directory");
         const auto path = root + L"\\" + access.slot;
-        bool created = false;
-        if (action == Action::Save) {
-            created = CreateDirectoryW(path.c_str(), &access.attributes) != FALSE;
-            if (!created && GetLastError() != ERROR_ALREADY_EXISTS) return Result::Unavailable;
-        }
-        GH_RECOVERY_FIXTURE_STEP("open_private_directory");
-        auto openDirectory = [&](DWORD extra) {
-            return winrt::file_handle(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES | READ_CONTROL | extra,
-                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, flags, nullptr));
-        };
-        if (created) {
-            // This short-lived handle can discard a newly created empty directory
-            // if the volume ignored its ACL. A DELETE-access handle to the target
-            // directory conflicts with Windows' subsequent child-file rename.
-            auto initial = openDirectory(DELETE);
-            if (!initial || !Regular(initial.get(), true) || !access.Check(initial.get())) {
-                if (initial) {
-                    FILE_DISPOSITION_INFO disp{TRUE};
-                    SetFileInformationByHandle(initial.get(), FileDispositionInfo, &disp, sizeof(disp));
-                }
-                return Result::Unavailable;
-            }
-        }
-        // Pin and revalidate the exact directory used for every content operation.
-        // It cannot be renamed or removed while this handle is open.
-        auto dir = openDirectory(0);
+        if (action == Action::Save && !CreateDirectoryW(path.c_str(), &access.attributes) &&
+            GetLastError() != ERROR_ALREADY_EXISTS) return Result::Unavailable;
+        // Pin without DELETE access. Windows opens this parent during a
+        // child-file rename and rejects a conflicting DELETE-access handle.
+        // Never delete the directory if the filesystem ignored its ACL.
+        winrt::file_handle dir(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES | READ_CONTROL,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, flags, nullptr));
         if (!dir) {
             if (Missing(GetLastError())) return Result::Absent;
             if (action == Action::Restore) Mark(receipt);
             return Result::Unavailable;
         }
-        if (!Regular(dir.get(), true) || !access.Check(dir.get())) {
+        if (!Regular(dir.get(), true)) {
             if (action == Action::Restore) Mark(receipt);
             return Result::Unavailable;
         }
         const auto saved = path + L"\\session.bin", temp = path + L"\\pending.bin";
+        if (!access.Check(dir.get())) {
+            // A filesystem can ignore an explicit DACL even when creating an
+            // empty directory succeeds. Never open its contents. A previous
+            // receipt still requires confirmed cleanup before sign-out.
+            auto absent = [](const std::wstring& file) {
+                return GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES && Missing(GetLastError());
+            };
+            if (absent(saved) && absent(temp)) return Result::Unsupported;
+            if (action == Action::Restore) Mark(receipt);
+            return Result::Unavailable;
+        }
         auto remove = [&](const std::wstring& name) {
             winrt::file_handle h(CreateFileW(name.c_str(), DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES, 0, nullptr,
                                         OPEN_EXISTING, flags, nullptr));
