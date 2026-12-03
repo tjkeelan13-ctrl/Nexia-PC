@@ -49365,15 +49365,8 @@ static LONG CALLBACK CrashObserverVeh(EXCEPTION_POINTERS* ep)
     // the worker thread first, or faults in its own dump (RV: REENTRY on scache).
     if (t_ghHostSehGuard && ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
         return EXCEPTION_CONTINUE_SEARCH;
-    // #202. This handler reads memory the faulting code chose -- stack slots,
-    // sixteen bytes at RIP, unwind data -- so it can fault itself, and a fault
-    // raised inside a VEH handler is dispatched through the whole VEH chain
-    // again, arriving right back here. Cell B202 ended on that: one
-    // GhGsCollect read past a dstoragecore thread's StackBase, and the diag
-    // stops mid-line at that exact point with the process gone three minutes
-    // later. The bounds bug is fixed above; this is the blast radius. One line
-    // of evidence on re-entry -- which says the walker faulted again and where
-    // -- then out of the way, so the inner __try can do its job.
+    // The exception observer may itself re-enter during stack inspection.
+    // Nested observations must leave the original dispatcher in control.
     // §56. A thread of a game that has already exited, faulting in its freed
     // image: nothing here can help it and nothing should be read on its behalf.
     // Park it for good on a host function. Only between sessions -- the rip test
@@ -49427,15 +49420,9 @@ static LONG CALLBACK CrashObserverVeh(EXCEPTION_POINTERS* ep)
         }
     }
     static thread_local int s_depth = 0;
-    if (s_depth > 0){
-        static long s_said = 0;
-        if (InterlockedIncrement(&s_said) <= 8)
-            Diag("VEH REENTRY depth=" + std::to_string(s_depth) +
-                 " code=" + Hex((uint32_t)ep->ExceptionRecord->ExceptionCode) +
-                 " at=" + Hex((uint64_t)(uintptr_t)ep->ExceptionRecord->ExceptionAddress) +
-                 " tid=" + std::to_string(GetCurrentThreadId()));
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
+    // Re-entering our observer can mean that even the allocator or logger is
+    // involved in the fault. Let Windows continue dispatch without calling either.
+    if (s_depth > 0) return EXCEPTION_CONTINUE_SEARCH;
     struct Pop { int* p; ~Pop(){ --*p; } } pop{ &s_depth };
     ++s_depth;
     return GhCrashObserverVehBody(ep);
@@ -49500,6 +49487,16 @@ static PVOID WINAPI Bed_AddVectoredExceptionHandler(ULONG first, PVECTORED_EXCEP
     return r;
 }
 
+static void GhLogFaultBytes(const char* label, uintptr_t address, size_t wanted)
+{
+    uint8_t sample[32];
+    const size_t n = ghentry::CopyCodeBytes(address, sample, (std::min)(wanted, sizeof(sample)));
+    if (!n) return;
+    std::string line(label);
+    for (size_t i = 0; i < n; ++i) line += " " + Hex(static_cast<uint32_t>(sample[i]));
+    Diag(line);
+}
+
 static LONG GhCrashObserverVehBody(EXCEPTION_POINTERS* ep)
 {
     // #183. The guest main thread's live stack is a five-frame cycle -- guest
@@ -49534,19 +49531,11 @@ static LONG GhCrashObserverVehBody(EXCEPTION_POINTERS* ep)
                  Hex((uint32_t)ep->ExceptionRecord->ExceptionFlags) +
                  " at=" + NameForCodeAddr((uintptr_t)ep->ExceptionRecord->ExceptionAddress));
         }
-        // #183. The first 0xC0000409 is the only one that carries information;
-        // every later one is its own echo. It arrives with the stack still full,
-        // so a frame's GS cookie mismatched while some ORDINARY exception was
-        // being dispatched through it. Three facts name the cause and none of
-        // them survives to the second raise: the value of the cookie global now,
-        // the guest frame the dispatcher was standing on, and the raise that
-        // walked into it. Print all three, once.
+        // #183. Walk the frames on the first fail-fast indication. Later raises
+        // can be echoes through the same failing frame.
         if (fresh0 && c0 == 0xC0000409u && g_guestImageBase){
-            const uint64_t ck  = *(const volatile uint64_t*)(g_guestImageBase + 0x1988190);
-            const uint64_t ckc = *(const volatile uint64_t*)(g_guestImageBase + 0x1988188);
-            Diag("GSFAIL cookie=" + Hex(ck) + " compl=" + Hex(ckc) +
-                 " sum=" + Hex((uint64_t)(ck + ckc)) +
-                 " (on-disk default 0x00002B992DDFA232, complement must be ~cookie)");
+            // The frame walk already uses bounded reads. Guessing a security
+            // cookie's address here previously faulted in unrelated images.
             static GhGsRec recs[64];
             const int nr = GhGsCollect(ep->ContextRecord, recs, 64);
             Diag("GSWALK n=" + std::to_string(nr) +
@@ -49562,7 +49551,7 @@ static LONG GhCrashObserverVehBody(EXCEPTION_POINTERS* ep)
                     l += " hnd=" + NameForCodeAddr((uintptr_t)(r.imgBase + r.hndRva));
                 if (r.has == 2)
                     l += " gsd=" + Hex((uint32_t)r.gsd) + " stored=" + Hex(r.stored) +
-                         " calc=" + Hex(r.calc) + (r.calc == ck ? " GSOK" : " GSBAD");
+                         " calc=" + Hex(r.calc);
                 Diag(l);
             }
         }
@@ -50056,8 +50045,9 @@ static LONG CrashObserverVehInner(EXCEPTION_POINTERS* ep)
             // --- decode just far enough to name the base/index registers ---
             int baseReg = -1, idxReg = -1;
             {
-                const uint8_t* q = (const uint8_t*)rip;
-                const uint8_t* end = q + 15;                 // no x86 insn is longer
+                uint8_t instruction[15];
+                const uint8_t* q = instruction;
+                const uint8_t* end = q + ghentry::CopyCodeBytes(rip, instruction, sizeof(instruction));
                 uint8_t rex = 0;
                 for (; q < end; ++q){                        // legacy prefixes
                     const uint8_t b = *q;
@@ -50259,10 +50249,7 @@ static LONG CrashObserverVehInner(EXCEPTION_POINTERS* ep)
             // rcx still loaded says the driver is clearing more than it allocated,
             // which is a very different bug from a stray pointer.
             if (CONTEXT* c = ep->ContextRecord){
-                std::string ib = "  repair insn";
-                for (int k = 0; k < 16; ++k)
-                    ib += " " + Hex((uint32_t)((const unsigned char*)faultRip)[k]);
-                Diag(ib);
+                GhLogFaultBytes("  repair insn", faultRip, 16);
                 Diag("  repair regs rax=" + Hex((uint64_t)c->Rax) + " rcx=" + Hex((uint64_t)c->Rcx) +
                      " rdx=" + Hex((uint64_t)c->Rdx) + " rbx=" + Hex((uint64_t)c->Rbx) +
                      " rsi=" + Hex((uint64_t)c->Rsi) + " rdi=" + Hex((uint64_t)c->Rdi) +
@@ -50356,31 +50343,8 @@ static LONG CrashObserverVehInner(EXCEPTION_POINTERS* ep)
             {"r13", c->R13}, {"r14", c->R14}, {"r15", c->R15} };
         for (auto& rg : regs) GhLazyDescribeReg(rg.n, rg.v);
     }
-    // The faulting instruction, verbatim. A register dump alone cannot say which
-    // operand computed the bad address; sixteen bytes at RIP decode to exactly
-    // that, and they cost nothing -- RIP is executable by definition.
-    {
-        std::string ib = "  insn";
-        for (int k = 0; k < 16; ++k)
-            ib += " " + Hex((uint32_t)((const unsigned char*)(uintptr_t)c->Rip)[k]);
-        Diag(ib);
-    }
-    // #285: the bytes AT rip name the faulting instruction; they never say where its
-    // operand came from. The thirty-two bytes BEFORE it usually do -- the load, the
-    // call whose return value it is, or the field read that produced the bad register
-    // is almost always inside that window. Only dumped when the page holding rip-32 is
-    // committed and executable, because rip-32 can cross into an unmapped page.
-    {
-        const uintptr_t lo = (uintptr_t)c->Rip - 32;
-        MEMORY_BASIC_INFORMATION pmbi{};
-        const DWORD kX = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-        if (VirtualQuery((void*)lo, &pmbi, sizeof(pmbi)) && pmbi.State == MEM_COMMIT && (pmbi.Protect & kX)){
-            std::string pb = "  pre ";
-            for (int k = 0; k < 32; ++k)
-                pb += " " + Hex((uint32_t)((const unsigned char*)lo)[k]);
-            Diag(pb);
-        }
-    }
+    GhLogFaultBytes("  insn", c->Rip, 16);
+    if (c->Rip >= 32) GhLogFaultBytes("  pre", c->Rip - 32, 32);
     uintptr_t ret = 0;
     if (!SafeQword((uintptr_t)c->Rsp, &ret)) ret = 0;   // clang 23: no __try beside std::string
     Diag("  ret=" + NameForCodeAddr(ret));
@@ -52860,19 +52824,10 @@ static bool MapAndRun32(const std::vector<uint8_t>& file)
 static void GhSeedGuestCookie(uint8_t* base, IMAGE_NT_HEADERS64* nt)
 {
     if (!GhCfgNumZ(L"gh_gs_seed.txt", "GH_GS_SEED", 1)) return;
-    const auto& d = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG];
-    if (!d.Size || !d.VirtualAddress){ Diag("GSSEED no load config"); return; }
-    auto* lc = (IMAGE_LOAD_CONFIG_DIRECTORY64*)(base + d.VirtualAddress);
-    const DWORD need = (DWORD)(offsetof(IMAGE_LOAD_CONFIG_DIRECTORY64, SecurityCookie) + 8);
-    if (lc->Size < need || !lc->SecurityCookie){ Diag("GSSEED no cookie field"); return; }
-    // The field is a VA against the image's preferred base, not an RVA.
-    const uintptr_t va = (uintptr_t)lc->SecurityCookie;
-    const uintptr_t pref = (uintptr_t)nt->OptionalHeader.ImageBase;
-    if (va < pref || va - pref >= nt->OptionalHeader.SizeOfImage){
-        Diag("GSSEED cookie VA " + Hex((uint64_t)va) + " outside the image");
-        return;
-    }
-    uint64_t* ck = (uint64_t*)(base + (va - pref));
+    const size_t imageSize = nt->OptionalHeader.SizeOfImage;
+    uint64_t* ck = ghentry::ImageCookie(base, imageSize, *nt);
+    if (!ck) { Diag("GSSEED no mapped cookie field"); return; }
+    const size_t cookieRva = reinterpret_cast<uint8_t*>(ck) - base;
     const uint64_t kDefault = 0x00002B992DDFA232ULL;
     if (*ck != kDefault){
         Diag("GSSEED cookie already " + Hex(*ck) + ", left alone");
@@ -52909,11 +52864,11 @@ static void GhSeedGuestCookie(uint8_t* base, IMAGE_NT_HEADERS64* nt)
     uint64_t* cmp = nullptr;
     {
         auto* sec = IMAGE_FIRST_SECTION(nt);
-        const uint32_t rva = (uint32_t)(va - pref);
+        const size_t rva = cookieRva;
         for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec){
             const uint32_t sz = sec->Misc.VirtualSize ? sec->Misc.VirtualSize : sec->SizeOfRawData;
-            if (rva < sec->VirtualAddress || rva >= sec->VirtualAddress + sz) continue;
-            const uint32_t init = std::min<uint32_t>(sz, sec->SizeOfRawData);   // zero-fill tail can't hold it
+            if (rva < sec->VirtualAddress || rva - sec->VirtualAddress >= sz) continue;
+            const size_t init = (std::min)({size_t(sz), size_t(sec->SizeOfRawData), imageSize - sec->VirtualAddress});   // zero-fill tail can't hold it
             auto* lo = (uint64_t*)(base + sec->VirtualAddress);
             auto* hi = (uint64_t*)(base + sec->VirtualAddress + (init & ~7u));
             uint64_t best = ~0ULL;
@@ -52926,30 +52881,40 @@ static void GhSeedGuestCookie(uint8_t* base, IMAGE_NT_HEADERS64* nt)
         }
     }
     DWORD old = 0;
-    VirtualProtect(ck, 8, PAGE_READWRITE, &old);
+    if (!VirtualProtect(ck, 8, PAGE_READWRITE, &old)) return;
     *ck = v;
     if (old) VirtualProtect(ck, 8, old, &old);
     if (cmp){
         DWORD o2 = 0;
-        VirtualProtect(cmp, 8, PAGE_READWRITE, &o2);
-        *cmp = ~v;
-        if (o2) VirtualProtect(cmp, 8, o2, &o2);
+        if (VirtualProtect(cmp, 8, PAGE_READWRITE, &o2)) {
+            *cmp = ~v;
+            VirtualProtect(cmp, 8, o2, &o2);
+        }
     }
     Diag("GSSEED cookie at " + Hex((uint64_t)(uintptr_t)ck) + " GUEST+" +
-         Hex((uint32_t)(va - pref)) + " " + Hex(kDefault) + " -> " + Hex(v) +
+         Hex((uint32_t)cookieRva) + " " + Hex(kDefault) + " -> " + Hex(v) +
          (cmp ? " complement at GUEST+" + Hex((uint32_t)((uint8_t*)cmp - base))
               : std::string(" complement not found (left alone)")));
 }
 
 // Resolve the module only after the outer exception guard has unwound. The
 // exception filter records no paths and does not enter the OS loader.
-static ghsession::Reason GhReadFaultOwner(const void* instruction)
+static ghsession::Reason GhReadFaultOwner(const void* instruction, bool beforeEntry, std::string_view& api)
 {
     using ghsession::Reason;
     MEMORY_BASIC_INFORMATION mem{};
     if (!instruction || !VirtualQuery(instruction, &mem, sizeof(mem)) || !mem.AllocationBase)
         return Reason::AccessRead;
-    if (mem.AllocationBase == GetModuleHandleW(nullptr)) return Reason::ReadLauncher;
+    if (mem.AllocationBase == GetModuleHandleW(nullptr)) {
+        if (const void* start = ghentry::FunctionStart(instruction)) {
+            // Shared implementations may have more than one import name. Pick
+            // the same alias each time, independent of hash table iteration.
+            for (const auto& [name, target] : ShimTable())
+                if (target == start && (api.empty() || name < api)) api = name;
+            if (!api.empty()) return ghentry::ReadLauncherApiGroup(api);
+        }
+        return beforeEntry ? Reason::ReadLauncherStartup : Reason::ReadLauncher;
+    }
     if (mem.Type == MEM_IMAGE) {
         wchar_t path[MAX_PATH];
         const DWORD n = GetModuleFileNameW(static_cast<HMODULE>(mem.AllocationBase), path, MAX_PATH);
@@ -52978,11 +52943,12 @@ static bool GhTakeFailedGlContext()
 struct GhMappedStartup {
     uint8_t* base;
     IMAGE_NT_HEADERS64* nt;
+    bool entryStarted = false;
 };
 
 static int GhRunMappedStartup(void* context)
 {
-    const auto& startup = *static_cast<const GhMappedStartup*>(context);
+    auto& startup = *static_cast<GhMappedStartup*>(context);
     RunGuestTlsCallbacks(startup.base);
 
     // #183. The entry point's prologue is the first reader of the cookie.
@@ -52992,6 +52958,7 @@ static int GhRunMappedStartup(void* context)
     GhLogApartment("entry");
     Diag("STAGE=calling_entry entry=" + Hex((uint64_t)entry));
     GhFpTrapArmThisThread();
+    startup.entryStarted = true;
     return reinterpret_cast<int(*)()>(entry)();
 }
 
@@ -53199,8 +53166,9 @@ static bool MapAndRun(std::vector<uint8_t>& file)
         if (!ghentry::Call(GhRunMappedStartup, &startup, reinterpret_cast<uintptr_t>(base),
                            imageSize, rc, fault)) {
             const bool glUnavailable = GhTakeFailedGlContext();
+            std::string_view api;
             if (fault.reason == ghsession::Reason::AccessRead) {
-                fault.reason = GhReadFaultOwner(fault.readInstruction);
+                fault.reason = GhReadFaultOwner(fault.readInstruction, !startup.entryStarted, api);
                 if (fault.reason == ghsession::Reason::AccessRead && glUnavailable)
                     fault.reason = ghsession::Reason::ReadAfterGlProbe;
             }
@@ -53209,6 +53177,7 @@ static bool MapAndRun(std::vector<uint8_t>& file)
             g_guestCrashed = true;
             g_sessionExceptionCode.store(static_cast<uint32_t>(rc), std::memory_order_relaxed);
             if (g_guestFailWhy.empty()) g_guestFailWhy = "guest exception " + Hex((uint32_t)rc);
+            if (!api.empty()) g_guestFailWhy += " in launcher API " + std::string(api);
             if (glUnavailable) g_guestFailWhy += ". The packaged OpenGL probe could not create a graphics context during this session.";
         } else {
             Diag("STAGE=entry_returned rc=" + std::to_string(rc));

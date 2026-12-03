@@ -27,4 +27,22 @@ inline ghsession::Reason ReadComponent(std::wstring_view path) noexcept
         is(L"vcruntime140.dll") || is(L"msvcp140.dll")) return Reason::ReadSystemLibrary;
     return Reason::AccessRead;
 }
+// Input is an internal, compiled-in import name. Only this enum is shared.
+inline ghsession::Reason ReadLauncherApiGroup(std::string_view api) noexcept
+{
+    using ghsession::Reason;
+    const auto has = [api](std::string_view part) { return api.find(part) != api.npos; };
+    if (has("Input") || has("Keyboard") || has("Cursor") || has("KeyState") || has("Mouse"))
+        return Reason::ReadLauncherInput;
+    if (has("Window") || has("Message") || has("RegisterClass") || has("WndProc") || has("Monitor"))
+        return Reason::ReadLauncherWindow;
+    if (has("D3D") || has("DXGI") || has("PixelFormat") || has("SwapBuffers") || has("Display") || has("wgl"))
+        return Reason::ReadLauncherGraphics;
+    if (has("LoadLibrary") || has("Module") || has("ProcAddress") || has("FreeLibrary"))
+        return Reason::ReadLauncherModule;
+    if (has("File") || has("Directory") || has("Path") || has("Volume"))
+        return Reason::ReadLauncherFile;
+    return Reason::ReadLauncherApi;
+}
+
 } // namespace ghentry
