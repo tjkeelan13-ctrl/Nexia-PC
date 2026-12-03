@@ -490,7 +490,7 @@ struct CmClient {
         Bytes h; pb_fix64(h,1,steamid); if(sessionid)pb_u32(h,2,(uint32_t)sessionid);
         if(jid!=0xFFFFFFFFFFFFFFFFull)pb_fix64(h,10,jid); if(!method.empty())pb_str(h,12,method); return h; }
     // er (optional) receives the response's EResult.
-    bool um(const std::string& method,const Bytes& body,Bytes& respbody,int32_t* er=nullptr){
+    bool um(const std::string& method,const Bytes& body,Bytes& respbody,int32_t* er=nullptr,bool exactJob=false){
         uint64_t myjid=jobid;
         Bytes f=build_proto_frame(EMsg_ServiceMethodCallFromClient,header(jobid++,method),body); if(!send_enc(f))return false;
         // Read past the post-login flood (hundreds of EMsg 766 persona-state updates for the
@@ -506,7 +506,7 @@ struct CmClient {
                 if(best.emsg==0){ best=m; }   // fallback: first seen
             } }
             (void)reads; }
-        if(best.emsg==0) return false;
+        if(best.emsg==0 || (exactJob && !have)) return false;
         if(er) *er=best.eresult;
         respbody=best.body; return true; }
 
@@ -699,7 +699,7 @@ struct CmClient {
     // Owned library via Player.GetOwnedGames#1 (needs a token login so the ServiceMethod
     // header carries our authenticated steamid+session -- the engine's own unified-message
     // path returns InvalidSteamID). include_appinfo=true -> names in the same response.
-    // CPlayer_GetOwnedGames_Request { fixed64 steamid=1; bool include_appinfo=2;
+    // CPlayer_GetOwnedGames_Request { uint64 steamid=1; bool include_appinfo=2;
     //   bool include_played_free_games=3; }  Response { repeated Game games=2 { int32 appid=1;
     //   string name=2; uint32 playtime_2weeks=3; uint32 playtime_forever=4; uint32 rtime_last_played=11 } }.
     bool list_owned_games(uint64_t sid,std::vector<OwnedGame>& out){
@@ -709,8 +709,12 @@ struct CmClient {
         // CMsgProtoBufHeader steamid which IS fixed64. Sending fixed64 here is a wiretype mismatch
         // the service reads as steamid=0 -> InvalidSteamID(19). include_appinfo=2, played_free=3,
         // free_sub=5, extended_appinfo=8 (field 7 is `language`, a string).
-        Bytes body; pb_u64(body,1,sid); pb_bool(body,2,true); pb_bool(body,3,true); pb_bool(body,5,true); pb_bool(body,8,true);
-        Bytes resp; if(!um("Player.GetOwnedGames#1",body,resp))return false;
+        Bytes body; pb_u64(body,1,sid); pb_bool(body,2,true); pb_bool(body,5,true); pb_bool(body,8,true);
+        // Ask for subscribed games, without adding titles solely for past free play.
+        pb_bool(body,3,false);
+        Bytes resp;
+        int32_t result = 0;
+        if(!um("Player.GetOwnedGames#1",body,resp,&result,true) || result != 1)return false;
         PbReader r(resp.data(),resp.size()); uint32_t f,w;
         while(r.next(f,w)){
             if(f==2&&w==2){ Bytes g=r.lendelim(); PbReader gr(g.data(),g.size()); uint32_t gf,gw; OwnedGame og;

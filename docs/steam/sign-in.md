@@ -71,7 +71,8 @@ If Steam cannot be reached the label ends in "· offline" and the cached library
 | File (in the app's `LocalState`) | Contents | Written by |
 | --- | --- | --- |
 | `gh_cred.txt` | Three lines: account name, SteamID, refresh token | `CredWrite` |
-| `gh_owned.txt` | Cached owned-games list (see [library-and-downloads.md](library-and-downloads.md)) | `FetchLibrary` |
+| `gh_owned_library.cache` | Offline library snapshot scoped to the saved Steam account | `FetchLibrary` |
+| `gh_owned.txt` | Owned-game rows for older runtimes (see [library-and-downloads.md](library-and-downloads.md)) | `FetchLibrary` |
 
 Facts to keep in mind:
 
@@ -98,7 +99,7 @@ limited for library and download calls.
 
 ## Signing out
 
-`SignOut` deletes `gh_cred.txt` and `gh_owned.txt`. The launcher only calls it after the user confirms
+`SignOut` deletes `gh_cred.txt`, `gh_owned_library.cache` and `gh_owned.txt`. The launcher only calls it after the user confirms
 on the Packages page. Installed games are not touched.
 
 ## The engine's own logon

@@ -5,8 +5,8 @@
 //     BeginAuthSessionViaQR, PollAuthSessionStatus with challenge rotation). No
 //     steamclient engine and no Valve binary is involved. The host draws the code;
 //     the module matrix comes from qrcodegen here.
-//   - the owned library: Player.GetOwnedGames over the same client, cached to
-//     LocalState\gh_owned.txt ("<appid>\t<name>" per line).
+//   - the owned library: Player.GetOwnedGames over the same client, cached by
+//     account in LocalState\gh_owned_library.cache. The runtime also gets gh_owned.txt.
 //   - downloads, resume and verify: ghdl::DownloadApp into host->installDir.
 //
 // The credential stays where the Steam engine expects it: LocalState\gh_cred.txt,
@@ -29,6 +29,7 @@ extern "C" {
 #include "qrcodegen.h"
 }
 #include "../../../src/loader/gh_addon_abi.h"
+#include "../../downloader/cm_owned_library.h"
 #include <map>
 #include <mutex>
 
@@ -48,16 +49,17 @@ static std::wstring W(const std::string& s)
 
 static void Scrub(std::string& s) { if (!s.empty()) SecureZeroMemory(&s[0], s.size()); s.clear(); }
 
-static bool ReadFileBytes(const std::wstring& p, std::string& out)
+static bool ReadFileBytes(const std::wstring& p, std::string& out, DWORD limit = 16u << 20)
 {
     HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     DWORD sz = GetFileSize(h, nullptr), rd = 0;
+    if (sz == INVALID_FILE_SIZE || sz > limit) { CloseHandle(h); return false; }
     out.assign(sz, 0);
     BOOL ok = sz ? ReadFile(h, &out[0], sz, &rd, nullptr) : TRUE;
     CloseHandle(h);
     out.resize(ok ? rd : 0);
-    return ok != FALSE;
+    return ok && rd == sz;
 }
 
 static bool WriteFileBytes(const std::wstring& p, const std::string& data)
@@ -129,13 +131,8 @@ static uint64_t JwtSubject(const std::string& jwt)
     return sid;
 }
 
-// ---- owned library (gh_owned.txt) ------------------------------------------------
-// Five tab-separated columns: appid, name, playtime_forever, playtime_2weeks,
-// rtime_last_played. The first two are the original format and the reader still
-// accepts a file with only those -- gh_owned.txt is also written by the shim's
-// own library dump (corpus/shims/steam_api64.cpp), which has two columns, and by
-// every build before this one. A missing figure is zero, which reads as "never
-// played" and is exactly right for a title Steam has no play record for.
+// The runtime and older providers consume gh_owned.txt. Only the launcher cache
+// is account-scoped; both use the same five TSV columns for game rows.
 struct Owned {
     uint32_t     app = 0;
     std::wstring name;
@@ -146,40 +143,55 @@ struct Owned {
 static std::vector<Owned> g_owned;
 static std::mutex g_ownedLk;
 
-static void OwnedLoad()
+static void OwnedReplace(std::string_view s)
 {
-    std::string s;
     std::vector<Owned> v;
-    if (ReadFileBytes(g_ls + L"gh_owned.txt", s)) {
-        size_t p = 0;
-        while (p < s.size()) {
-            size_t e = s.find_first_of("\r\n", p);
-            std::string line = s.substr(p, e == std::string::npos ? std::string::npos : e - p);
-            p = e == std::string::npos ? s.size() : e + 1;
-            // Split on tabs: col 0 appid, col 1 name, cols 2-4 the play figures.
-            std::string col[5];
-            int nc = 0;
-            for (size_t i = 0, start = 0; nc < 5; ++i) {
-                if (i == line.size() || line[i] == '\t') {
-                    col[nc++] = line.substr(start, i - start);
-                    start = i + 1;
-                    if (i == line.size()) break;
-                }
+    size_t p = 0;
+    while (p < s.size()) {
+        size_t e = s.find_first_of("\r\n", p);
+        std::string line(s.substr(p, e == std::string_view::npos ? std::string_view::npos : e - p));
+        p = e == std::string::npos ? s.size() : e + 1;
+        // Split on tabs: col 0 appid, col 1 name, cols 2-4 the play figures.
+        std::string col[5];
+        int nc = 0;
+        for (size_t i = 0, start = 0; nc < 5; ++i) {
+            if (i == line.size() || line[i] == '\t') {
+                col[nc++] = line.substr(start, i - start);
+                start = i + 1;
+                if (i == line.size()) break;
             }
-            if (nc < 2) continue;
-            Owned o;
-            o.app = (uint32_t)strtoul(col[0].c_str(), nullptr, 10);
-            while (!col[1].empty() && col[1].back() == ' ') col[1].pop_back();
-            o.name = W(col[1]);
-            o.playForever = (uint32_t)strtoul(col[2].c_str(), nullptr, 10);
-            o.play2Weeks  = (uint32_t)strtoul(col[3].c_str(), nullptr, 10);
-            o.lastPlayed  = (uint32_t)strtoul(col[4].c_str(), nullptr, 10);
-            if (o.app && !o.name.empty()) v.push_back(o);
         }
+        if (nc < 2) continue;
+        Owned o;
+        o.app = (uint32_t)strtoul(col[0].c_str(), nullptr, 10);
+        while (!col[1].empty() && col[1].back() == ' ') col[1].pop_back();
+        o.name = W(col[1]);
+        o.playForever = (uint32_t)strtoul(col[2].c_str(), nullptr, 10);
+        o.play2Weeks  = (uint32_t)strtoul(col[3].c_str(), nullptr, 10);
+        o.lastPlayed  = (uint32_t)strtoul(col[4].c_str(), nullptr, 10);
+        if (o.app && !o.name.empty()) v.push_back(o);
     }
     std::sort(v.begin(), v.end(), [](const Owned& a, const Owned& b) { return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0; });
     std::lock_guard<std::mutex> lk(g_ownedLk);
     g_owned.swap(v);
+}
+
+static void OwnedLoad(uint64_t accountId)
+{
+    std::string cache;
+    if (!ReadFileBytes(g_ls + L"gh_owned_library.cache", cache)) cache.clear();
+    OwnedReplace(ghdl::cached_library_rows(accountId, cache));
+}
+
+static bool WriteLibraryFile(const std::wstring& path, const std::string& data)
+{
+    const auto temporary = path + L".tmp." + std::to_wstring(GetCurrentProcessId()) +
+                           L"." + std::to_wstring(GetCurrentThreadId());
+    if (WriteFileBytes(temporary, data) &&
+        MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return true;
+    DeleteFileW(temporary.c_str());
+    return false;
 }
 
 static int FetchLibrary(const Cred& c)
@@ -187,7 +199,7 @@ static int FetchLibrary(const Cred& c)
     std::vector<ghdl::OwnedGame> games;
     int rc = ghdl::ListOwnedGames(c.sid, c.token, c.account, games);
     Log("ListOwnedGames rc=" + std::to_string(rc) + " games=" + std::to_string(games.size()));
-    if (rc != 0 || games.empty()) return rc ? rc : -4;
+    if (rc != 0) return rc;
     std::string out;
     int played = 0;
     for (auto& g : games) {
@@ -200,8 +212,14 @@ static int FetchLibrary(const Cred& c)
     }
     Log("owned games with a play record: " + std::to_string(played) + " of " +
         std::to_string(games.size()));
-    if (WriteFileBytes(g_ls + L"gh_owned.txt", out)) Log("wrote gh_owned.txt (" + std::to_string(games.size()) + " games)");
-    OwnedLoad();
+    // An authoritative empty reply also replaces every old row. The live
+    // library comes from the reply even when the local cache cannot be saved.
+    OwnedReplace(out);
+    const auto scoped = g_ls + L"gh_owned_library.cache";
+    if (!WriteLibraryFile(scoped, ghdl::owned_library_header(c.sid) + out))
+        DeleteFileW(scoped.c_str());
+    if (WriteLibraryFile(g_ls + L"gh_owned.txt", out))
+        Log("updated runtime owned list (" + std::to_string(games.size()) + " games)");
     return 0;
 }
 
@@ -300,12 +318,10 @@ static int QrSignIn(Cred& out, int timeoutSec)
     return 0;
 }
 
-static std::string g_account;                   // public account name once signed in
-
 static int SignIn(wchar_t* label, uint32_t cap)
 {
     auto setLabel = [&](const std::wstring& s) { if (label && cap) { wcsncpy_s(label, cap, s.c_str(), _TRUNCATE); } };
-    OwnedLoad();
+    OwnedReplace({});
     Cred c;
     const bool usedSavedLogin = CredRead(c);
     if (!usedSavedLogin) {
@@ -314,21 +330,29 @@ static int SignIn(wchar_t* label, uint32_t cap)
     } else {
         Log("using saved sign-in");
     }
+    OwnedLoad(c.sid);
     if (GH_HOST_HAS(g_host, status)) g_host->status(L"Loading your Steam library…");
     int rc = FetchLibrary(c);
     if (rc == -2 && usedSavedLogin) {
         Log("saved sign-in refused by Steam: QR");
         Scrub(c.token);
+        OwnedReplace({});
+        DeleteFileW((g_ls + L"gh_owned_library.cache").c_str());
         Cred fresh;
         if (!QrSignIn(fresh, /*timeoutSec=*/600)) { setLabel(L"not signed in · sign-in expired"); return 0; }
         c = fresh;
         Scrub(fresh.token);
+        OwnedLoad(c.sid);
         if (GH_HOST_HAS(g_host, status)) g_host->status(L"Loading your Steam library…");
         rc = FetchLibrary(c);
     }
     Scrub(c.token);
-    if (rc == -2) { setLabel(L"not signed in · sign-in refused"); return 0; }
-    g_account = c.account;
+    if (rc == -2) {
+        OwnedReplace({});
+        DeleteFileW((g_ls + L"gh_owned_library.cache").c_str());
+        setLabel(L"not signed in · sign-in refused");
+        return 0;
+    }
     setLabel(L"signed in · " + W(c.account) + (rc == -1 ? L" · offline" : L""));
     return 1;
 }
@@ -454,6 +478,7 @@ static int SignOut()
 {
     const bool cred = DeleteFileW((g_ls + L"gh_cred.txt").c_str()) != 0;
     const DWORD ce = cred ? 0 : GetLastError();
+    DeleteFileW((g_ls + L"gh_owned_library.cache").c_str());
     const bool owned = DeleteFileW((g_ls + L"gh_owned.txt").c_str()) != 0;
     { std::lock_guard<std::mutex> lk(g_ownedLk); g_owned.clear(); }
     Log(std::string("sign-out (user): gh_cred.txt ") + (cred ? "deleted" : "not deleted err=" + std::to_string(ce)) +

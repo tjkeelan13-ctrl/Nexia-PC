@@ -20,13 +20,15 @@ Built-in sources (`kLuiSources`):
 
 The `usb` source needs the list file because the app container cannot enumerate the root of a removable drive; it can only open paths it is given.
 
+The library shows playable files and resumable managed installs. A saved USB path reappears when its file becomes accessible. Steam games remain visible when their cover is unavailable.
+
 Add-ons can supply more sources through the add-on ABI (`gh_addon_abi.h`, up to four add-ons). The Steam add-on supplies the owned library and the ability to download; see [../steam/README.md](../steam/README.md). An add-on is an installed package whose `addon.dll` is verified against the hash in its manifest before it is loaded.
 
 ### What `LuiEnumerate` does
 
 1. Runs every source's `enumerate`.
 2. For add-on rows, `LuiAddonEnum` removes owned rows that are already installed (matching by app id, name, folder or exe base name), moves the play record onto the installed row, and gives that row the add-on's `acquire` so it can be resumed or verified.
-3. Adds an acquire row for each supported title that has a title config but is not otherwise listed.
+3. Uses title configs to enrich matching games. Installing a compatibility profile alone adds no game to the library. A supported title appears once it is installed locally or the signed-in Steam provider lists its app ID.
 4. Runs every source's `enrich`.
 5. Blocks rows whose title config needs a service nobody provides. The row stays visible and says what it needs (for example, that it needs the Steam add-on).
 6. Tells the art cache which app ids it may fetch (`ghart::Allow`) and starts a background prefetch.
