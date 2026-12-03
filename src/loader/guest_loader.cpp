@@ -52863,8 +52863,13 @@ static bool MapAndRun32(const std::vector<uint8_t>& file)
         // A fault in the guest's own code is a crash, not a failed load (§65: the crash
         // screen's headline and the custom game's lastRun both read this).
         if (exceptionCode || why.rfind("FAULT ", 0) == 0) g_guestCrashed = true;
-        if (!g_guestCrashed)
-            g_sessionFailure.store(ghsession::Reason::RuntimeFailure, std::memory_order_relaxed);
+        if (!g_guestCrashed) {
+            const auto reason = completion.reason == ghsession::Reason::None
+                ? ghsession::Reason::RuntimeFailure : completion.reason;
+            g_sessionFailure.store(reason, std::memory_order_relaxed);
+            if (reason == ghsession::Reason::NativeMissingImport)
+                g_sessionMissingApi.store(true, std::memory_order_relaxed);
+        }
         g_guestExitCode = -1;
         return false;
     }
