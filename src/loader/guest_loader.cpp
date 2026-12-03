@@ -70,6 +70,7 @@
 #include "gh_zip.h"      // §51: mod profile zips (ghdoorstop)
 #include "gh_diagnostics.h"
 #include "gh_session_outcome.h"
+#include "gh_crash_trace.h"
 #include "gh_x64_entry.h"
 #include "gh_guest_quiescence.h"
 #include "gh_read_fault.h"
@@ -436,6 +437,27 @@ static void Diag(const std::string& s)
     SetLastError(savedErr);
 #endif  // GH_RELEASE
 }
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+static ghcollect::SessionTrace g_crashTrace;
+static thread_local uint64_t g_crashTraceWorker = 0;
+
+[[maybe_unused]] static ghcollect::Trace GhSnapshotCrashTrace(const ghsession::Result& result) noexcept
+{
+    return g_crashTrace.Snapshot(result.traceGeneration);
+}
+#endif
+
+// Tag the loader's own call sites. Neither guest output nor the decorated
+// diagnostic string can contribute text to the shared log.
+static void GhDiagStage(ghcollect::TraceEvent event, const std::string& localLine)
+{
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+    g_crashTrace.Record(g_crashTraceWorker, event);
+#else
+    (void)event;
+#endif
+    Diag(localLine);
+}
 static std::vector<std::string> DiagRingCopy()
 {
     std::lock_guard<std::mutex> lk(g_diagRingMu);
@@ -798,7 +820,7 @@ static void GhRunGuestAtexit();     // §56: the exe's atexit table; exit() runs
     }
     g_guestExitCode = code; g_guestExited = true;
     FlushGuestCrt();
-    Diag("STAGE=guest_exit code=" + std::to_string(code));
+    GhDiagStage(ghcollect::TraceEvent::GuestExit, "STAGE=guest_exit code=" + std::to_string(code));
     // A nonzero exit is a DECISION the guest made, and the decision site is the
     // only datum that matters. Take the backtrace before FinishGuestSession --
     // that tears the image down, and an unwind through freed pages reports
@@ -4838,7 +4860,7 @@ static void RunGuestTlsCallbacks(uint8_t* base)
     int n = 0;
     for (; *cb; ++cb, ++n) (*cb)((PVOID)base, DLL_PROCESS_ATTACH, nullptr);
     g_tlsImageBase = base;
-    if (n) Diag("STAGE=tls_callbacks ran=" + std::to_string(n));
+    if (n) GhDiagStage(ghcollect::TraceEvent::TlsCallbacks, "STAGE=tls_callbacks ran=" + std::to_string(n));
 }
 
 // The per-thread half of the same contract. Only legal once the image is fully
@@ -52720,7 +52742,7 @@ static bool MapAndRun32(const std::vector<uint8_t>& file)
         }
     }
 
-    Diag("STAGE=x86_guest_begin size=" + std::to_string(file.size()));
+    GhDiagStage(ghcollect::TraceEvent::X86Begin, "STAGE=x86_guest_begin size=" + std::to_string(file.size()));
 
     uint32_t result = 0;
     std::string why;
@@ -52769,7 +52791,7 @@ static bool MapAndRun32(const std::vector<uint8_t>& file)
     if (exceptionCode) g_sessionExceptionCode.store(exceptionCode, std::memory_order_relaxed);
 
     if (!ok) {
-        Diag("STAGE=x86_guest_failed " + why);
+        GhDiagStage(ghcollect::TraceEvent::X86Failed, "STAGE=x86_guest_failed " + why);
         g_guestFailWhy = "32-bit guest: " + why;
         // A fault in the guest's own code is a crash, not a failed load (§65: the crash
         // screen's headline and the custom game's lastRun both read this).
@@ -52785,7 +52807,7 @@ static bool MapAndRun32(const std::vector<uint8_t>& file)
         return false;
     }
 
-    Diag("STAGE=x86_guest_done PASS result=" + std::to_string(result));
+    GhDiagStage(ghcollect::TraceEvent::X86Returned, "STAGE=x86_guest_done PASS result=" + std::to_string(result));
     g_guestExitCode = (int)result;
     g_guestExited = true;
     return true;
@@ -52951,7 +52973,7 @@ static int GhRunMappedStartup(void* context)
     GhUe4ssBoot();
     void* entry = startup.base + startup.nt->OptionalHeader.AddressOfEntryPoint;
     GhLogApartment("entry");
-    Diag("STAGE=calling_entry entry=" + Hex((uint64_t)entry));
+    GhDiagStage(ghcollect::TraceEvent::EntryCalled, "STAGE=calling_entry entry=" + Hex((uint64_t)entry));
     GhFpTrapArmThisThread();
     startup.entryStarted = true;
     return reinterpret_cast<int(*)()>(entry)();
@@ -53026,7 +53048,7 @@ static bool MapAndRun(std::vector<uint8_t>& file)
     InterlockedExchange(&g_formerRipArmed, 0);   // §56: this range is live code again
     g_guestImageBase = base;
     g_guestImageSize = imageSize;
-    Diag("STAGE=image_alloc base=" + Hex((uint64_t)base) + " size=" + Hex(imageSize) +
+    GhDiagStage(ghcollect::TraceEvent::ImageAllocated, "STAGE=image_alloc base=" + Hex((uint64_t)base) + " size=" + Hex(imageSize) +
          ((uint64_t)base == preferred ? " preferred" : " RELOCATED"));
 
     // Copy headers.
@@ -53074,7 +53096,7 @@ static bool MapAndRun(std::vector<uint8_t>& file)
             }
             p += block->SizeOfBlock;
         }
-        Diag("STAGE=relocated delta=" + Hex((uint64_t)delta));
+        GhDiagStage(ghcollect::TraceEvent::ImageRelocated, "STAGE=relocated delta=" + Hex((uint64_t)delta));
     }
 
     // Resolve imports.
@@ -53111,7 +53133,7 @@ static bool MapAndRun(std::vector<uint8_t>& file)
             }
         }
         FinalizeStubs();
-        Diag("STAGE=imports shimmed=" + std::to_string(shimmed) + " real=" + std::to_string(real) + " stubbed=" + std::to_string(stubbed));
+        GhDiagStage(ghcollect::TraceEvent::ImportsBound, "STAGE=imports shimmed=" + std::to_string(shimmed) + " real=" + std::to_string(real) + " stubbed=" + std::to_string(stubbed));
         for (const char* m : { "ucrtbase.dll", "msvcrt.dll" })
             PatchModuleForGuest(GetModuleHandleA(m), m);
     }
@@ -53130,7 +53152,7 @@ static bool MapAndRun(std::vector<uint8_t>& file)
         DWORD old; DWORD vs = sec[i].Misc.VirtualSize ? sec[i].Misc.VirtualSize : sec[i].SizeOfRawData;
         if (vs) VirtualProtect(base + sec[i].VirtualAddress, vs, prot, &old);
     }
-    Diag("STAGE=protections_set");
+    GhDiagStage(ghcollect::TraceEvent::ProtectionsSet, "STAGE=protections_set");
 
     // After protections, before the entry point: the image is final and nothing
     // guest-side has run yet.
@@ -53168,18 +53190,18 @@ static bool MapAndRun(std::vector<uint8_t>& file)
                     fault.reason = ghsession::Reason::ReadAfterGlProbe;
             }
             g_sessionFailure.store(fault.reason, std::memory_order_relaxed);
-            Diag("STAGE=guest_seh code=" + Hex((uint32_t)rc));
+            GhDiagStage(ghcollect::TraceEvent::GuestException, "STAGE=guest_seh code=" + Hex((uint32_t)rc));
             g_guestCrashed = true;
             g_sessionExceptionCode.store(static_cast<uint32_t>(rc), std::memory_order_relaxed);
             if (g_guestFailWhy.empty()) g_guestFailWhy = "guest exception " + Hex((uint32_t)rc);
             if (!api.empty()) g_guestFailWhy += " in launcher API " + std::string(api);
             if (glUnavailable) g_guestFailWhy += ". The packaged OpenGL probe could not create a graphics context during this session.";
         } else {
-            Diag("STAGE=entry_returned rc=" + std::to_string(rc));
+            GhDiagStage(ghcollect::TraceEvent::EntryReturned, "STAGE=entry_returned rc=" + std::to_string(rc));
         }
         g_guestExitCode = rc; g_guestExited = true;
     } else {
-        Diag("STAGE=guest_exit code=" + std::to_string(g_guestExitCode));
+        GhDiagStage(ghcollect::TraceEvent::GuestExit, "STAGE=guest_exit code=" + std::to_string(g_guestExitCode));
     }
     RestoreThreadTls(g_tlsMainThreadSaved);   // both paths: guest code is done here
     return true;
@@ -54804,7 +54826,7 @@ static void RunGuest()
             Diag(std::string("STAGE=preload_steam_api64 already_loaded ") +
                  Hex((uintptr_t)already));
             PatchModuleForGuest(already, "steam_api64.dll");
-            Diag("STAGE=preload_steam_api64_ok");
+            GhDiagStage(ghcollect::TraceEvent::SteamBridgeLoaded, "STAGE=preload_steam_api64_ok");
             // Do not GhRebindAppContext here. SetAppID + Advertise before Unity
             // exists delivered engine callbacks onto the guest thread during
             // PreInit and aborted UnityMain (0xE06D7363). SteamAPI_Init rebinds.
@@ -54860,16 +54882,16 @@ static void RunGuest()
                     Diag("STAGE=engine_first_bringup SKIPPED (gh_engine_off=" +
                          std::to_string((unsigned long)engOff) + ")");
                 } else if (auto up = (void(*)())GetProcAddress(stm, "GhBringUpEngineNow")) {
-                    Diag("STAGE=engine_first_bringup begin");
+                    GhDiagStage(ghcollect::TraceEvent::SteamEngineBegin, "STAGE=engine_first_bringup begin");
                     up();
-                    Diag("STAGE=engine_first_bringup done");
+                    GhDiagStage(ghcollect::TraceEvent::SteamEngineReturned, "STAGE=engine_first_bringup done");
                 } else {
                     Diag("STAGE=engine_first_bringup NO_EXPORT");
                 }
 #endif
             }
-            Diag(stm ? "STAGE=preload_steam_api64_ok"
-                     : "STAGE=preload_steam_api64_fail err=" + Hex(GetLastError()));
+            if (stm) GhDiagStage(ghcollect::TraceEvent::SteamBridgeLoaded, "STAGE=preload_steam_api64_ok");
+            else Diag("STAGE=preload_steam_api64_fail err=" + Hex(GetLastError()));
         }
 
         // [DIAG] Probe which candidate USER32 exports exist in this container, so
@@ -54903,7 +54925,7 @@ static void RunGuest()
         g_sessionFailure.store(ghsession::Reason::UnreadableExecutable, std::memory_order_relaxed);
         return;
     }
-    Diag("STAGE=guest_read size=" + std::to_string(bytes.size()));
+    GhDiagStage(ghcollect::TraceEvent::GuestRead, "STAGE=guest_read size=" + std::to_string(bytes.size()));
     // A 0-byte leftover (failed depot decode) is not a PE. Mapping it used to
     // null-deref in the loader and take down the whole launcher.
     if (bytes.size() < 64) {
@@ -55155,8 +55177,13 @@ static void GhReturnToFreshLauncher()
 // gh_guest_stack_mb reserves a bigger stack so the theory can be tested; 0 keeps
 // std::thread's default, so the knob is a probe and not a silent change.
 static HANDLE g_guestWorkerH = nullptr;   // §56: the UI waits for this thread's exit before freeing
-static DWORD WINAPI GhGuestWorkerProc(LPVOID)
+static DWORD WINAPI GhGuestWorkerProc(LPVOID traceContext)
 {
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    g_crashTraceWorker = reinterpret_cast<uintptr_t>(traceContext);
+#else
+    (void)traceContext;
+#endif
     g_guestWorkerTid = GetCurrentThreadId();
     ULONG_PTR lo = 0, hi = 0;
     GetCurrentThreadStackLimits(&lo, &hi);
@@ -55173,11 +55200,16 @@ static DWORD WINAPI GhGuestWorkerProc(LPVOID)
 
 static void GhStartGuestWorker()
 {
+    // Pass the exact run to this worker, including when thread startup is delayed.
+    void* traceContext = nullptr;
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    traceContext = reinterpret_cast<void*>(static_cast<uintptr_t>(g_crashTrace.Active()));
+#endif
     const unsigned mb = GhCfgNum(L"gh_guest_stack_mb.txt", "GH_GUEST_STACK_MB", 0);
     if (mb){
         // STACK_SIZE_PARAM_IS_A_RESERVATION: reserve the address space, commit on
         // demand. A 64 MB reservation costs nothing until the compiler goes deep.
-        HANDLE h = CreateThread(nullptr, (SIZE_T)mb << 20, &GhGuestWorkerProc, nullptr,
+        HANDLE h = CreateThread(nullptr, (SIZE_T)mb << 20, &GhGuestWorkerProc, traceContext,
                                 STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
         if (h){ g_guestWorkerH = h; return; }
         Diag("GUESTSTACK CreateThread(" + std::to_string(mb) +
@@ -55191,12 +55223,12 @@ static void GhStartGuestWorker()
     // and quits with no message (RV There Yet? v15-v17: APT type=1 at the very
     // top of the worker). Only the gh_guest_stack_mb path used CreateThread, so
     // RV ran exactly while Tsushima's early knobs were leaking into it.
-    if (HANDLE h = CreateThread(nullptr, 0, &GhGuestWorkerProc, nullptr, 0, nullptr)){
+    if (HANDLE h = CreateThread(nullptr, 0, &GhGuestWorkerProc, traceContext, 0, nullptr)){
         g_guestWorkerH = h; return;
     }
     Diag("GUESTSTACK CreateThread failed err=" + std::to_string((unsigned long)GetLastError()) +
          " -- falling back to std::thread (an MTA thread)");
-    std::thread([]{ GhGuestWorkerProc(nullptr); }).detach();
+    std::thread([traceContext]{ GhGuestWorkerProc(traceContext); }).detach();
 }
 
 
