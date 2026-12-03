@@ -55,10 +55,21 @@ int wmain(int argc, wchar_t** argv) {
                source.from.sha256 == source.sha256 && source.from.patches.empty());
     }
     if (argc == 3) {
-        HMODULE bridge = LoadLibraryExW(argv[2], nullptr, DONT_RESOLVE_DLL_REFERENCES);
-        assert(bridge && GetProcAddress(bridge, "GhRunCachedGameLogin"));
-        FreeLibrary(bridge);
-        puts("Bundled Steam bridge exports cached login");
+        // This isolated test process never starts a real Steam session.
+        SetEnvironmentVariableW(L"SteamAppId", nullptr);
+        SetEnvironmentVariableW(L"SteamGameId", nullptr);
+        HMODULE bridge = LoadLibraryExW(argv[2], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        assert(bridge);
+        using Login = int(*)(void(*)(void*, int), void*, const wchar_t*);
+        auto login = reinterpret_cast<Login>(GetProcAddress(bridge, "GhRunCachedGameLogin"));
+        auto done = reinterpret_cast<int(*)()>(GetProcAddress(bridge, "GhLoginDone"));
+        auto app = reinterpret_cast<unsigned(*)(void*)>(GetProcAddress(bridge, "SteamAPI_ISteamUtils_GetAppID"));
+        assert(login && done && app && !done() && app(nullptr) == 0);
+        assert(!login(nullptr, nullptr, L"gh_cred.txt") && !done());
+        assert(!login(nullptr, nullptr, L"C:\\unrelated\\gh_cred.txt") && !done());
+        assert(SetEnvironmentVariableW(L"SteamAppId", L"42") && app(nullptr) == 42);
+        assert(FreeLibrary(bridge));
+        puts("Bundled Steam bridge keeps sign-in private and uses the selected title");
     }
     puts("Steam runtime cache migration, offline reuse, repair and cancellation passed");
 }
