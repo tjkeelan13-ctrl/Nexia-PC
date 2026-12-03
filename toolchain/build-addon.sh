@@ -9,6 +9,7 @@ SDK="$GH/toolchain/xwin-sdk"; SDKVER=10.0.26100
 STEAM=0; [ "${1:-}" = "--steam" ] && { STEAM=1; shift; }
 SRC="$1"; OUT="$2"; shift 2
 EXTRA=(); LIBS=(kernel32.lib); SOURCES=("$SRC")
+PATHMAP=("/clang:-ffile-prefix-map=$GH/=./")
 if [ $STEAM = 1 ]; then
   Z="${GH_ZLIB_SOURCE:-$GH/toolchain/msix-packaging-src/lib/zlib}"; ZB="$GH/artifacts/zlib_build"; V="$GH/corpus/downloader/vendor"
   if [ -n "${GH_ZLIB_SOURCE:-}" ]; then
@@ -17,14 +18,24 @@ if [ $STEAM = 1 ]; then
   elif [ ! -f "$ZB/zconf.h" ]; then   # msix-packaging's Windows-target config (as iterate-launcher.sh)
     mkdir -p "$ZB"; cp "$GH/toolchain/msix-packaging-src/.vs/lib/zlib/zconf.h" "$ZB/zconf.h"; sed -i '11d' "$ZB/zconf.h"
   fi
+  PATHMAP+=("/clang:-ffile-prefix-map=$(realpath -- "$Z")/=./zlib/")
   EXTRA=(/I "$GH/corpus/downloader" /I "$V" /I "$GH/corpus/vendor/qrcodegen" /I "$Z" /I "$ZB")
   SOURCES+=("$Z/adler32.c" "$Z/crc32.c" "$Z/inflate.c" "$Z/inftrees.c" "$Z/inffast.c" "$Z/zutil.c"
             "$V/zstddeclib.c" "$V/LzmaDec.c" "$GH/corpus/vendor/qrcodegen/qrcodegen.c")
   LIBS+=(winhttp.lib ws2_32.lib bcrypt.lib)
 fi
-# clang-cl parses an absolute /workspace/... source path as the /w warning flag.
-for i in "${!SOURCES[@]}"; do SOURCES[i]=$(realpath --relative-to=. -- "${SOURCES[i]}"); done
-clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link -Wno-unused-command-line-argument /std:c++20 /EHsc /MT /O2 /LD "$@" \
+# Use one source spelling from every working directory. /Tc and /Tp keep
+# clang-cl from interpreting an absolute /workspace/... filename as /w.
+# The prefix map also normalizes __FILE__ in included headers and assertions.
+for i in "${!SOURCES[@]}"; do
+  file=$(realpath -- "${SOURCES[i]}")
+  case "$file" in
+    *.c) SOURCES[i]="/Tc$file" ;;
+    *.cpp|*.cc|*.cxx|*.C|*.CPP|*.c++) SOURCES[i]="/Tp$file" ;;
+    *) SOURCES[i]=$(realpath --relative-to=. -- "$file") ;;
+  esac
+done
+clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link -Wno-unused-command-line-argument "${PATHMAP[@]}" /std:c++20 /EHsc /MT /O2 /LD "$@" \
   /imsvc "$SDK/crt/include" /imsvc "$SDK/sdk/include/$SDKVER/ucrt" \
   /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
   "${EXTRA[@]}" "${SOURCES[@]}" -o "$OUT" \
