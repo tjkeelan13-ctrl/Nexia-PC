@@ -4901,7 +4901,7 @@ static std::atomic<uint64_t> g_luiCrashConsent{};
 static std::mutex g_luiCrashPendingMutex;
 static ghcollect::CrashOutbox g_luiCrashOutbox;
 static uint64_t g_luiCrashNextAttempt = 0;
-static std::atomic<uint64_t> g_luiActiveCrashAttempt{}, g_luiActiveCrashConsent{};
+static std::atomic<uint64_t> g_luiActiveCrashAttempt{}, g_luiActiveCrashConsent{}, g_luiActiveCrashTime{};
 static constexpr auto kLuiCrashConsentFile = L"NexiaCrashSharing.txt";
 static constexpr auto kLuiCrashOutboxFile = L"NexiaCrashOutbox.bin";
 static constexpr auto kLuiCrashLegacyFile = L"NexiaCrashPending.bin";
@@ -4922,7 +4922,10 @@ static bool LuiCrashCollectionAllowed(uint64_t consent) noexcept
 static bool LuiCrashAttemptAllowed(uint64_t attempt) noexcept
 {
     const auto automatic = g_luiActiveCrashConsent.load();
-    return attempt && attempt == g_luiActiveCrashAttempt.load() && (!automatic || LuiCrashCollectionAllowed(automatic));
+    ghsession::Result incident{};
+    incident.recordedAtSeconds = g_luiActiveCrashTime.load();
+    return attempt && attempt == g_luiActiveCrashAttempt.load() && ghsession::Recent(incident, LuiCrashNowSeconds()) &&
+           (!automatic || LuiCrashCollectionAllowed(automatic));
 }
 
 static std::string LuiNewCrashId()
@@ -4991,6 +4994,7 @@ static bool LuiTakeCrashJob(LuiCrashJob& job)
     if (!row) return false;
     job.row = std::move(*row);
     job.attempt = ++g_luiCrashNextAttempt;
+    g_luiActiveCrashTime.store(job.row.report.recordedAtSeconds);
     g_luiActiveCrashConsent.store(job.row.automaticConsent);
     g_luiActiveCrashAttempt.store(job.attempt);
     return true;
@@ -5029,29 +5033,30 @@ static void LuiDispatchCrashJobs()
     g_luiCrashOutbox.End(job->row.id, 0, {}, LuiSaveCrashOutbox);
 }
 
-static void LuiCrashCollectionObserve(const ghsession::Result& result, const ghcollect::Trace& trace, bool replay)
+static void LuiCrashCollectionObserve(const ghsession::Result& result, const ghcollect::Trace& trace, bool replay, bool oneShot)
 {
     if (!ghcollect::Reportable(result)) return;
     const std::lock_guard lock(g_luiCrashPendingMutex);
     const auto now = LuiCrashNowSeconds();
     g_luiCrashOutbox.Observe(result, trace, LuiNewCrashId(), replay);
     const auto consent = g_luiCrashConsent.load();
-    if (LuiCrashCollectionAllowed(consent) && ghcollect::Pending{consent, result}.Eligible(consent, now))
-        g_luiCrashOutbox.Queue(consent, now, false, LuiSaveCrashOutbox);
+    const bool automatic = LuiCrashCollectionAllowed(consent) && ghcollect::Pending{consent, result}.Eligible(consent, now);
+    if ((oneShot || automatic) && g_luiCrashOutbox.Queue(consent, now, oneShot, LuiSaveCrashOutbox) && automatic)
+        GhClaimLastSessionForSharing(); // legacy checkpoint cannot resubmit an already journaled incident after rollback
     LuiDispatchCrashJobs();
 }
 
 // Invoked once per completed live incident, before teardown. Offline and one-shot
 // users can inspect the local outcome and explicitly send it later in the same run.
-static void LuiCrashCollectionObserved(const ghsession::Result& result) noexcept
+static void LuiCrashCollectionObserved(const ghsession::Result& result, bool oneShot = false) noexcept
 {
-    try { LuiCrashCollectionObserve(result, GhSnapshotCrashTrace(result), false); } catch (...) {}
+    try { LuiCrashCollectionObserve(result, GhSnapshotCrashTrace(result), false, oneShot); } catch (...) {}
 }
 
 static void LuiCrashCollectionAfterSession() noexcept
 {
     try {
-        if (const auto last = GhLastSessionOutcome()) LuiCrashCollectionObserve(*last, {}, true);
+        if (const auto last = GhLastSessionOutcome()) LuiCrashCollectionObserve(*last, {}, true, false);
         const std::lock_guard lock(g_luiCrashPendingMutex);
         LuiDispatchCrashJobs(); // includes journaled one-shot requests from before an interrupted upload
     } catch (...) {}
@@ -5069,8 +5074,11 @@ static void LuiSendLatestCrash() noexcept
 {
     try {
         const std::lock_guard lock(g_luiCrashPendingMutex);
-        if (g_luiCrashOutbox.Queue(g_luiCrashConsent.load(), LuiCrashNowSeconds(), true, LuiSaveCrashOutbox))
-            LuiDispatchCrashJobs();
+        g_luiCrashOutbox.RecoverMissingId(LuiNewCrashId);
+        g_luiCrashOutbox.RetryAuthorized();
+        g_luiCrashOutbox.Queue(g_luiCrashConsent.load(), LuiCrashNowSeconds(), true, LuiSaveCrashOutbox);
+        if (!g_luiCrashOutbox.SendingAutomatic()) g_luiActiveCrashConsent.store(0);
+        LuiDispatchCrashJobs(); // a full outbox drains before admitting the newly authorized report
     } catch (...) {}
 }
 

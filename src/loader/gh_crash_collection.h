@@ -189,7 +189,7 @@ inline HttpResponse PostPrivate(std::wstring_view route, std::string_view body, 
         headers += L"\r\n";
     }
     const auto bytes = static_cast<DWORD>(body.size());
-    if (!WinHttpSendRequest(request.handle, headers.c_str(), -1L, const_cast<char*>(body.data()), bytes, bytes, 0) ||
+    if (!allowed(permission) || !WinHttpSendRequest(request.handle, headers.c_str(), -1L, const_cast<char*>(body.data()), bytes, bytes, 0) ||
         !WinHttpReceiveResponse(request.handle, nullptr)) return {};
     HttpResponse response;
     DWORD size = sizeof(response.status);
