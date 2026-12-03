@@ -47940,13 +47940,32 @@ static HMODULE LoadGuestDll(const char* dll)
     }
     // §65: before the already-loaded lookup, which would find OUR steam_api64 and
     // steamclient64 -- the signed-in session -- by bare name.
-    if (g_customRun) if (const char* sb = GhCustomSteamBase(dll)) return GhCustomSteamLoad(dll, sb);
+    std::wstring pinnedRuntime;
+    if (g_customRun) {
+        if (const char* base = GhCustomSteamBase(dll)) return GhCustomSteamLoad(dll, base);
+    }
+#ifdef GH_LAUNCHER
+    else if (g_ghSteamRuntimeProvided.load()) {
+        if (const char* base = GhCustomSteamBase(dll)) {
+            const auto name = GhDllBaseName(base);
+            pinnedRuntime = GhSteamRuntimeFor(std::wstring(name.begin(), name.end()));
+        }
+    }
+#endif
     // A LoadLibrary of a module that is already loaded takes a reference, as the
     // real call does: Gang Beasts' baselib loaded steam_api64.dll by bare name
     // for every lookup and freed it again, and without the reference those
     // FreeLibrary calls unmapped our shim under its own VEH.
-    { HMODULE m = nullptr; if (GetModuleHandleExA(0, dll, &m) && m) return m; }
-    if (HMODULE sm = GhSelfMapFind(dll)) return sm;      // #146: mapped by us, not by the loader
+    {
+        HMODULE m = nullptr;
+        if (pinnedRuntime.empty() ? GetModuleHandleExA(0, dll, &m) :
+                                    GetModuleHandleExW(0, pinnedRuntime.c_str(), &m)) return m;
+    }
+    if (HMODULE sm = GhSelfMapFind(dll)) {
+        if (pinnedRuntime.empty() || !_wcsicmp(pinnedRuntime.c_str(), GhSelfMapPath(sm).c_str())) return sm;
+        SetLastError(ERROR_MOD_NOT_FOUND);
+        return nullptr;
+    }
     // SINGLETON FIX (2026-08-03): basename lookup too — a full-path request like
     // "E:\...\Plugins\x86_64\steam_api64.dll" must not bypass the already-loaded
     // module (see Bed_LoadLibraryExW note). Covers the LoadLibraryA/W beds.
@@ -48001,6 +48020,7 @@ static HMODULE LoadGuestDll(const char* dll)
 
     wchar_t w[1024];
     if (!MultiByteToWideChar(CP_ACP, 0, dll, -1, w, 1024)){
+        if (!pinnedRuntime.empty()) return nullptr;
         HMODULE m = LoadLibraryA(dll);
         if (m) PatchModuleForGuest(m, dll);
         return m;
@@ -48025,20 +48045,11 @@ static HMODULE LoadGuestDll(const char* dll)
         std::wstring m = GhModOvlFor(full);
         if (!m.empty() && GetFileAttributesW(m.c_str()) != INVALID_FILE_ATTRIBUTES) full = m;
     }
-#ifdef GH_LAUNCHER
-    // #258: the Valve runtime the console fetched from Valve's CDN, once verified,
-    // wins over any copy the package or the game folder carries.
-    {
-        std::wstring base = req;
-        size_t s = base.find_last_of(L"\\/");
-        if (s != std::wstring::npos) base = base.substr(s + 1);
-        std::wstring rt = GhSteamRuntimeFor(base);
-        if (!rt.empty()) {
-            full = rt;
-            Diag("STEAMRT " + RegNarrow(base) + " -> " + RegNarrow(rt));
-        }
+    if (!pinnedRuntime.empty()) {
+        full = pinnedRuntime;
+        if (GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES) return nullptr;
+        Diag("STEAMRT resolving verified runtime " + RegNarrow(full));
     }
-#endif
     // Honour the \LocalState\ovl\<basename> flat overlay, then the package
     // install root: if the physical guest file is missing, look for the same
     // basename under LocalState first (WDP-writable), then under g_installDir
@@ -48119,7 +48130,7 @@ static HMODULE LoadGuestDll(const char* dll)
              " altered_ms=" + std::to_string((unsigned long long)tAlt) +
              " total_ms=" + std::to_string((unsigned long long)(GetTickCount64() - tLoad0)));
     }
-    if (!m && !isAbs) m = LoadLibraryA(dll);   // last resort: normal search by bare name
+    if (!m && !isAbs && pinnedRuntime.empty()) m = LoadLibraryA(dll);
     // #146: the loader found the file and bound every import, then the DLL's own
     // DllMain refused (ERROR_DLL_INIT_FAILED) -- bink2w64.dll does exactly this in
     // the app container. Map it ourselves so DllMain runs against our beds.
