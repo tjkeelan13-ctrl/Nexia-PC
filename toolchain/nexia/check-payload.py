@@ -87,7 +87,7 @@ def verify(stage, version, unpacked, profile):
         *(f"guest/x86/{name}" for name in x86),
     }
     if profile == "steam-library":
-        expected.update(("addons/steam/addon.dll", "addons/steam/LICENSE-zlib.txt"))
+        expected.update(("addons/steam/addon.dll", "addons/steam/steam_api64.dll", "addons/steam/LICENSE-zlib.txt"))
     if unpacked:
         expected.add("resources.pri")
     staged = files(stage)

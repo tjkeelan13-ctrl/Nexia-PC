@@ -209,7 +209,10 @@ build_shim() {   # $1 = output dll, $2 = extra define (or empty)
 }
 echo "== build launcher steam shim, inert ($FAM) =="
 build_shim "$STAGE/guest/steam_api64.dll" /DGH_SHIM_INERT
-if [ -z "$STAGE_ONLY" ]; then
+if [[ -n "$STAGE_ONLY" && "${GH_STAGE_PROFILE:-baseline}" == steam-library ]]; then
+  echo "== build bundled Nexia Steam engine bridge ($FAM) =="
+  build_shim "$STAGE/addons/steam/steam_api64.dll" ""
+elif [ -z "$STAGE_ONLY" ]; then
   echo "== build Steam add-on steam shim, engine ($FAM) =="
   build_shim "$GH/artifacts/addon_steam/steam_api64.dll" ""
   sha256sum "$GH/artifacts/addon_steam/steam_api64.dll"
