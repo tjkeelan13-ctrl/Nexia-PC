@@ -211,4 +211,5 @@ inline void GhUiGamePage(const GhUiModalVM& vm, GhTitleListing& listing,
         const float y = view.top + (viewport-thumb) * offset / end;
         GhUiFill(D2D1::RectF(view.right - 4.f*s, y, view.right, y + thumb), GH_ROLE_ACCENT, 0);
     }
+    GhUiRevealMenu(ghuimotion::MenuPage::Game, vm.appId);
 }

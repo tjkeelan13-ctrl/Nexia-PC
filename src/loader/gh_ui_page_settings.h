@@ -64,6 +64,7 @@ inline void GhUiPageSettings(const GhSettingsPage& vm)
         list.ctx = const_cast<GhSettingsPage*>(&vm);
         list.fill = GhSettingsListRow;
         GhUiPageList(list);
+        GhUiRevealMenu(ghuimotion::MenuPage::Settings, unsigned(menu.tab));
         return;
     }
     using ghmetro::Rect;
@@ -143,4 +144,5 @@ inline void GhUiPageSettings(const GhSettingsPage& vm)
     ghmetro::Hint(x,footer,fs,L"A",L"Select",0x197342,85.f);
     ghmetro::Hint(x,footer,fs,L"B",L"Back",0x8E3F3E,85.f);
     if (!menu.dropdown) ghmetro::Hint(x,footer,fs,L"◀ ▶",L"Tabs",0x395B70,100.f);
+    GhUiRevealMenu(ghuimotion::MenuPage::Settings, unsigned(menu.tab), D2D1::RectF(board.left,top,board.right,board.bottom));
 }

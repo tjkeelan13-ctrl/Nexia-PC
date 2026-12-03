@@ -68,6 +68,36 @@ public:
     }
 };
 
+// Page identity is independent of the focused row, transfer progress, report
+// receipt and late-loading metadata. Only navigation starts a new entrance.
+enum class MenuPage { Dashboard, Library, Updates, Settings, Reports, Sharing, Manage, Remote, Game };
+
+class MenuEntrance {
+    MenuPage page_ = MenuPage::Dashboard;
+    unsigned detail_ = 0;
+    uint64_t since_ = 0;
+    bool running_ = false;
+public:
+    float Progress(MenuPage page, unsigned detail, uint64_t now, bool animate) {
+        if (page_ != page || detail_ != detail) {
+            page_ = page;
+            detail_ = detail;
+            since_ = now;
+            running_ = animate;
+        }
+        if (!animate || now < since_ || now - since_ >= durationMs)
+            running_ = false;
+        return running_ ? Ease(now - since_) : 1.f;
+    }
+};
+
+// Let the left edge emerge first. Both edges are visible from the first frame.
+inline float MenuShade(float progress, float across)
+{
+    const float fade = std::clamp(progress * 1.24f - across * .24f, 0.f, 1.f);
+    return .46f * (1.f - fade);
+}
+
 inline bool Contains(float x, float y, float left, float top, float right, float bottom)
 {
     return x >= left && x < right && y >= top && y < bottom;

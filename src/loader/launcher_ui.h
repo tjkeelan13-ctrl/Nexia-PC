@@ -1271,6 +1271,7 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     // list renderer for `list` and `blades`, which have no tile view, so one
     // call covers all three layouts.
     GhUiPageGrid(vm);
+    GhUiRevealMenu(ghuimotion::MenuPage::Library);
 
     LuiDrawPrompt(promptKind, promptName);
 
@@ -4558,6 +4559,7 @@ static void LuiDrawPackages(const std::vector<LuiPkgRow>& rows, int sel, const s
 
         g_lui.dc->BeginDraw();
         GhUiPageProgress(pv);
+        GhUiRevealMenu(ghuimotion::MenuPage::Updates);
         g_lui.dc->EndDraw();
         return;
     }
@@ -4598,6 +4600,7 @@ static void LuiDrawPackages(const std::vector<LuiPkgRow>& rows, int sel, const s
 
     g_lui.dc->BeginDraw();
     GhUiPageList(vm);
+    GhUiRevealMenu(ghuimotion::MenuPage::Updates);
 
     if (!ask.empty()) {
         GhUiModalVM mv;
@@ -4686,6 +4689,7 @@ static void LuiDrawTitlePage(const LauncherItem& it, LuiTitleView& view, int pro
     view.Draw(it, vm);
 #else
     GhUiPageModal(vm);
+    GhUiRevealMenu(ghuimotion::MenuPage::Game, vm.appId);
 #endif
     LuiDrawPrompt(prompt, name);
     g_lui.dc->EndDraw();
@@ -5098,6 +5102,7 @@ static void LauncherDiagnostics(std::atomic<ULONGLONG>* crashHeartbeat = nullptr
         vm.addChoice(L"B  Back");
         g_lui.dc->BeginDraw();
         GhUiPageModal(vm);
+        GhUiRevealMenu(ghuimotion::MenuPage::Reports);
         g_lui.dc->EndDraw();
         LuiPresent();
         Sleep(16);
@@ -9269,6 +9274,7 @@ static void LauncherRemote()
         vm.chrome.footer.set(foot.c_str());
         g_lui.dc->BeginDraw();
         GhUiPageQr(vm);
+        GhUiRevealMenu(ghuimotion::MenuPage::Remote);
         g_lui.dc->EndDraw();
         LuiPresent();
         Sleep(30);
@@ -9352,6 +9358,7 @@ static void LauncherFromPc()
         vm.chrome.footer.set(foot.c_str());
         g_lui.dc->BeginDraw();
         GhUiPageQr(vm);
+        GhUiRevealMenu(ghuimotion::MenuPage::Manage);
         g_lui.dc->EndDraw();
         LuiPresent();
         Sleep(30);
@@ -9549,6 +9556,8 @@ static std::wstring LauncherPickGuest(const std::wstring& status)
     auto openTitle = [&](bool fromDashboard) {
         titleOrigin = ghlibrary::PageOrigin::Open(items, sel, ws.drawer, g_pickQuery, fromDashboard);
         titleOpen = true;
+        // A local executable can have app ID zero. Every explicit open is a new visit.
+        g_ghUiMenuEntrance = {};
         if (!fromDashboard) LuiDashboardSound(ghdashsound::Cue::Select);
         transition();
     };

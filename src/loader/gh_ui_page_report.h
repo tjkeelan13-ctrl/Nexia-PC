@@ -166,6 +166,7 @@ inline void GhUiPageReportSharing(int selected, bool sharing, const wchar_t* cap
 {
     if (GhDashboardSteelTheme()) {
         ghreportmetro::Sharing(selected, sharing, captureState, captureAction, canArm, failed);
+        GhUiRevealMenu(ghuimotion::MenuPage::Sharing);
         return;
     }
     struct Settings { bool sharing; const wchar_t* capture; } settings{sharing, captureState};
@@ -199,6 +200,7 @@ inline void GhUiPageReportSharing(int selected, bool sharing, const wchar_t* cap
         vm.detail2.set(L"If Nexia closes, the last checkpoint may help locate the failure. A checkpoint alone does not confirm a crash.");
     }
     GhUiPageList(vm);
+    GhUiRevealMenu(ghuimotion::MenuPage::Sharing);
 }
 
 inline void GhUiPageCrashReport(const ghcollect::DeliveryView& view, ghreportui::Action selected,
@@ -206,6 +208,7 @@ inline void GhUiPageCrashReport(const ghcollect::DeliveryView& view, ghreportui:
 {
     if (GhDashboardSteelTheme()) {
         ghreportmetro::Report(view, selected, exportEnabled, localStatus);
+        GhUiRevealMenu(ghuimotion::MenuPage::Reports);
         return;
     }
     using namespace ghreportui;
@@ -258,4 +261,5 @@ inline void GhUiPageCrashReport(const ghcollect::DeliveryView& view, ghreportui:
         GhUiTextDraw(localStatus, GH_TYPE_SMALL, GhUiCutTop(foot, smallLine * 1.15f), GH_ROLE_TEXT_ON_BG);
     GhUiParagraph(L"Shares the build, known title, error codes and available loader events. Raw logs stay on this console. Private reports expire after three days.",
                   GH_TYPE_SMALL, foot, GH_ROLE_TEXT_DIM_ON_BG);
+    GhUiRevealMenu(ghuimotion::MenuPage::Reports);
 }

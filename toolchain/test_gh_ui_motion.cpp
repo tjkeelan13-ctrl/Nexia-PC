@@ -51,6 +51,32 @@ int main()
     assert(slide.Offset(2,-1,340,true) == 0.f);
     assert(slide.Offset(3,1,341,false) == 0.f);
     assert(slide.Offset(3,1,342,true) == 0.f);
+    MenuEntrance menu;
+    assert(menu.Progress(MenuPage::Settings, 0, 100, true) == 0.f);
+    const float entering = menu.Progress(MenuPage::Settings, 0, 140, true);
+    assert(entering > 0.f && entering < 1.f);
+    assert(MenuShade(entering, 0.f) < MenuShade(entering, 1.f));
+    assert(MenuShade(0.f, 1.f) < .5f && MenuShade(1.f, 1.f) == 0.f);
+    // Repeated paints (including focus, dropdown, settings save, or a library
+    // rescan) keep the same route. Only a new tab or opened menu restarts.
+    assert(menu.Progress(MenuPage::Settings, 0, 250, true) == 1.f);
+    assert(menu.Progress(MenuPage::Settings, 0, 800, true) == 1.f);
+    assert(menu.Progress(MenuPage::Settings, 1, 801, true) == 0.f);
+    assert(menu.Progress(MenuPage::Settings, 0, 840, true) == 0.f);
+    uint64_t clock = 900;
+    for (MenuPage page : {MenuPage::Library, MenuPage::Game, MenuPage::Reports,
+                          MenuPage::Sharing, MenuPage::Updates, MenuPage::Manage}) {
+        assert(menu.Progress(page, 0, clock, true) == 0.f);
+        clock += durationMs;
+        assert(menu.Progress(page, 0, clock, true) == 1.f);
+    }
+    // Switching off immediately settles any moving page. Re-enabling while
+    // still on it cannot make a settled UI pulse.
+    assert(menu.Progress(MenuPage::Game, 220, ++clock, true) == 0.f);
+    assert(menu.Progress(MenuPage::Game, 220, ++clock, false) == 1.f);
+    assert(menu.Progress(MenuPage::Game, 220, ++clock, true) == 1.f);
+    assert(menu.Progress(MenuPage::Game, 4000, ++clock, false) == 1.f);
+    assert(menu.Progress(MenuPage::Game, 4000, ++clock, true) == 1.f);
     Guide guide;
     auto start = guide.Reveal(3, 6, 1000);
     assert(start > 0.f && start < .25f);
@@ -58,5 +84,5 @@ int main()
     assert(guide.Reveal(3, 6, 2000) == 1.f);
     assert(guide.Reveal(3, 7, 2001) == start);
     assert(guide.Reveal(1, 7, 2050) == start);
-    puts("UI motion timing, reversal, identity, pointer bounds and guide reveal passed");
+    puts("UI motion timing, child-menu entry, reversal, pointer bounds and guide reveal passed");
 }
