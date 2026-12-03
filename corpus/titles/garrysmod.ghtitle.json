@@ -16,7 +16,7 @@
     ]
   },
   "args": "-condebug --single-process --no-sandbox",
-  "input": "builtin-source",
+  "input": "builtin-gmod",
   "knobs": {
     "gh_dsound": 1
   }

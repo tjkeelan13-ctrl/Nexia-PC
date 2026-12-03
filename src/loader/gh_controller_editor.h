@@ -114,9 +114,9 @@ static bool LuiPickBinding(LuiBindingContext& context, int src, bool combination
 {
     std::vector<GhBind> targets{{}};
     if (GhSrcIsAnalog(src)) {
-        for (int kind : {GH_TGT_MOUSE, GH_TGT_WASD, GH_TGT_ARROWS}) targets.push_back({kind,0});
+        for (int kind : {GH_TGT_MOUSE, GH_TGT_WASD, GH_TGT_ARROWS, GH_TGT_GAME_MOVE}) targets.push_back({kind,0});
     } else {
-        for (int kind : {GH_TGT_WHEEL_UP, GH_TGT_WHEEL_DOWN, GH_TGT_MOUSE_LEFT,
+        for (int kind : {GH_TGT_GAME_JUMP, GH_TGT_WHEEL_UP, GH_TGT_WHEEL_DOWN, GH_TGT_MOUSE_LEFT,
                          GH_TGT_MOUSE_RIGHT, GH_TGT_MOUSE_MIDDLE}) targets.push_back({kind,0});
         for (int key : {VK_RETURN,VK_ESCAPE,VK_SPACE,VK_TAB,VK_SHIFT,VK_CONTROL,VK_MENU,
                         VK_UP,VK_DOWN,VK_LEFT,VK_RIGHT,VK_BACK,VK_DELETE,VK_HOME,VK_END,
@@ -194,10 +194,12 @@ static bool LuiTuneController(LuiBindingContext& context, GhInputProfile& profil
         const int percent = (profile.dead*100+16383)/32767;
         chosen = LuiBindingChoice(context,L"Stick and menu settings",L"Use the right stick for precision pointer control.",{
             {L"Pointer sensitivity",std::to_wstring(profile.sens)+L"%"},
-            {L"Stick deadzone",std::to_wstring(percent)+L"%"},
+            {L"Movement deadzone",std::to_wstring(percent)+L"%"},
             {L"Invert vertical pointer",profile.invertY ? L"On" : L"Off"},
             {L"D-pad menu focus",profile.menuNavigation ? L"On" : L"Off"},
-            {L"Precision menu pointer",profile.precisionPointer ? L"On" : L"Off"}},chosen);
+            {L"Precision menu pointer",profile.precisionPointer ? L"On" : L"Off"},
+            {L"Right-stick look deadzone",profile.lookDead<0 ? L"Same as movement" :
+                std::to_wstring((profile.lookDead*100+16383)/32767)+L"%"}},chosen);
         if (chosen<0) return changed;
         if (chosen==2) profile.invertY = !profile.invertY;
         else if (chosen==3) profile.menuNavigation = !profile.menuNavigation;
@@ -205,12 +207,15 @@ static bool LuiTuneController(LuiBindingContext& context, GhInputProfile& profil
         else {
             const int step = chosen==0 ? 5 : 2, start = chosen==0 ? 25 : 0, end = chosen==0 ? 200 : 90;
             std::vector<LuiBindingRow> values;
+            if (chosen==5) values.push_back({L"Same as movement",L""});
             for (int i=start;i<=end;i+=step) values.push_back({std::to_wstring(i)+L"%",L""});
-            const int i = LuiBindingChoice(context,chosen==0 ? L"Pointer sensitivity" : L"Stick deadzone",
+            const int i = LuiBindingChoice(context,chosen==0 ? L"Pointer sensitivity" : chosen==5 ? L"Right-stick look deadzone" : L"Movement deadzone",
                 chosen==0 ? L"100% is the default speed." : L"Lower values respond to smaller movements.",values,
+                chosen==5 ? (profile.lookDead<0 ? 0 : 1+(profile.lookDead*100/32767+step/2)/step) :
                 ((chosen==0 ? profile.sens : percent)-start+step/2)/step);
             if (i<0) continue;
             if (chosen==0) profile.sens = start+i*step;
+            else if (chosen==5) profile.lookDead=i ? (start+(i-1)*step)*32767/100 : -1;
             else profile.dead = (start+i*step)*32767/100;
         }
         changed = true;
@@ -221,24 +226,29 @@ static void LuiEditPlayerBindings(LuiBindingContext& context, const LauncherItem
 {
     const auto slash = game.guest.find_last_of(L"/\\");
     const auto base = game.guest.substr(slash==std::wstring::npos ? 0 : slash+1);
-    const auto* title = GhTitleByExe(base,game.app);
-    if (!title && game.app) {
+    const bool custom = game.source && !strcmp(game.source,"custom");
+    const auto* title = custom ? nullptr : GhTitleMatch(base,game.app);
+    if (!custom && !title && game.app) {
         for (const auto& candidate : GhTitles())
             if (candidate.steamAppId==game.app) { title=&candidate; break; }
     }
     GhInputProfile draft{};
     char saved[32]{};
     int enabled = 1;
-    if (!(scope.Load(saved,enabled) ||
-          (scope.player==1 && GhInputReadActive(game.app ? game.app : GhInputHashDir(dir.c_str()),saved,32,&enabled))) ||
-        !GhInputLoadFile(saved,draft)) {
-        if (!title || !GhInputLoadFile(title->input.c_str(),draft)) GhInputMakeOff(draft);
-        enabled = strcmp(draft.id,"builtin-off")!=0;
-    }
-    const std::wstring heading = L"Player " + std::to_wstring(scope.player) + L" bindings";
+    const bool found=scope.Load(saved,enabled) ||
+        (scope.player==1 && GhInputReadActive(game.app ? game.app : GhInputHashDir(dir.c_str()),saved,32,&enabled));
+    bool recommended=!found || !strcmp(saved,"title-default") || !GhInputLoadForTitle(saved,title,draft);
+    auto loadRecommended=[&] {
+        if (!title || !GhInputLoadForTitle(title->input.c_str(),title,draft)) GhInputBuiltinById(GhInputFallbackId(),draft);
+        enabled=strcmp(draft.id,"builtin-off")!=0;
+    };
+    if (recommended) loadRecommended();
+    else enabled=enabled && strcmp(draft.id,"builtin-off");
+    const std::wstring heading = L"Player " + std::to_wstring(scope.player);
     bool customized = false;
     int choice = 0;
-    std::wstring message = L"Use a separate layout for each game and player.";
+    std::wstring message = recommended ? L"Using the recommended game layout." :
+        enabled ? L"Using this player's saved layout." : L"Saved layout is off. Native game controls are active.";
     for (;;) {
         choice = LuiBindingChoice(context,heading,message,{
             {L"Preset",draft.name},{L"Buttons and sticks",L""},{L"Button combinations",L""},
@@ -246,24 +256,25 @@ static void LuiEditPlayerBindings(LuiBindingContext& context, const LauncherItem
             {L"Save without switching players",L""}},choice);
         if (choice<0) return;
         if (choice==0) {
-            const char* presets[] = {"builtin-off","builtin-source","builtin-equipment","builtin-wasd","builtin-mouse"};
-            const int p = LuiBindingChoice(context,L"Controller preset",L"Start from a preset, then customize its controls.",{
-                {L"Native game controls",L""},{L"Classic FPS + menus",L""},{L"Native + bumper wheel",L""},
-                {L"WASD + mouse",L""},{L"Pointer",L""}});
+            const char* presets[] = {"title-default","builtin-off","builtin-source","builtin-equipment","builtin-wasd","builtin-mouse"};
+            const int p=LuiBindingChoice(context,L"Controller preset",L"Choose Recommended to follow this game's title profile.",{
+                {L"Recommended for this game",L""},{L"Native game controls",L""},{L"Classic FPS + menus",L""},
+                {L"Native + bumper wheel",L""},{L"WASD + mouse",L""},{L"Pointer",L""}});
             if (p>=0) {
-                GhInputBuiltinById(presets[p],draft);
-                customized = false;
-                enabled = p!=0;
+                recommended=p==0;
+                if (recommended) loadRecommended();
+                else { GhInputLoadForTitle(presets[p],title,draft); enabled=p!=1; }
+                customized=false;
             }
         } else if (choice<=3) {
             const bool edited = choice==3 ? LuiTuneController(context,draft) : LuiEditButtons(context,draft,choice==2);
-            if (edited) { customized = true; enabled = 1; }
+            if (edited) { customized = true; recommended=false; enabled = 1; }
         } else {
             if (customized) {
                 strcpy(draft.id,scope.ProfileId().c_str());
                 swprintf(draft.name,32,L"Player %d layout",scope.player);
             }
-            if (GhInputSaveProfile(draft) && scope.Store(draft.id,enabled!=0) &&
+            if ((!customized || GhInputSaveProfile(draft)) && scope.Store(recommended ? "title-default" : draft.id,enabled!=0) &&
                 (choice==5 || scope.Activate())) {
                 message = choice==4 ? L"Saved. This layout will be used at the next launch." : L"Player layout saved.";
                 customized = false;

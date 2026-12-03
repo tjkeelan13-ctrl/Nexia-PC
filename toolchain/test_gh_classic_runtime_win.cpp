@@ -1,0 +1,117 @@
+// Exercise the same interpreter, local file resolution and published input
+// mask as the Windows launcher. Only the controller/guest event endpoints
+// below are fixtures. Run from an empty scratch directory.
+#define NOMINMAX
+#include <windows.h>
+#include <xinput.h>
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+#include "gh_repo.h"
+
+static constexpr auto kLocalState=L".\\";
+struct GhTitle { unsigned steamAppId; std::string input; };
+static GhTitle* g_title=nullptr;
+static bool g_customRun=false,g_overlayOpen=false,g_guestRunning=true,g_padConnected=true,g_synSticky=false;
+static bool g_vkDown[256]{},g_kmActive=false;
+static LONG g_kmCurX=0,g_kmCurY=0,g_winW=1280,g_winH=720;
+static std::atomic<bool> g_kmRemapOn{},g_kmPadPointer{},g_guestInputReady{},g_guestCursorNull{};
+static std::atomic<int> g_guestCursorCount{};
+static std::wstring g_guestRootDir;
+static std::mutex g_kmMutex,g_padMutex;
+static XINPUT_GAMEPAD g_padState{};
+struct GhWgiPadReading {
+    unsigned Buttons{}; double LeftTrigger{},RightTrigger{},LeftThumbstickX{},LeftThumbstickY{},RightThumbstickX{},RightThumbstickY{};
+};
+static void Diag(const std::string&) {}
+namespace ghdiag { enum class Cause { SavedProfileUnavailable }; }
+static int missing=0;
+static void GhRecordDiagnostic(ghdiag::Cause) { ++missing; }
+static void EnsureRealDir(const std::wstring& path) { std::filesystem::create_directories(path); }
+static void EnsureParentOf(const std::wstring& path) { EnsureRealDir(std::filesystem::path(path).parent_path().wstring()); }
+static bool ReadWholeFile(const std::wstring& p,std::vector<uint8_t>& b) { return ghrepo::ReadFileAll(p,b,256*1024); }
+static std::wstring GhResolveGuestFilePath(const wchar_t* path) { return std::filesystem::absolute(path).wstring(); }
+static unsigned GhRawInput() { return 4; }
+struct KeyEvent { UINT msg, vk; };
+static std::vector<KeyEvent> events;
+static std::vector<unsigned> rawDown;
+static void KM_Push(UINT msg,WPARAM vk,LPARAM) { events.push_back({msg,UINT(vk)}); }
+static void PushRawKeyboard(USHORT vk,USHORT,bool down,bool) { if (down) rawDown.push_back(vk); }
+static int mouse=0,wheel=0;
+static void ApplyMouseSample(unsigned buttons,short,short,short scroll) { mouse=buttons; wheel+=scroll; }
+#include "gh_input.h"
+
+static void launch(GhTitle& title) {
+    g_guestInputReady=false; g_title=&title; g_padState={};
+    GhInputOnGuestStart(title.steamAppId,L".\\",L"game.exe");
+    g_guestInputReady=true;
+}
+static void tick(WORD buttons=0,BYTE rt=0,SHORT lx=0) {
+    g_padState={}; g_padState.wButtons=buttons; g_padState.bRightTrigger=rt; g_padState.sThumbLX=lx;
+    GhInputApply();
+}
+int wmain(int argc,wchar_t** argv)
+{
+    if (argc!=2 || !std::filesystem::create_directory(argv[1])) return 2;
+    std::filesystem::current_path(argv[1]);
+    GhTitle hl{70,"builtin-goldsrc"}, gmod{4000,"builtin-gmod"}, hl2{220,"builtin-wasd"};
+    EnsureRealDir(L"valve");
+    assert(ghrepo::WriteFileAtomic(L"valve\\config.cfg","unbindall\nbind W +forward\nbind D +moveright\nbind SPACE +moveleft\nbind J +jump\n"));
+    launch(hl);
+    tick(0,0,16000); tick(0,0,16000);
+    assert(!g_vkDown['D']); // stick was already held at launch
+    tick(); events.clear(); rawDown.clear();
+    tick(0,255,4500);
+    assert(g_vkDown['J'] && !g_vkDown[VK_SPACE] && !g_vkDown['D']);
+    assert(rawDown==std::vector<unsigned>{'J'});
+    XINPUT_GAMEPAD xi=g_padState; GhInputMaskXInput(&xi);
+    assert(!xi.sThumbLX && !xi.bRightTrigger && GhInputFilterMerged());
+    GhWgiPadReading wgi{}; wgi.LeftThumbstickX=1.; wgi.RightTrigger=1.;
+    GhInputMaskWgi(&wgi);
+    assert(wgi.LeftThumbstickX==0. && wgi.RightTrigger==0.);
+    tick(); assert(!g_vkDown['J'] && events.back().msg==WM_KEYUP);
+    assert(ghrepo::WriteFileAtomic(L"valve\\config.cfg","unbindall\nbind D +moveright\nbind K +jump\n"));
+    g_classicConfig->nextCheck=0;
+    for (int i=0;i<100;++i) {
+        tick(); auto snapshot=g_classicConfig->keys.load();
+        if (snapshot && (*snapshot)[ghclassic::Jump]=='K') break;
+        Sleep(10);
+    }
+    tick(); tick(0,255);
+    assert(g_vkDown['K'] && !g_vkDown['J']); tick();
+
+    launch(gmod); tick(); wheel=0;
+    tick(XINPUT_GAMEPAD_LEFT_SHOULDER); tick(XINPUT_GAMEPAD_LEFT_SHOULDER); assert(wheel==120);
+    tick(); tick(XINPUT_GAMEPAD_RIGHT_SHOULDER); assert(wheel==0); tick();
+    tick(XINPUT_GAMEPAD_A,255); assert(mouse==1 && g_vkDown[VK_SPACE]); tick();
+    assert(!mouse && !g_vkDown[VK_SPACE]);
+    tick(XINPUT_GAMEPAD_DPAD_DOWN); tick(); tick(XINPUT_GAMEPAD_A);
+    assert(!mouse && g_vkDown[VK_RETURN]); tick();
+    GhInputScope player{70,true,2};
+    assert(player.Store("builtin-off",false) && player.Activate());
+    launch(hl); assert(!g_kmRemapOn && g_inputPlayer==2 && !GhInputFilterMerged());
+    xi={}; xi.wButtons=XINPUT_GAMEPAD_A; xi.sThumbLX=23000; xi.bRightTrigger=255;
+    GhInputMaskXInput(&xi);
+    assert(xi.wButtons==XINPUT_GAMEPAD_A && xi.sThumbLX==23000 && xi.bRightTrigger==255);
+    assert(player.Store("builtin-source",true));
+    launch(hl); assert(!strcmp(g_ghProf.id,"builtin-goldsrc"));
+    assert(player.Store("missing-custom",true));
+    launch(hl); assert(missing==1 && !strcmp(g_ghProf.id,"builtin-goldsrc"));
+    assert(player.Store("title-default",true)); launch(hl); assert(missing==1);
+    auto custom=g_ghProf; strcpy(custom.id,"saved-layout");
+    custom.bind[GH_SRC_RT]={GH_TGT_KEY,'Z'}; custom.dead=13000; custom.lookDead=6000;
+    assert(GhInputSaveProfile(custom) && player.Store(custom.id,true));
+    launch(hl); tick(); tick(0,255); assert(g_vkDown['Z'] && !g_vkDown['K'] && g_ghProf.dead==13000 && g_ghProf.lookDead==6000);
+    GhInputScope first{70,true,1}; assert(first.Activate());
+    assert(ghrepo::WriteFileAtomic(GhInputActivePath(),"70 builtin-off 0\n"));
+    launch(hl); assert(!g_kmRemapOn && g_inputPlayer==1);
+    assert(first.Store("title-default",true));
+    launch(hl); assert(g_kmRemapOn && !strcmp(g_ghProf.id,"builtin-goldsrc"));
+    launch(hl2); assert(!GhInputFilterMerged()); assert(!strcmp(g_ghProf.id,"builtin-wasd") && g_ghProf.lookDead==-1);
+    puts("Windows title preset, profile precedence, live config refresh, raw keys, controller masks and wheel integration passed");
+}

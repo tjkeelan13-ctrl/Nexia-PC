@@ -19,7 +19,7 @@
       "args": "-game valve -soft -condebug -novid -w 1280 -h 720"
     }
   },
-  "input": "builtin-source",
+  "input": "builtin-goldsrc",
   "knobs": {
     "gh_dsound": 1,
     "gh_x86_native": 1,

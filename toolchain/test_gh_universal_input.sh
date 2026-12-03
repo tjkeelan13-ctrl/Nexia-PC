@@ -9,3 +9,6 @@ g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -fno-sanitize-recover=all -I src/loader toolchain/test_gh_pro_controls.cpp -o "$work/pro"
 "$work/pro"
+g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -fno-sanitize-recover=all -I src/loader toolchain/test_gh_classic_controls.cpp -o "$work/classic"
+"$work/classic"

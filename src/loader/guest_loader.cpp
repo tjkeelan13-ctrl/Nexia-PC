@@ -37981,6 +37981,7 @@ static GhWgiNavReadFn g_realWgiNavRead = nullptr;
 #ifdef GH_LAUNCHER
 static void GhInputMaskXInput(XINPUT_GAMEPAD* g);
 static void GhInputMaskWgi(GhWgiPadReading* out);
+static bool GhInputFilterMerged();
 #endif
 
 static bool GhPatchVtblSlot(void* obj, int slot, void* hook, void** origOut)
@@ -38415,7 +38416,14 @@ static HRESULT STDMETHODCALLTYPE Hook_WgiPadRead(void* self, GhWgiPadReading* ou
         GhInputMaskWgi(out);
     }
 #endif
-    if (GhWgiInjectOn()) GhWgiMergeSynth(out);          // #214
+    if (GhWgiInjectOn()) {
+        GhWgiMergeSynth(out);          // #214
+#ifdef GH_LAUNCHER
+        // Only these title adapters own the merged input too. Keep other
+        // titles' explicitly configured WGI injection probes unchanged.
+        if (GhInputFilterMerged()) GhInputMaskWgi(out);
+#endif
+    }
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE Hook_WgiNavRead(void* self, GhWgiNavReading* out)
