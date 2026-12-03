@@ -1,0 +1,129 @@
+// USER32 key queries used by 32-bit keyboard-binding screens. Resolve the
+// platform exports by name because Xbox ships a smaller USER32 than desktop.
+#pragma once
+#include <windows.h>
+#include <algorithm>
+#include <string>
+#include "gh_x86_thunk.h"
+
+namespace ghx86 {
+
+template<void* (*Resolve)(const char*, const char*)>
+struct KeyboardBeds {
+    using MapFn = UINT (WINAPI*)(UINT, UINT);
+    using MapExFn = UINT (WINAPI*)(UINT, UINT, HKL);
+    using NameWFn = int (WINAPI*)(LONG, wchar_t*, int);
+    using NameAFn = int (WINAPI*)(LONG, char*, int);
+
+    static UINT Map(UINT code, UINT mode, HKL layout, bool extended, bool ansi)
+    {
+        static const auto mapW = reinterpret_cast<MapFn>(Resolve("user32.dll", "MapVirtualKeyW"));
+        static const auto mapA = reinterpret_cast<MapFn>(Resolve("user32.dll", "MapVirtualKeyA"));
+        static const auto exW = reinterpret_cast<MapExFn>(Resolve("user32.dll", "MapVirtualKeyExW"));
+        static const auto exA = reinterpret_cast<MapExFn>(Resolve("user32.dll", "MapVirtualKeyExA"));
+        if (extended && ansi && exA) return exA(code, mode, layout);
+        if (!extended && ansi && mapA) return mapA(code, mode);
+        UINT value = 0;
+        if (extended && exW) value = exW(code, mode, layout);
+        else if (mapW) value = mapW(code, mode);
+        if (!ansi || mode != 2 /* MAPVK_VK_TO_CHAR */ || !value) return value;
+
+        const wchar_t character = static_cast<wchar_t>(value);
+        char encoded = 0;
+        if (WideCharToMultiByte(CP_ACP, 0, &character, 1, &encoded, 1, nullptr, nullptr) != 1) return 0;
+        return (value & 0x80000000u) | static_cast<unsigned char>(encoded);
+    }
+
+    // Only used if the host has no key-name export. Ask its active layout to
+    // map the scan code, including the extended prefix for right-side keys.
+    static std::wstring FallbackName(LONG flags)
+    {
+        const UINT scan = (static_cast<UINT>(flags) >> 16) & 255;
+        const bool extended = (flags & (1u << 24)) != 0;
+        const bool generic = (flags & (1u << 25)) != 0;
+        const UINT vk = Map(scan | (extended ? 0xe000u : 0), 3 /* MAPVK_VSC_TO_VK_EX */, nullptr, false, false);
+        // Some layouts map both the keypad and the dedicated navigation key
+        // to VK_UP, VK_HOME, etc. Their key names still distinguish the pad.
+        if (!extended && scan >= 0x47 && scan <= 0x53) {
+            constexpr const wchar_t* keypad[] = { L"Num 7", L"Num 8", L"Num 9", L"Num -",
+                L"Num 4", L"Num 5", L"Num 6", L"Num +", L"Num 1", L"Num 2", L"Num 3", L"Num 0", L"Num Del" };
+            return keypad[scan - 0x47];
+        }
+        if (vk >= 'A' && vk <= 'Z') return std::wstring(1, static_cast<wchar_t>(vk));
+        if (vk >= VK_F1 && vk <= VK_F24) return L"F" + std::to_wstring(vk - VK_F1 + 1);
+        if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return L"Num " + std::to_wstring(vk - VK_NUMPAD0);
+        switch (vk) {
+        case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: return !generic && vk == VK_RSHIFT ? L"Right Shift" : L"Shift";
+        case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: return !generic && extended ? L"Right Ctrl" : L"Ctrl";
+        case VK_MENU: case VK_LMENU: case VK_RMENU: return !generic && extended ? L"Right Alt" : L"Alt";
+        case VK_RETURN: return extended ? L"Num Enter" : L"Enter";
+        case VK_ESCAPE: return L"Esc";          case VK_BACK: return L"Backspace";
+        case VK_TAB: return L"Tab";             case VK_SPACE: return L"Space";
+        case VK_LEFT: return L"Left";           case VK_RIGHT: return L"Right";
+        case VK_UP: return L"Up";               case VK_DOWN: return L"Down";
+        case VK_PRIOR: return L"Page Up";       case VK_NEXT: return L"Page Down";
+        case VK_HOME: return L"Home";           case VK_END: return L"End";
+        case VK_DELETE: return L"Delete";       case VK_INSERT: return L"Insert";
+        case VK_CAPITAL: return L"Caps Lock";   case VK_NUMLOCK: return L"Num Lock";
+        case VK_SCROLL: return L"Scroll Lock";  case VK_PAUSE: return L"Pause";
+        case VK_SNAPSHOT: return L"Print Screen";
+        case VK_DIVIDE: return L"Num /";         case VK_MULTIPLY: return L"Num *";
+        }
+        const UINT ch = vk ? Map(vk, 2 /* MAPVK_VK_TO_CHAR */, nullptr, false, false) : 0;
+        // A dead-key indicator occupies bit 31. Avoid inventing a glyph/name.
+        return ch >= 0x20 && ch <= 0xfffe ? std::wstring(1, static_cast<wchar_t>(ch)) : std::wstring{};
+    }
+
+    static int WideName(LONG flags, wchar_t* out, int capacity)
+    {
+        static const auto native = reinterpret_cast<NameWFn>(Resolve("user32.dll", "GetKeyNameTextW"));
+        if (!out || capacity <= 0) return 0;
+        if (native) return native(flags, out, capacity);
+        const auto label = FallbackName(flags);
+        const size_t count = (std::min)(label.size(), static_cast<size_t>(capacity - 1));
+        std::copy_n(label.data(), count, out);
+        out[count] = L'\0';
+        return static_cast<int>(count);
+    }
+
+    static int AnsiName(LONG flags, char* out, int capacity)
+    {
+        static const auto native = reinterpret_cast<NameAFn>(Resolve("user32.dll", "GetKeyNameTextA"));
+        if (!out || capacity <= 0) return 0;
+        if (native) return native(flags, out, capacity);
+        out[0] = '\0';
+        wchar_t wide[256];
+        int chars = WideName(flags, wide, 256);
+        // Only copy complete characters when a localized name exceeds the
+        // guest's byte buffer. Win32's reported count excludes the terminator.
+        while (chars > 0) {
+            const int bytes = WideCharToMultiByte(CP_ACP, 0, wide, chars, nullptr, 0, nullptr, nullptr);
+            if (bytes && bytes < capacity) {
+                const int written = WideCharToMultiByte(CP_ACP, 0, wide, chars, out, capacity - 1, nullptr, nullptr);
+                out[written] = '\0';
+                return written;
+            }
+            --chars;
+            if (chars && wide[chars] >= 0xdc00 && wide[chars] <= 0xdfff) --chars;
+        }
+        return 0;
+    }
+
+    static void Register(ThunkRegistry& r)
+    {
+        GH_X86_BED(r, "user32.dll", "MapVirtualKeyA", 8,
+            [](Machine&, const uint32_t* a) -> uint64_t { return Map(a[0], a[1], nullptr, false, true); });
+        GH_X86_BED(r, "user32.dll", "MapVirtualKeyW", 8,
+            [](Machine&, const uint32_t* a) -> uint64_t { return Map(a[0], a[1], nullptr, false, false); });
+        GH_X86_BED(r, "user32.dll", "MapVirtualKeyExA", 12,
+            [](Machine&, const uint32_t* a) -> uint64_t { return Map(a[0], a[1], (HKL)(uintptr_t)a[2], true, true); });
+        GH_X86_BED(r, "user32.dll", "MapVirtualKeyExW", 12,
+            [](Machine&, const uint32_t* a) -> uint64_t { return Map(a[0], a[1], (HKL)(uintptr_t)a[2], true, false); });
+        GH_X86_BED(r, "user32.dll", "GetKeyNameTextA", 12,
+            [](Machine&, const uint32_t* a) -> uint64_t { return AnsiName(static_cast<LONG>(a[0]), (char*)(uintptr_t)a[1], static_cast<int>(a[2])); });
+        GH_X86_BED(r, "user32.dll", "GetKeyNameTextW", 12,
+            [](Machine&, const uint32_t* a) -> uint64_t { return WideName(static_cast<LONG>(a[0]), (wchar_t*)(uintptr_t)a[1], static_cast<int>(a[2])); });
+    }
+};
+
+} // namespace ghx86
