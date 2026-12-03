@@ -750,11 +750,16 @@ static GhUiProgressVM MakeProgressFixture()
     vm.chrome.statusDot  = true;
     vm.chrome.statusRole = GH_ROLE_ACCENT;
     vm.chrome.status.set(L"Downloading Half-Life 2");
-    vm.chrome.footer.set(L"B  Stop \u00B7 the download resumes where it left off");
-    vm.heading.set(L"Depot 221 of 4  \u00B7  writing files");
+    vm.chrome.footer.set(L"B  Cancel \u2014 you can resume it later");
+    vm.heading.set(L"downloading");
     vm.frac = 0.42f;
-    vm.amount.set(L"42%   1807.3 MB");
-    vm.rate.set(L"files 1204 / 2871");
+    vm.amount.set(L"42%   1807.3 MB written");
+    vm.detail.set(L"files 1204 / 2871");
+    vm.rate.set(L"Download 125.5 Mbps");
+    vm.eta.set(L"about 3 min left");
+    vm.addLine(L"Disk read    128.0 MB/s");
+    vm.addLine(L"Disk write   35.2 MB/s");
+    vm.addLine(L"Downloaded 1421.6 MB in 94.2 s");
     return vm;
 }
 

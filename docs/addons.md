@@ -109,6 +109,7 @@ Owned by the host, valid for the process lifetime.
 | `steamSkipDepots(app, out, cap)` | 0.0.824.0 | Depot ids the title config tells the download to leave out. Returns how many were written |
 | `steamFastDownloads()` | Nexia experimental | Returns 1 when the current Steam acquire has the user's Fast downloads setting enabled. Check `GH_HOST_HAS` before calling it. |
 | `downloadMetrics(networkBytes, installedBytes, elapsedMs)` | Nexia experimental | Optional acquire-thread update with cumulative chunk body bytes, newly written file bytes and elapsed milliseconds. Reused files add no new bytes. |
+| `downloadIoMetrics(networkBytes, diskReadBytes, installedBytes, elapsedMs)` | Nexia experimental | Adds cumulative logical reads of game data, including cached reads and repeat reads during repair. Send one snapshot before `progressFiles`. Use `downloadMetrics` on hosts that expose only the previous callback. |
 
 `installDir`, `steamBranch` and `steamSkipDepots` read the title configs
 (`corpus/titles/`, [packages.md](packages.md#title-configs)), so per-game download
@@ -136,6 +137,7 @@ choices stay data and not add-on code.
 | `workshopSubscribe(app, id, sub)` | 0.0.790.0 | Workshop screen | Subscribe (1) or unsubscribe (0). 0 means done |
 | `acquireCancels` | 0.0.951.0 | | A flag, not a function. Nonzero means `acquire` polls `cancelRequested` and stops cleanly |
 | `parallelGameDownloads` | Nexia experimental | | A nonzero value indicates the installed provider can run parallel game transfers itself. Older providers omit this field. |
+| `reportsDownloadIo` | Nexia experimental | | Set when the provider can report download, disk read and disk write counters through `downloadIoMetrics`. |
 
 The host reads an entry only when `GH_ADDON_HAS` says it is there. `Since` is the
 Launcher that appended the field; it is the `minLoader` an add-on needs if it cannot

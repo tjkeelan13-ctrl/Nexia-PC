@@ -94,6 +94,12 @@ typedef struct GhHostApi {
      * retry bodies. installedBytes is newly written validated output bytes.
      * elapsedMs is wall time since the acquire's transfer attempt began. */
     void (*downloadMetrics)(uint64_t networkBytes, uint64_t installedBytes, uint64_t elapsedMs);
+
+    /* Optional replacement for downloadMetrics. diskReadBytes counts logical
+     * game-file bytes read by verification and repair, including cached reads.
+     * Report one cumulative snapshot before progressFiles on the acquire thread. */
+    void (*downloadIoMetrics)(uint64_t networkBytes, uint64_t diskReadBytes,
+                              uint64_t installedBytes, uint64_t elapsedMs);
 } GhHostApi;
 
 /* True when the host's struct carries field f (an older host leaves it out). */
@@ -200,6 +206,9 @@ typedef struct GhAddonApi {
     /* Nonzero = supports Nexia's parallel game download path when the host
      * exposes and enables steamFastDownloads. Old providers omit this field. */
     uint32_t parallelGameDownloads;
+    /* Nonzero when acquire can publish all three counters to downloadIoMetrics.
+     * The 64-bit field starts beyond previous x64 trailing padding. */
+    uint64_t reportsDownloadIo;
 } GhAddonApi;
 
 enum { GH_WS_SORT_POPULAR = 0, GH_WS_SORT_NEWEST = 1, GH_WS_SORT_TRENDING = 3, GH_WS_SORT_SUBSCRIBED = 9 };

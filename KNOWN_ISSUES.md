@@ -95,7 +95,7 @@ failure.
 
 A tester reported a sustained rate around “2 mbps” in Greenhouse and much higher throughput in desktop Steam. The game, exact display units, elapsed time and storage device were not recorded. Earlier Greenhouse builds displayed processed game data in MB/s. Inspection found sequential chunk requests and per-request connection setup. The code contains no explicit 2 Mbps bandwidth limit.
 
-The experimental downloader overlaps requests and reports received bytes, newly written bytes and elapsed time. Record those values during a direct Series X game install to establish whether the reported bottleneck persists. Host concurrency results and native package checks do not measure the Xbox network path. [Downloader and measurements](docs/steam/library-and-downloads.md#direct-downloads-in-nexia)
+The experimental downloader overlaps requests. Its progress screen shows download, disk read and disk write speeds alongside transfer totals and elapsed time. Record these during a direct Series X game install to check whether the reported bottleneck persists. Xbox network throughput remains unmeasured. [Downloader and measurements](docs/steam/library-and-downloads.md#direct-downloads-in-nexia)
 
 ## NXP-PERF-001 — No reliable FPS or frame-time monitor
 

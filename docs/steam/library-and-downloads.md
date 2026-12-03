@@ -69,7 +69,9 @@ Choose a game in the Steam library and select **Install**. New integration insta
 
 The downloader can keep up to four content requests active and reuse each connection across files. It also groups new single-chunk files so a game with many small assets can use those requests. The install thread validates decoded chunks and writes them in order. **B** cancels the install and leaves it resumable. An outstanding network operation may take time to finish. A resumed transfer checks existing data before counting it as complete.
 
-The progress screen shows **Avg net** in decimal MB/s and Mbps. It divides the compressed game data received from Steam, including retried chunk bodies, by elapsed acquisition time. **Avg write** uses newly written game bytes over the same interval. Metadata, decompression, file verification and storage waits can affect both averages. A fresh install provides the clearest Series X comparison; record game, branch, storage device, total bytes and elapsed time. Hardware throughput remains unmeasured.
+The progress screen shows recent speeds for three parts of an install, resume or verification. **Download** shows game data received from Steam in Mbps, including retried chunk bodies. **Disk read** shows existing game data read for verification or repair in MB/s, including reads served by the file cache. **Disk write** shows validated game data newly written in MB/s. A fresh install can show zero reads. A successful verification can show reads with zero downloads or writes.
+
+Rates use decimal units and a rolling window of about two seconds. The screen shows “measuring” while it collects the first samples and “unavailable” for a measurement the active provider cannot supply. The downloaded total and elapsed time cover the whole operation. For Series X comparisons, record the game, branch, storage device and elapsed time alongside the rates.
 
 ### Steps
 

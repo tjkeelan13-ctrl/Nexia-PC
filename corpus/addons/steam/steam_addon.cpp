@@ -367,9 +367,12 @@ static uint32_t NameFor(uint32_t app, wchar_t* buf, uint32_t cap)
 
 static void DlProgress(void* ctx, const char* phase, int percent, int fdone, int ftot, unsigned long long bytes)
 {
-    if (ctx && GH_HOST_HAS(g_host, downloadMetrics)) {
+    if (ctx) {
         const auto totals = static_cast<const ghdl::TransferMetrics*>(ctx)->Read(GetTickCount64());
-        g_host->downloadMetrics(totals.networkBytes, totals.installedBytes, totals.elapsedMs);
+        if (GH_HOST_HAS(g_host, downloadIoMetrics))
+            g_host->downloadIoMetrics(totals.networkBytes, totals.diskReadBytes, totals.installedBytes, totals.elapsedMs);
+        else if (GH_HOST_HAS(g_host, downloadMetrics))
+            g_host->downloadMetrics(totals.networkBytes, totals.installedBytes, totals.elapsedMs);
     }
     if (GH_HOST_HAS(g_host, progressFiles)) g_host->progressFiles(W(phase).c_str(), percent, fdone, ftot, bytes);
     else if (GH_HOST_HAS(g_host, progress)) g_host->progress(W(phase).c_str(), (uint64_t)percent, 100);
@@ -393,7 +396,7 @@ static int Acquire(const GhAddonRow* row, int mode)
     }
     const bool verify = mode == GH_ACQ_VERIFY;
     ghdl::TransferMetrics transfer(GetTickCount64());
-    auto* metrics = GH_HOST_HAS(g_host, downloadMetrics) ? &transfer : nullptr;
+    auto* metrics = (GH_HOST_HAS(g_host, downloadIoMetrics) || GH_HOST_HAS(g_host, downloadMetrics)) ? &transfer : nullptr;
     DlProgress(metrics, "starting", 0, 0, 0, 0);
     char br[72] = {};
     std::string branch = "public";
@@ -591,6 +594,8 @@ extern "C" __declspec(dllexport) int GhAddonInit(const GhHostApi* host, uint32_t
         out->acquireCancels = 1;
     if (out->size >= offsetof(GhAddonApi, parallelGameDownloads) + sizeof(out->parallelGameDownloads))
         out->parallelGameDownloads = 1;
+    if (out->size >= offsetof(GhAddonApi, reportsDownloadIo) + sizeof(out->reportsDownloadIo))
+        out->reportsDownloadIo = 1;
     Log(std::string("GhAddonInit ok (host ") + (GH_HOST_HAS(host, signInScreen) ? "has" : "LACKS") + " signInScreen)");
     return 0;
 }

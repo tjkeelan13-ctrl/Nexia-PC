@@ -83,6 +83,7 @@ static void checkGameTransfers()
     packagedTransfer = installed;
     assert(ghsteamlib::ConfigureBundledApi(packagedTransfer));
     packagedTransfer.parallelGameDownloads = 1;
+    packagedTransfer.reportsDownloadIo = 1;
     packagedTransfer.acquireCancels = 1;
 
     auto chosen = [&](const char* package, bool fast) {
@@ -91,12 +92,24 @@ static void checkGameTransfers()
     assert(chosen("steam-runtime", false) == &installed);
     assert(chosen("unrelated", true) == &installed);
     installed.parallelGameDownloads = 1;
+    installed.reportsDownloadIo = 1;
     assert(chosen("steam-runtime", true) == &installed);
     installed.parallelGameDownloads = 0;
+    installed.reportsDownloadIo = 0;
     installed.service = nullptr;
     assert(chosen("steam-runtime", true) == &installed);
     installed.service = "steam-runtime";
     assert(transferLoads == 0);
+
+    // The previous parallel downloader reported only network and write bytes.
+    installed.size = offsetof(GhAddonApi, reportsDownloadIo);
+    installed.parallelGameDownloads = 1;
+    installed.reportsDownloadIo = 1;
+    assert(chosen("steam-runtime", true) == &packagedTransfer);
+    assert(chosen("steam-runtime", false) == &installed);
+    packagedTransfer.reportsDownloadIo = 0;
+    assert(chosen("steam-runtime", true) == &installed);
+    packagedTransfer.reportsDownloadIo = 1;
 
     // Simulate an old upstream binary. Bytes beyond its struct are not capabilities.
     installed.size = offsetof(GhAddonApi, parallelGameDownloads);
@@ -161,6 +174,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(init(&host, GH_ADDON_ABI, &api) != 0);
     api.size = sizeof(api);
     assert(init(&host, GH_ADDON_ABI, &api) == 0);
+    assert(GH_ADDON_HAS(&api, reportsDownloadIo));
     assert(ghsteamlib::ConfigureBundledApi(api));
     wchar_t label[128]{};
     assert(api.account(label, 128) == 0);

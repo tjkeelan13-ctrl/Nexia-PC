@@ -31,10 +31,11 @@ inline const GhAddonApi& GameTransfer(const GhAddonApi& source, std::string_view
 {
     if (!fast || (package != "steam-runtime" && package != "steam") || !IsLibraryProvider(source) ||
         !source.service || std::strcmp(source.service, "steam-runtime") != 0 ||
-        GH_ADDON_HAS(&source, parallelGameDownloads) || !GH_ADDON_HAS(&source, account))
+        (GH_ADDON_HAS(&source, parallelGameDownloads) && GH_ADDON_HAS(&source, reportsDownloadIo)) ||
+        !GH_ADDON_HAS(&source, account))
         return source;
     const GhAddonApi* transfer = loadPackaged();
-    if (!transfer || !GH_ADDON_HAS(transfer, parallelGameDownloads) ||
+    if (!transfer || !GH_ADDON_HAS(transfer, parallelGameDownloads) || !GH_ADDON_HAS(transfer, reportsDownloadIo) ||
         !GH_ADDON_HAS(transfer, acquireCancels) || !GH_ADDON_HAS(transfer, account))
         return source;
     wchar_t signedIn[128]{}, saved[128]{};

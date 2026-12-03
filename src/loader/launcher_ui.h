@@ -78,6 +78,7 @@
 #include "gh_ui_dashboard.h"
 #include "gh_nexia_config.h"
 #include "gh_download_redraw.h"
+#include "gh_download_speeds.h"
 #include "gh_steam_library_source.h"
 #include "gh_ui_layout.h"
 #include "gh_ui_layouts.h"
@@ -1305,8 +1306,8 @@ struct LauncherDlProg {
     bool fastSteamAcquire = false;
     GhDownloadRedraw redraw;
     uint64_t progressCallbacks = 0, progressPresents = 0;
-    bool hasTransferMetrics = false;
-    uint64_t networkBytes = 0, installedBytes = 0, transferElapsedMs = 0;
+    bool steamAcquire = false, hasTransferMetrics = false, hasDiskReadMetrics = false;
+    ghdownload::SpeedMeter speeds;
 };
 static LauncherDlProg g_dlProg;
 
@@ -1377,7 +1378,7 @@ static void LuiDrawProgress()
 
     wchar_t buf[64];
     if (g_dlProg.hasTransferMetrics)
-        swprintf(buf, 64, L"%d%%   %.1f MB written", g_dlProg.percent, g_dlProg.installedBytes / 1e6);
+        swprintf(buf, 64, L"%d%%   %.1f MB written", g_dlProg.percent, g_dlProg.speeds.Latest().diskWriteBytes / 1e6);
     else
         swprintf(buf, 64, L"%d%%   %.1f MB", g_dlProg.percent, g_dlProg.bytes / (1024.0 * 1024.0));
     vm.amount.set(buf);
@@ -1390,26 +1391,36 @@ static void LuiDrawProgress()
         vm.detail.set(buf);
     }
     if (g_dlProg.hasTransferMetrics) {
+        const auto& rates = g_dlProg.speeds.Rates();
         wchar_t line[96];
-        const double received = g_dlProg.networkBytes / 1e6;
-        const double seconds = g_dlProg.transferElapsedMs / 1000.0;
-        if (g_dlProg.transferElapsedMs >= 1000) {
-            const double networkRate = received / seconds;
-            swprintf(buf, 64, L"Avg net %.3g MB/s", networkRate);
+        if (rates.ready) {
+            swprintf(buf, 64, L"Download %.1f Mbps", rates.downloadMbps);
             vm.rate.set(buf);
-            swprintf(line, 96, L"CDN %.1f MB in %.1f s  \u00B7  Avg net %.1f Mbps",
-                     received, seconds, networkRate * 8);
-            vm.addLine(line);
-            swprintf(line, 96, L"Avg write %.1f MB/s", (g_dlProg.installedBytes / 1e6) / seconds);
+            if (g_dlProg.hasDiskReadMetrics) {
+                swprintf(line, 96, L"Disk read    %.1f MB/s", rates.readMBps);
+                vm.addLine(line);
+            } else {
+                vm.addLine(L"Disk read    unavailable");
+            }
+            swprintf(line, 96, L"Disk write   %.1f MB/s", rates.writeMBps);
             vm.addLine(line);
         } else {
-            swprintf(line, 96, L"CDN %.1f MB received", received);
-            vm.addLine(line);
+            vm.rate.set(L"Download measuring…");
+            vm.addLine(g_dlProg.hasDiskReadMetrics ? L"Disk read    measuring…" : L"Disk read    unavailable");
+            vm.addLine(L"Disk write   measuring…");
         }
+        const auto& totals = g_dlProg.speeds.Latest();
+        swprintf(line, 96, L"Downloaded %.1f MB in %.1f s", totals.networkBytes / 1e6, totals.elapsedMs / 1000.0);
+        vm.addLine(line);
+    } else if (g_dlProg.steamAcquire) {
+        vm.addLine(L"Download     unavailable");
+        vm.addLine(L"Disk read    unavailable");
+        vm.addLine(L"Disk write   unavailable");
     }
-    if (g_dlProg.app && g_dlProg.tStart && GetTickCount64() - g_dlProg.tStart >= 3000) {   // §66
+    if (g_dlProg.app && g_dlProg.tStart && GetTickCount64() - g_dlProg.tStart >= 3000) {
         if (!g_dlProg.hasTransferMetrics && g_dlProg.rate >= 1024) {
-            swprintf(buf, 64, L"%.1f MB/s", g_dlProg.rate / (1024.0 * 1024.0));
+            swprintf(buf, 64, g_dlProg.steamAcquire ? L"Progress %.1f MiB/s" : L"%.1f MB/s",
+                     g_dlProg.rate / (1024.0 * 1024.0));
             vm.rate.set(buf);
         }
         vm.eta.setElided(LuiEtaText(g_dlProg.eta).c_str());
@@ -1827,9 +1838,15 @@ static void LuiAddonDownloadMetrics(uint64_t networkBytes, uint64_t installedByt
 {
     if (!LuiAddonUiLive("downloadMetrics") || !g_dlProg.app) return;
     g_dlProg.hasTransferMetrics = true;
-    g_dlProg.networkBytes = networkBytes;
-    g_dlProg.installedBytes = installedBytes;
-    g_dlProg.transferElapsedMs = elapsedMs;
+    g_dlProg.speeds.Update({elapsedMs, networkBytes, g_dlProg.speeds.Latest().diskReadBytes, installedBytes});
+}
+
+static void LuiAddonDownloadIoMetrics(uint64_t networkBytes, uint64_t diskReadBytes,
+                                     uint64_t installedBytes, uint64_t elapsedMs)
+{
+    if (!LuiAddonUiLive("downloadIoMetrics") || !g_dlProg.app) return;
+    g_dlProg.hasTransferMetrics = g_dlProg.hasDiskReadMetrics = true;
+    g_dlProg.speeds.Update({elapsedMs, networkBytes, diskReadBytes, installedBytes});
 }
 static void LuiAddonProgressFiles(const wchar_t* phase, int percent, int fdone, int ftot, uint64_t bytes)
 {
@@ -1937,6 +1954,7 @@ template <int K> static bool LuiAddonAcquire(const LauncherItem& it, int mode)
     g_dlProg.name = it.display; g_dlProg.verify = (m == GH_ACQ_VERIFY);
     g_dlProg.app = it.app;
     g_dlProg.fastSteamAcquire = fast;
+    g_dlProg.steamAcquire = !strcmp(source.api.id, "steam");
     const std::wstring by = g_remActBy.empty() ? std::wstring() : L"Started from " + g_remActBy;
     if (cancels) {
         g_dlProg.hint = (by.empty() ? std::wstring() : by + L"   \u00B7   ") +
@@ -1967,7 +1985,7 @@ template <int K> static bool LuiAddonAcquire(const LauncherItem& it, int mode)
         g_dlProg.fastSteamAcquire = false;
     }
     g_luiAddonAcquiring = false;
-    g_dlProg.hasTransferMetrics = false;
+    g_dlProg.hasTransferMetrics = g_dlProg.hasDiskReadMetrics = g_dlProg.steamAcquire = false;
     LuiKeepAwake(false);
     g_luiLastAcqCancelled = cancels && g_luiAddonCancel;
     if (g_luiLastAcqCancelled) Diag("LAUNCHER acquire app=" + std::to_string(it.app) + " cancelled; the folder stays resumable");
@@ -2235,6 +2253,7 @@ static bool LuiInitAddon(LuiAddon& a, const std::string& label)
     a.host.steamSkipDepots = LuiAddonSteamSkipDepots;
     a.host.steamFastDownloads = []() -> int { return g_dlProg.fastSteamAcquire; };
     a.host.downloadMetrics = LuiAddonDownloadMetrics;
+    a.host.downloadIoMetrics = LuiAddonDownloadIoMetrics;
     a.api.size = sizeof(GhAddonApi);
     const int rc = LuiAddonCallInit(init, &a.host, &a.api);
     if (rc != 0 || a.api.abi != GH_ADDON_ABI || !a.api.id || !*a.api.id)

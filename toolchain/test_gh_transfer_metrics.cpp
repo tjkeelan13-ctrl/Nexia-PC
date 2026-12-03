@@ -14,6 +14,11 @@ int main()
     constexpr size_t oldHostSize = offsetof(GhHostApi, steamFastDownloads) +
                                    sizeof(GhHostApi::steamFastDownloads);
     static_assert(offsetof(GhHostApi, downloadMetrics) >= oldHostSize);
+    constexpr size_t previousHostSize = offsetof(GhHostApi, downloadMetrics) + sizeof(GhHostApi::downloadMetrics);
+    static_assert(offsetof(GhHostApi, downloadIoMetrics) >= previousHostSize);
+    constexpr size_t previousAddonEnd = offsetof(GhAddonApi, parallelGameDownloads) + sizeof(uint32_t);
+    constexpr size_t previousAddonSize = (previousAddonEnd + addonAlign - 1) / addonAlign * addonAlign;
+    static_assert(offsetof(GhAddonApi, reportsDownloadIo) >= previousAddonSize);
 
     GhAddonApi addon{};
     addon.parallelGameDownloads = 1;
@@ -24,14 +29,17 @@ int main()
 
     GhHostApi host{};
     host.downloadMetrics = [](uint64_t, uint64_t, uint64_t) {};
+    host.downloadIoMetrics = [](uint64_t, uint64_t, uint64_t, uint64_t) {};
     host.size = oldHostSize;
     assert(!GH_HOST_HAS(&host, downloadMetrics));
+    host.size = previousHostSize;
+    assert(GH_HOST_HAS(&host, downloadMetrics) && !GH_HOST_HAS(&host, downloadIoMetrics));
     host.size = sizeof(host);
-    assert(GH_HOST_HAS(&host, downloadMetrics));
+    assert(GH_HOST_HAS(&host, downloadMetrics) && GH_HOST_HAS(&host, downloadIoMetrics));
 
     ghdl::TransferMetrics counts(1000);
     auto initial = counts.Read(500);
-    assert(initial.networkBytes == 0 && initial.installedBytes == 0 && initial.elapsedMs == 0);
+    assert(initial.networkBytes == 0 && initial.installedBytes == 0 && initial.elapsedMs == 0 && initial.diskReadBytes == 0);
     std::array<std::thread, 4> chunks;
     for (auto& worker : chunks) {
         worker = std::thread([&] {
@@ -39,6 +47,8 @@ int main()
                 counts.AddNetworkBytes(1000);
                 counts.AddNetworkBytes(200);  // Body read on a retried request
                 counts.AddInstalledBytes(3000);
+                counts.AddDiskReadBytes(4096);
+                counts.AddDiskReadBytes(37);  // Short payload read before EOF
             }
         });
     }
@@ -47,4 +57,5 @@ int main()
     assert(total.networkBytes == 2400000);
     assert(total.installedBytes == 6000000);
     assert(total.elapsedMs == 3000);
+    assert(total.diskReadBytes == 8266000);
 }

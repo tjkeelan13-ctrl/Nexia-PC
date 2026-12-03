@@ -903,7 +903,8 @@ inline void merge_file_entries(std::vector<FileEntry>& files) {
 
 typedef void(*ShaTickFn)(void* ctx, uint64_t hashed, uint64_t total);
 inline bool sha1_handle_range(HANDLE h, uint64_t off, uint64_t len, uint8_t out[20],
-                              ShaTickFn tick=nullptr, void* tctx=nullptr){
+                              ShaTickFn tick=nullptr, void* tctx=nullptr,
+                              TransferMetrics* metrics=nullptr, DWORD* lastHeartbeat=nullptr){
     if(h==INVALID_HANDLE_VALUE || !len) return false;
     BCRYPT_ALG_HANDLE hAlg=0; BCRYPT_HASH_HANDLE hH=0; bool ok=false;
     if(BCryptOpenAlgorithmProvider(&hAlg,BCRYPT_SHA1_ALGORITHM,NULL,0)!=GHDL_STATUS_SUCCESS) return false;
@@ -912,18 +913,26 @@ inline bool sha1_handle_range(HANDLE h, uint64_t off, uint64_t len, uint8_t out[
         if(SetFilePointerEx(h,li,NULL,FILE_BEGIN)){
             uint8_t buf[1<<16];
             uint64_t left=len, since=0;
+            DWORD localHeartbeat = GetTickCount();
+            DWORD& previous = lastHeartbeat ? *lastHeartbeat : localHeartbeat;
             bool fail=false;
             while(left){
                 DWORD n=(DWORD)((left>sizeof(buf))?sizeof(buf):left);
                 DWORD got=0;
-                if(!ReadFile(h,buf,n,&got,NULL) || got!=n){ fail=true; break; }
-                if(BCryptHashData(hH,buf,got,0)!=GHDL_STATUS_SUCCESS){ fail=true; break; }
-                left-=got; since+=got;
-                if(since>=(8u<<20)){
+                const BOOL read = ReadFile(h,buf,n,&got,nullptr);
+                if(metrics && got) metrics->AddDiskReadBytes(got);
+                fail = !read || got != n || BCryptHashData(hH,buf,got,0)!=GHDL_STATUS_SUCCESS;
+                if(!fail){ left-=got; since+=got; }
+                // Share the clock across chunk hashes: on a slow disk even a
+                // sequence of small reads can otherwise go a long time without
+                // updating download telemetry or observing a controller cancel.
+                const DWORD now = GetTickCount();
+                if(since >= (8u<<20) || now - previous >= 150){
+                    previous=now; since=0;
                     if(tick) tick(tctx, len-left, len);
-                    since=0;
-                    if(cancelled()){ fail=true; break; }   // a cancel mid-hash ends this file now
+                    if(cancelled()) fail=true;
                 }
+                if(fail) break;
             }
             if(!fail && BCryptFinishHash(hH,out,20,0)==GHDL_STATUS_SUCCESS) ok=true;
         }
@@ -933,10 +942,11 @@ inline bool sha1_handle_range(HANDLE h, uint64_t off, uint64_t len, uint8_t out[
     return ok;
 }
 inline bool sha1_path_range(const std::wstring& path, uint64_t off, uint64_t len, uint8_t out[20],
-                            ShaTickFn tick=nullptr, void* tctx=nullptr){
+                            ShaTickFn tick=nullptr, void* tctx=nullptr,
+                              TransferMetrics* metrics=nullptr, DWORD* lastHeartbeat=nullptr){
     HANDLE h=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
     if(h==INVALID_HANDLE_VALUE) return false;
-    bool ok=sha1_handle_range(h,off,len,out,tick,tctx);
+    bool ok=sha1_handle_range(h,off,len,out,tick,tctx,metrics,lastHeartbeat);
     CloseHandle(h);
     return ok;
 }
@@ -1007,6 +1017,7 @@ struct RepairCtx {
     void* fetchContext=nullptr;
     TransferMetrics* metrics=nullptr;
     bool verifyExisting=false;
+    DWORD lastDiskHeartbeat=GetTickCount();
     uint32_t depot=0;
     const Bytes* key=nullptr;
     const std::vector<std::string>* servers=nullptr;
@@ -1121,7 +1132,8 @@ inline bool transfer_file_chunks(HANDLE handle, const std::vector<const Chunk*>&
         const Chunk& chunk = *order[i];
         if (before != UINT64_MAX && chunk.offset + chunk.cb_original <= before) {
             uint8_t digest[20];
-            if (sha1_handle_range(handle, chunk.offset, chunk.cb_original, digest) &&
+            if (sha1_handle_range(handle, chunk.offset, chunk.cb_original, digest,
+                                  sha_tick_repair, &ctx, ctx.metrics, &ctx.lastDiskHeartbeat) &&
                 memcmp(digest, chunk.sha.data(), sizeof(digest)) == 0) {
                 if (ctx.nchunks) ++*ctx.nchunks;
                 if (ctx.totbytes) *ctx.totbytes += chunk.cb_original;
@@ -1176,7 +1188,7 @@ inline bool write_or_repair_file(const FileEntry& fe, const std::wstring& full, 
     if(checkExisting && fe.size && have==fe.size && fe.sha_content.size()==20){
         repair_cb(x, busy);
         uint8_t dg[20];
-        if(sha1_path_range(full,0,fe.size,dg,&sha_tick_repair,&x) && memcmp(dg,fe.sha_content.data(),20)==0){
+        if(sha1_path_range(full,0,fe.size,dg,sha_tick_repair,&x,x.metrics,&x.lastDiskHeartbeat) && memcmp(dg,fe.sha_content.data(),20)==0){
             if(x.nfiles) (*x.nfiles)++;
             if(x.totbytes) *x.totbytes += fe.size;
             if(x.nchunks) *x.nchunks += (int)fe.chunks.size();
@@ -1228,7 +1240,7 @@ inline bool write_or_repair_file(const FileEntry& fe, const std::wstring& full, 
         bool chunk_ok=false;
         if(on_disk && ck.sha.size()==20){
             uint8_t dg[20];
-            if(sha1_handle_range(h,ck.offset,orig,dg) && memcmp(dg,ck.sha.data(),20)==0) chunk_ok=true;
+            if(sha1_handle_range(h,ck.offset,orig,dg,sha_tick_repair,&x,x.metrics,&x.lastDiskHeartbeat) && memcmp(dg,ck.sha.data(),20)==0) chunk_ok=true;
         }
         if(chunk_ok){
             if(x.nchunks) (*x.nchunks)++;

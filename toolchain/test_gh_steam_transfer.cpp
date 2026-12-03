@@ -181,7 +181,7 @@ static void exercise_file(Origin& origin) {
     for (const auto& sample : origin.samples)
         expected.insert(expected.end(), sample.plain.begin(), sample.plain.end());
 
-    auto run = [&](const wchar_t* name, bool verify, bool success, uint64_t newBytes) {
+    auto run = [&](const wchar_t* name, bool verify, bool success, uint64_t newBytes, uint64_t readBytes) {
         origin.begin(name);
         Download job(origin, 1, 4);
         job.repair.verify = verify;
@@ -192,7 +192,9 @@ static void exercise_file(Origin& origin) {
             require(job.files == 1 && job.chunks == 4 && job.bytes == expected.size(), "incorrect progress");
             require(read_file("game.bin") == expected, "incorrect file contents");
         }
-        require(job.metrics.Read(GetTickCount64()).installedBytes == newBytes, "wrong installed-byte metric");
+        const auto snapshot = job.metrics.Read(GetTickCount64());
+        require(snapshot.installedBytes == newBytes, "wrong installed-byte metric");
+        require(snapshot.diskReadBytes == readBytes, "wrong verification disk-read byte count");
         if (origin.scenario == L"fresh") {
             uint64_t wire = origin.wireBytes;
             uint64_t planned = 0;
@@ -207,33 +209,37 @@ static void exercise_file(Origin& origin) {
         }
     };
 
-    run(L"fresh", false, true, expected.size()); // The origin holds chunk 0 until chunk 1 is served.
+    run(L"fresh", false, true, expected.size(), 0); // The origin holds chunk 0 until chunk 1 is served.
     origin.expect({1, 1, 1, 1});
 
     write_file("game.bin", origin.samples[0].plain);
-    run(L"resume", false, true, expected.size() - origin.samples[0].plain.size());
+    const uint64_t prefixBytes = origin.samples[0].plain.size();
+    run(L"resume", false, true, expected.size() - prefixBytes, prefixBytes);
     origin.expect({0, 1, 1, 1});
 
     Bytes damaged = expected;
     damaged[origin.samples[0].plain.size()] ^= 0x80;
     write_file("game.bin", damaged);
-    run(L"bad", true, false, 0); // Valid fixture ciphertext for the wrong chunk.
+    // The whole-file digest misses; the downloader then hashes each extent to locate the repair.
+    const uint64_t scannedTwice = 2 * expected.size();
+    run(L"bad", true, false, 0, scannedTwice); // Valid fixture ciphertext for the wrong chunk.
     origin.expect({0, 1, 0, 0});
     require(read_file("game.bin") == damaged, "failed integrity check changed an existing file");
 
-    run(L"repair", false, true, origin.samples[1].plain.size()); // Same-size resume still verifies every chunk.
+    run(L"repair", false, true, origin.samples[1].plain.size(), scannedTwice);
     origin.expect({0, 1, 0, 0});
-    run(L"verified", true, true, 0);
+    run(L"verified", true, true, 0, expected.size());
     origin.expect({0, 0, 0, 0});
+    require(origin.wireBytes == 0, "verification-only disk reads reported network traffic");
 
     write_file("game.bin", origin.samples[0].plain);
     cancelOrigin = &origin;
     g_cancelFn = check_cancel;
-    run(L"cancel", false, false, 0);
+    run(L"cancel", false, false, 0, prefixBytes);
     g_cancelFn = nullptr;
     cancelOrigin = nullptr;
     require(read_file("game.bin") == origin.samples[0].plain, "cancel damaged existing partial data");
-    run(L"after-cancel", false, true, expected.size() - origin.samples[0].plain.size());
+    run(L"after-cancel", false, true, expected.size() - prefixBytes, prefixBytes);
     origin.expect({0, 1, 1, 1});
 }
 
