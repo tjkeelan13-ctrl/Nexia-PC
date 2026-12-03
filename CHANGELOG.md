@@ -2,7 +2,7 @@
 
 ## Experimental integration builds
 
-- The bundled Steam provider now builds identically under different checkout paths. CI independently rebuilds and compares the DLL before signing each experimental MSIX.
+- The bundled Steam provider now builds identically under different checkout paths. CI independently rebuilds and compares the DLL before signing each experimental MSIX. The game-page, controller and Workshop changes shipped in the [0.1.2.19 release](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/v0.1.2.19).
 
 - Install a Steam game from its own page and keep reading or watching trailers while it downloads and verifies. The page shows cumulative disk reads and small rates in B/s or kB/s. Fresh installs can show **Idle** for disk reads while chunks are verified in memory.
 - Home shows the last-played game's description and trims overflow with an ellipsis. **Settings** groups Appearance, Controller and Diagnostics. **Updates** shows package status and prevents reinstalling a current version. Press **X** on an installed library game to open its uninstall confirmation.
