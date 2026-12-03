@@ -486,6 +486,37 @@ static void exercise_depot_overlays(Origin& origin) {
     }
 }
 
+static void exercise_payload_plan(Origin& origin) {
+    const auto saved = make_entry({origin.samples[0]}, "verified-a.bin");
+    const auto fresh = make_entry({origin.samples[1], origin.samples[2], origin.samples[3]}, "verified-b.bin");
+    auto shadow = fresh;
+    shadow.name = "VERIFIED-A.bin";
+    FileEntry dir{}, link{};
+    dir.name = "directory"; dir.flags = FLAG_DIRECTORY;
+    link.name = "link"; link.flags = FLAG_SYMLINK;
+    link.size = dir.size = 100;
+    std::vector<DepotWork> work{{1,origin.key,{shadow, dir}}, {2,origin.key,{saved, fresh, link}}};
+    resolve_depot_overlays(work);
+    InstallTotals plan;
+    for (const auto& depot : work)
+        for (const auto& file : depot.files) require(plan.Count(file), "invalid manifest total");
+    require(plan.files == 2 && plan.chunks == 4 && plan.bytes == saved.size + fresh.size,
+            "shadowed depot entry, directory, or link inflated progress denominator");
+    InstallTotals overflow;
+    overflow.bytes = UINT64_MAX - saved.size + 1;
+    require(!overflow.Count(saved) && overflow.files == 0, "manifest total overflow");
+
+    origin.begin(L"resume");
+    Download job(origin, plan.files, plan.chunks);
+    write_file(saved.name, origin.samples[0].plain);
+    require(write_or_repair_file(saved, towide(saved.name), job.repair, false), "existing file hash failed");
+    const auto verified = job.metrics.Read(GetTickCount64());
+    require(job.bytes == saved.size && job.files == 1 && !verified.networkBytes && !verified.installedBytes,
+            "verified on-disk bytes did not advance progress independently of new network or disk writes");
+    require(write_or_repair_file(fresh, towide(fresh.name), job.repair, false), "new payload write failed");
+    require(job.bytes == plan.bytes && job.files == 2 && job.chunks == 4,
+            "fresh content reset or double-counted the existing verified bytes");
+}
 static void exercise_markers() {
     require(read_install_marker(L"missing", 7) == InstallState::Missing, "legacy installation misclassified");
     require(!write_install_marker(L"missing", 7, true), "succeeded writing marker into absent folder");
@@ -545,6 +576,7 @@ int main(int argc, char** argv) {
         Origin origin(static_cast<INTERNET_PORT>(port));
         exercise_file_accounting(origin);
         exercise_depot_overlays(origin);
+        exercise_payload_plan(origin);
         exercise_duplicates();
         exercise_file(origin);
         exercise_small_files(origin);

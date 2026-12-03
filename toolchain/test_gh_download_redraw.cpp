@@ -24,7 +24,7 @@ static void checkDisplayedProgress()
     double previous = retarget.percent;
     for (unsigned t = 186; t <= 335; ++t) {
         const auto frame = show(t, 76, 900);
-        assert(frame.percent > previous && frame.percent <= 76);
+        assert(frame.percent >= previous && frame.percent <= 76);
         assert(frame.files >= 400 && frame.files <= 900);
         previous = frame.percent;
     }
@@ -98,9 +98,45 @@ static void checkDisplayedProgress()
     f = retry.Draw(Result::Running, false, 90, maxFiles, maxFiles, 180, true);
     assert(f.files == maxFiles / 2);
 }
+static void checkManifestProgress()
+{
+    using ghdownload::PayloadPercent;
+    constexpr uint64_t MiB = 1024 * 1024;
+    constexpr uint64_t plan = 100ull * 1024 * MiB;
+    assert(PayloadPercent(71, std::nullopt, 0, 0, 1) == 71); // Older provider
+    assert(PayloadPercent(40, 0, 0, 1, 4) == 26.25); // zero-byte manifest
+    assert(PayloadPercent(0, 0, 0, 0, 0) == 2);
+    assert(PayloadPercent(90, 400, 100, 1, 2) == 26.25); // verified resume bytes
+    assert(PayloadPercent(95, 400, 800, 1, 2) == 99);
+    assert(ghdownload::PercentLabel(ghdownload::PercentHundredths(3.23999)) == L"3.23%");
+    assert(ghdownload::PercentLabel(ghdownload::PercentHundredths(100)) == L"100%");
+
+    // A 100 GiB game confirms 1 MiB per second. Its legacy integer percent
+    // stays at 2 throughout. Both counters keep moving after 150 ms as long
+    // as newly confirmed batches arrive, and settle within a bounded delay.
+    ProgressDisplay display;
+    double previous = 2;
+    uint64_t movingMs = 0;
+    const auto target = [&](int samples){ return PayloadPercent(2, plan, samples * MiB, 0, 1000); };
+    for (int t=0; t<=9500; t+=10) {
+        const int samples = std::min(t/1000, 8);
+        auto frame = display.Draw(Result::Running, false, target(samples), samples*30, 1000, t, true);
+        assert(frame.percent >= previous && frame.percent <= target(samples) && frame.percent < 3);
+        assert(frame.files <= samples*30);
+        if (t >= 4000 && t < 8000 && frame.percent > previous) movingMs += 10;
+        if (t == 6700) assert(frame.files > 150 && frame.files < 180);
+        if (t >= 9200) assert(frame.percent == target(8) && frame.files == 240);
+        previous = frame.percent;
+    }
+    assert(movingMs > 3750);
+    // One newly confirmed file can be displayed immediately; a whole-file hash
+    // has supplied no finer completion information for the intervening frames.
+    assert(display.Draw(Result::Running, false, target(8), 241, 1000, 9510, true).files == 241);
+}
 int main()
 {
     checkDisplayedProgress();
+    checkManifestProgress();
     GhDownloadRedraw redraw;
     assert(redraw.Due(0, false));
     for (unsigned tick = 1; tick < 200; ++tick) assert(!redraw.Due(tick, false));

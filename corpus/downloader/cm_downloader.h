@@ -991,6 +991,22 @@ inline bool installable_file(const FileEntry& file) {
     return !(file.flags & (FLAG_DIRECTORY | FLAG_SYMLINK));
 }
 
+struct InstallTotals {
+    int files = 0, chunks = 0;
+    uint64_t bytes = 0;
+
+    // Count only the effective manifest, after cross-depot overlays resolve.
+    bool Count(const FileEntry& file) {
+        if (!installable_file(file)) return true;
+        if (files == INT_MAX || file.chunks.size() > static_cast<size_t>(INT_MAX - chunks) ||
+            file.size > UINT64_MAX - bytes) return false;
+        ++files;
+        chunks += static_cast<int>(file.chunks.size());
+        bytes += file.size;
+        return true;
+    }
+};
+
 // Bytes already under a folder (resumed files need no new space).
 inline uint64_t folder_bytes(const std::wstring& dir){
     uint64_t n=0; WIN32_FIND_DATAW fd; HANDLE f=FindFirstFileW((dir+L"\\*").c_str(),&fd);
@@ -1573,7 +1589,7 @@ inline int DownloadDepot(uint32_t app,uint32_t depot,uint64_t manifest,const std
 inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string& branch,
                        const std::string& token,uint64_t token_sid,const std::string& account,
                        ProgressFn cb,void* ctx,bool verify=false,bool reuseCdnConnection=false,TransferMetrics* metrics=nullptr,
-                       void (*metadataFinished)()=nullptr){
+                       void (*metadataFinished)()=nullptr, void (*payloadPlan)(uint64_t bytes)=nullptr){
     auto report = [&](const char* phase, int percent, int files, int total, unsigned long long bytes) {
         if (percent == 100 || strncmp(phase, "error-", 6) == 0 || strcmp(phase, "storage full") == 0 ||
             strcmp(phase, "stopped - resume available") == 0) {
@@ -1612,7 +1628,7 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
     std::vector<std::string> servers; if(!c.get_content_servers(servers)){ report("error-servers",0,0,0,0); return -4; }
 
     // Pass 1: per-depot key + manifest; build the work list and count chunks.
-    std::vector<DepotWork> work; int totalChunks=0,totalFiles=0;
+    std::vector<DepotWork> work;
     for(auto& d:depots){
         if(cancelled()) return -1;
         if(std::find(g_dlSkipDepots.begin(),g_dlSkipDepots.end(),d.depot)!=g_dlSkipDepots.end()){
@@ -1622,20 +1638,20 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
         bool denied = false;
         if (!c.get_depot_key(kapp,d.depot,key,&denied)) {
             if (denied) continue; // Steam explicitly denied entitlement to this depot.
-            report("error-depotkey",0,0,totalFiles,0);
+            report("error-depotkey",0,0,0,0);
             return -10;
         }
         uint64_t mcode = 0;
         if (!d.manifest || !c.get_manifest_code(kapp,d.depot,d.manifest,d.branch.empty()?branch:d.branch,mcode)) {
-            report("error-manifest",0,0,totalFiles,0);
+            report("error-manifest",0,0,0,0);
             return -5;
         }
         char mp[256]; sprintf(mp,"/depot/%u/manifest/%llu/5/%llu",d.depot,(unsigned long long)d.manifest,(unsigned long long)mcode);
         Bytes zip=http_fetch_retry(servers,mp); Bytes man;
-        if (!unzip_first(zip,man)) { report("error-manifest-dl",0,0,totalFiles,0); return -6; }
+        if (!unzip_first(zip,man)) { report("error-manifest-dl",0,0,0,0); return -6; }
         std::vector<FileEntry> files; bool fenc=false;
         if (!parse_manifest(man,files,fenc) || !prepare_manifest_names(files,fenc,key)) {
-            report("error-manifest-data",0,0,totalFiles,0);
+            report("error-manifest-data",0,0,0,0);
             return -7;
         }
         merge_file_entries(files);
@@ -1662,28 +1678,24 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
         }
         ghlog_always("depot "+std::to_string(d.depot)+" files="+std::to_string(files.size())+" chunks="+std::to_string(depotChunks)+" empty="+std::to_string(empty)+" exe.chunks="+std::to_string(exeChunks)+" exe.sz="+std::to_string(exeSz));
         work.push_back({d.depot, std::move(key), std::move(files)});
-        report("finding files",2,0,totalFiles,0);
+        report("finding files",2,0,0,0);
     }
     // All authorized manifests and keys are now in memory. The remaining
     // transfer uses CDN HTTP only; release the CM session before playing.
     connection.close();
     if (metadataFinished) metadataFinished();
     resolve_depot_overlays(work);
+    InstallTotals plan;
     for (const auto& depot : work)
-        for (const auto& file : depot.files) {
-            if (!installable_file(file)) continue;
-            if (totalFiles == INT_MAX || file.chunks.size() > static_cast<size_t>(INT_MAX - totalChunks)) {
-                report("error-manifest-data", 0, 0, 0, 0); return -7;
-            }
-            ++totalFiles;
-            totalChunks += static_cast<int>(file.chunks.size());
-        }
+        for (const auto& file : depot.files)
+            if (!plan.Count(file)) { report("error-manifest-data", 0, 0, 0, 0); return -7; }
+    const int totalFiles = plan.files, totalChunks = plan.chunks;
     if(!totalFiles){ report("error-nodepots",0,0,0,0); trace_exe("END rc=-8 nodepots"); return -8; }
 
     // Space check before writing anything: the whole app must fit, less what a resume
     // already has on disk, with g_dlReserve left over. Each depot's size is logged.
     InstallSpace spaceReservation;
-    { uint64_t want=0;
+    { const uint64_t want = plan.bytes;
       for (const auto& depot : work) {
           uint64_t bytes = 0;
           for (const auto& file : depot.files) {
@@ -1694,7 +1706,6 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
               bytes += file.size;
           }
           ghlog_always("depot " + std::to_string(depot.depot) + " bytes=" + std::to_string(bytes));
-          want += bytes;
       }
       std::wstring root=outdir; size_t cut=root.find_last_of(L"\\/"); if(cut!=std::wstring::npos) root.resize(cut+1);
       uint64_t need=0, freeBytes=0; bool haveFree=false;
@@ -1716,6 +1727,9 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
             return a.name<b.name;
         });
     }
+    // From here onward progressFiles.bytes counts content confirmed in place or
+    // decoded, hash-checked and written. Earlier error reports can carry disk need.
+    if (payloadPlan) payloadPlan(plan.bytes);
     report(verify?"checking files":"downloading",2,0,totalFiles,0);
     mkdirs(outdir+L"\\");
     // A repair can stop with a corrupt file whose length already matches the
