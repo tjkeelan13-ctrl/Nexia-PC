@@ -9,6 +9,14 @@ static const char* fixtureStep = "initialization";
 
 int wmain(int argc, wchar_t** argv)
 {
+    // The worker can also be the only active WinRT apartment in its process.
+    // The second call must acquire fresh factories after the first worker exits.
+    {
+        ghconsolelogin::Bytes plain, envelope, roundtrip;
+        plain.assign({42, 3, 77});
+        assert(ghconsolelogin::Transform(true, plain, envelope));
+        assert(ghconsolelogin::Transform(false, envelope, roundtrip) && plain == roundtrip);
+    }
     // CoreApplication keeps WinRT initialized for the launcher lifetime. Give
     // the standalone Windows integration fixture the same apartment lifetime.
     winrt::init_apartment();

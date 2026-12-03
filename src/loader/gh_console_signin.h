@@ -186,10 +186,24 @@ inline bool Transform(bool protect, const Bytes& input, Bytes& output)
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
             struct Uninit { ~Uninit() { winrt::uninit_apartment(); } } uninit;
             using DP = DataProtection::DataProtectionProvider;
-            auto source = CryptographicBuffer::CreateFromByteArray(winrt::array_view<const uint8_t>(input));
+            // Keep both factory references scoped to this initialized worker.
+            // Static convenience methods cache factories across apartment teardown.
+            auto buffers = winrt::try_get_activation_factory<CryptographicBuffer, ICryptographicBufferStatics>();
+            if (!buffers) return;
+            DP provider{nullptr};
+            if (protect) {
+                auto factory = winrt::try_get_activation_factory<DP, DataProtection::IDataProtectionProviderFactory>();
+                if (!factory) return;
+                provider = factory.CreateOverloadExplicit(L"LOCAL=user");
+            } else {
+                auto factory = winrt::try_get_activation_factory<DP>();
+                if (!factory) return;
+                provider = factory.ActivateInstance<DP>();
+            }
+            auto source = buffers.CreateFromByteArray(winrt::array_view<const uint8_t>(input));
             // OS-owned IBuffer data may be read-only. Copy through the
             // documented WinRT API and erase only the caller-owned byte arrays.
-            auto op = protect ? DP(L"LOCAL=user").ProtectAsync(source) : DP().UnprotectAsync(source);
+            auto op = protect ? provider.ProtectAsync(source) : provider.UnprotectAsync(source);
             if (op.wait_for(std::chrono::seconds(5)) != winrt::Windows::Foundation::AsyncStatus::Completed) {
                 op.Cancel(); return;
             }
@@ -200,7 +214,7 @@ inline bool Transform(bool protect, const Bytes& input, Bytes& output)
                 winrt::com_array<uint8_t> bytes;
                 ~Copy() { if (!bytes.empty()) SecureZeroMemory(bytes.data(), bytes.size()); }
             } copy;
-            CryptographicBuffer::CopyToByteArray(result, copy.bytes);
+            buffers.CopyToByteArray(result, copy.bytes);
             if (copy.bytes.size() != length) return;
             output.assign(copy.bytes.begin(), copy.bytes.end());
             ok = true;
