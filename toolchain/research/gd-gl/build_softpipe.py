@@ -40,7 +40,9 @@ def build(directory, app):
              "-Dlibunwind=disabled", "-Dbuild-tests=false"]
     if app:
         # UWP has no process-wide desktop error dialogs to disable.
-        run("git", "apply", ROOT/"softpipe-store-dialog.patch", cwd=src)
+        # The source archive uses LF even when Git checked out our patch with CRLF.
+        patch = (ROOT / "softpipe-store-dialog.patch").read_text(encoding="utf-8")
+        run("git", "apply", "-", cwd=src, input=patch.encode("utf-8"))
         flags.extend(["-Dc_args=/DWINAPI_FAMILY=WINAPI_FAMILY_APP",
                       "-Dcpp_args=/DWINAPI_FAMILY=WINAPI_FAMILY_APP",
                       "-Dc_link_args=windowsapp.lib", "-Dcpp_link_args=windowsapp.lib"])
