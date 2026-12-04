@@ -61,10 +61,11 @@ def build(directory, app):
         appdir = directory / "app"
         appdir.mkdir()
         shutil.copy2(next(target.glob("*.dll")), appdir)
+        run(sys.executable, ROOT/"provider/build_provider.py", src, target, appdir, *(["--app"] if app else []))
         flags = ["/nologo", "/std:c++20", "/EHsc", f"/I{src/'include'}", "/MD", ROOT/"osmesa_probe.cpp", lib]
         if app:
             run("cl", *flags, "/DWINAPI_FAMILY=WINAPI_FAMILY_APP", "/DNEXIA_UWP_GL_PROBE",
-                ROOT/"softpipe_app.cpp", f"/Fe:{appdir/'probe.exe'}", "/link", "/APPCONTAINER",
+                ROOT/"softpipe_app.cpp", ROOT/"provider/store_client.cpp", f"/Fe:{appdir/'probe.exe'}", "/link", "/APPCONTAINER",
                 "/SUBSYSTEM:WINDOWS", "windowsapp.lib", cwd=directory)
         else:
             run("cl", *flags, f"/Fe:{appdir/'probe.exe'}", cwd=directory)
@@ -74,11 +75,17 @@ def build(directory, app):
             run("cl", "/nologo", "/std:c++20", "/EHsc", ROOT/"d3d11_upload_probe.cpp",
                 f"/Fe:{upload}", "/link", "d3d11.lib", cwd=directory)
             run(upload, frame, cwd=appdir)
+            glfw = directory / "glfw"
+            run("cmake", "-S", ROOT/"wgl", "-B", glfw, "-A", "x64",
+                f"-DNEXIA_MESA_PROVIDER={appdir/'opengl32.dll'}")
+            run("cmake", "--build", glfw, "--config", "Release", "--target", "mesa_glfw_client")
+            run("ctest", "--test-dir", glfw, "-C", "Release", "-R", "^glfw_uses_nexia_mesa$", "--output-on-failure")
             run(sys.executable, ROOT/'wgl/test_core_exports.py', src, appdir)
     else:
         run("c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{src/'include'}",
             ROOT/"osmesa_probe.cpp", f"-L{target}", "-lOSMesa", f"-Wl,-rpath,{target}", "-o", directory/"probe")
         run(directory/"probe")
+        run(sys.executable, ROOT/"provider/build_provider.py", src, target, directory/"provider-test")
 
 
 if __name__ == "__main__":

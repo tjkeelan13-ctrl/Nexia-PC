@@ -6,6 +6,8 @@ on:
       - '.github/workflows/nexia-osmesa-research.yml'
       - 'toolchain/research/gd-gl/*softpipe*'
       - 'toolchain/research/gd-gl/osmesa_probe.cpp'
+      - 'toolchain/research/gd-gl/provider/**'
+      - 'toolchain/research/gd-gl/wgl/**'
       - 'toolchain/research/gd-gl/pack-test.ps1'
   workflow_call:
   workflow_dispatch:

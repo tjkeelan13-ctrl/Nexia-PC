@@ -27,8 +27,12 @@ try {
     $limit = [Diagnostics.Stopwatch]::StartNew()
     while (!(Test-Path $result) -and $limit.Elapsed.TotalSeconds -lt 50) { Start-Sleep -Milliseconds 250 }
     if (!(Test-Path $result)) { throw 'UWP produced no render result before deadline.' }
-    if ((Get-Content $result -Raw) -ne 'passed') { throw 'The OSMesa softpipe draw failed in UWP.' }
-    Write-Host 'PASS: OSMesa desktop GL2 rendered 240 exact caller-memory pixels in a Windows UWP application.'
+    $status = Get-Content $result -Raw
+    if ($status -ne 'passed') {
+        if ($status -notmatch '^[a-z-]{1,32}$') { throw 'Unexpected probe result.' }
+        throw "UWP desktop OpenGL probe failed at $status."
+    }
+    Write-Host 'PASS: Windows UWP rendered 240 checked desktop shader pixels and 703 checked pixels through the packaged WGL DLL.'
 } finally {
     Remove-AppxPackage $package.PackageFullName
 }

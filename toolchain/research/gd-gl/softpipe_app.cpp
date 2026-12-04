@@ -6,9 +6,12 @@
 #include <winrt/windows.ui.core.h>
 #include <windows.h>
 #include <cstdio>
+#include <cstring>
+#include "provider/nexia_gl_drawable.h"
 #include <string>
 
 const char* softwareFrame();
+const char* storeWglFrame(NexiaGlPresent, void*);
 
 namespace app = winrt::Windows::ApplicationModel::Core;
 namespace ui = winrt::Windows::UI::Core;
@@ -22,6 +25,7 @@ struct View : winrt::implements<View, app::IFrameworkViewSource, app::IFramework
     void Run() {
         const std::wstring file = std::wstring(winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path()) + L"\\softpipe-result.txt";
         const char* status = softwareFrame();
+        if (std::strcmp(status, "passed") == 0) status = storeWglFrame(nullptr, nullptr);
         std::FILE* stream = nullptr;
         if (!_wfopen_s(&stream, file.c_str(), L"wb")) {
             std::fputs(status, stream);
