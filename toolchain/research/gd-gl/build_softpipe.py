@@ -1,0 +1,71 @@
+"""Build the historical OSMesa frontend, only its softpipe driver, and its fixture."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+from urllib.request import urlopen
+
+VERSION = "24.3.4"
+ARCHIVE_HASH = "e641ae27191d387599219694560d221b7feaa91c900bcec46bf444218ed66025"
+ROOT = Path(__file__).resolve().parent
+
+
+def run(*args, **kwargs):
+    subprocess.run([str(x) for x in args], check=True, **kwargs)
+
+
+def build(directory, app):
+    if directory.exists():
+        raise ValueError("Use a fresh output directory")
+    directory.mkdir(parents=True)
+    archive = directory / "mesa.tar.xz"
+    with urlopen(f"https://archive.mesa3d.org/mesa-{VERSION}.tar.xz", timeout=120) as stream:
+        with archive.open("wb") as dest:
+            shutil.copyfileobj(stream, dest)
+    with archive.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != ARCHIVE_HASH:
+            raise ValueError("Unexpected source archive")
+    with tarfile.open(archive) as tar:
+        tar.extractall(directory, filter="data")
+    src, out = directory / f"mesa-{VERSION}", directory / "out"
+    flags = ["-Dgallium-drivers=softpipe", "-Dosmesa=true", "-Dopengl=true", "-Dllvm=disabled",
+             "-Dplatforms=", "-Degl=disabled", "-Dglx=disabled", "-Dgbm=disabled",
+             "-Dgles1=disabled", "-Dgles2=disabled", "-Dvulkan-drivers=", "-Dshared-glapi=disabled",
+             "-Dgallium-d3d10umd=false", "-Dgallium-va=disabled", "-Dgallium-vdpau=disabled",
+             "-Dxmlconfig=disabled", "-Dshader-cache=disabled", "-Dzstd=disabled", "-Dzlib=disabled",
+             "-Dlibunwind=disabled", "-Dbuild-tests=false"]
+    if app:
+        flags.extend(["-Dc_args=/DWINAPI_FAMILY=WINAPI_FAMILY_APP",
+                      "-Dcpp_args=/DWINAPI_FAMILY=WINAPI_FAMILY_APP"])
+    run("meson", "setup", out, src, "--wrap-mode=nodownload", "--buildtype=release", *flags)
+    run("meson", "compile", "-C", out, "-j", "4", "osmesa" if os.name == "nt" else "OSMesa")
+    target = out / "src/gallium/targets/osmesa"
+    if os.name == "nt":
+        lib = next(target.glob("*.lib"))
+        appdir = directory / "app"
+        appdir.mkdir()
+        shutil.copy2(next(target.glob("*.dll")), appdir)
+        flags = ["/nologo", "/std:c++17", "/EHsc", f"/I{src/'include'}", "/MD", ROOT/"osmesa_probe.cpp", lib]
+        if app:
+            run("cl", *flags, "/DWINAPI_FAMILY=WINAPI_FAMILY_APP", "/DNEXIA_UWP_GL_PROBE",
+                ROOT/"softpipe_app.cpp", f"/Fe:{appdir/'probe.exe'}", "/link", "/APPCONTAINER",
+                "/SUBSYSTEM:WINDOWS", "windowsapp.lib", cwd=directory)
+        else:
+            run("cl", *flags, f"/Fe:{appdir/'probe.exe'}", cwd=directory)
+            run(appdir/"probe.exe", cwd=appdir)
+    else:
+        run("c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{src/'include'}",
+            ROOT/"osmesa_probe.cpp", f"-L{target}", "-lOSMesa", f"-Wl,-rpath,{target}", "-o", directory/"probe")
+        run(directory/"probe")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--app", action="store_true")
+    args = parser.parse_args()
+    build(args.directory.resolve(), args.app)
