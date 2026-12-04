@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$ReleaseDirectory,
     [Parameter(Mandatory)][string]$LocalFixtureEvidenceDirectory,
     [switch]$CheckOfficialPage,
-    [switch]$CheckPermissionPrompt
+    [switch]$CheckPermissionPrompt,
+    [switch]$ProbeScreenPickerOnly
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -181,6 +182,48 @@ try {
         $back = Wait-For 'the native return action' { Find-ByProperty $window $desc $id 'Back' }
         Invoke-Button $back
         $null = Wait-For 'the hub returning after native browser teardown' { Find-ByProperty $window $desc $id 'Headset' }
+    }
+    if ($ProbeScreenPickerOnly) {
+        # A fresh test registration which opens only the packaged video fixture.
+        # Stop at Cancel. Never select or approve any source, capture a picker
+        # image, or inspect its list of offered screens/windows.
+        Open-Test 'Video'
+        $choose = Wait-For 'Choose screen on the local page' {
+            $page = Get-LocalPage
+            if ($page.Text -match 'screen picker unavailable') { return 'unavailable' }
+            foreach ($line in $page.Lines) {
+                if ($line.Text -notmatch '\bChoose screen\b' -or $line.Text -match 'select|pointer|press|aim') { continue }
+                $word = $line.Words | Where-Object Text -eq 'Choose' | Select-Object -First 1
+                if ($word) { return $word.BoundingRect }
+            }
+        } 40
+        if ($choose -is [string]) {
+            Write-Host 'Screen picker result: capture API unavailable on this runtime.'
+            return
+        }
+        [FixtureCapture]::ClickFixture($handle, [int]($choose.X + $choose.Width/2), [int]($choose.Y + $choose.Height/2))
+        $result = 'system chooser not identified on this runner'
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while ($timer.Elapsed.TotalSeconds -lt 12) {
+            # Compare only known accessibility labels. Never read the chooser's
+            # thumbnails, available windows, process names, or selected items.
+            $dialog = [Windows.Automation.AutomationElement]::FromHandle([FixtureCapture]::ForegroundHandle())
+            $cancel = Find-ByProperty $dialog $desc $name 'Cancel'
+            $share = Find-ByProperty $dialog $desc $name 'Share'
+            if ($cancel -and $share -and !$cancel.Current.IsOffscreen -and $cancel.Current.IsEnabled) {
+                Invoke-Button $cancel
+                $null = Wait-For 'the screen chooser to dismiss after Cancel' {
+                    $activeWindow = [Windows.Automation.AutomationElement]::FromHandle([FixtureCapture]::ForegroundHandle())
+                    $visibleCancel = Find-ByProperty $activeWindow $desc $name 'Cancel'
+                    if (!$visibleCancel -or $visibleCancel.Current.IsOffscreen) { return $true }
+                } 8
+                $result = 'system chooser opened and Cancel returned without sharing'
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        Write-Host "Screen picker result: $result."
+        return
     }
     # Only packaged fixture pixels are ever written as evidence.
     if (Test-Path -LiteralPath $LocalFixtureEvidenceDirectory) { throw 'The local fixture evidence directory must be new.' }
