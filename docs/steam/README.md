@@ -73,6 +73,8 @@ install folder for an app (`installDir`), the branch and skipped depots from the
 
 App 4000 downloads the `public` Steam branch and launches the publisher’s Windows x64 entry, `gmod_win64.exe` in the game root. The older `bin/win64/gmod.exe` entry belongs to the `x86-64` beta. The public branch also lists a separate default Windows executable. Nexia selects the public x64 option so the existing 64-bit server-browser bridge is available. Public-branch startup and multiplayer discovery still need Series X testing. [Publisher’s Steam launch entries](https://steamdb.info/app/4000/config/)
 
+The public executable sits above its `bin/win64` engine, browser and audio libraries. The title config declares that library directory for bare DLL requests. During manual loading, a DLL's own imports also search beside that DLL. An Xbox 0.1.2.36 report reached a frame and then exited with status 1 after invoking an unresolved API. It did not identify that API or prove a DLL search failure caused the exit. [Public Windows depot layout](https://steamdb.info/depot/4002/)
+
 An existing installation without a verified public branch record shows **Install public** on the game page. Selecting it checks the installed files against Steam’s public manifests and reuses matching content. The launcher records completion after the provider succeeds, the install marker is complete and the public executable exists. An interrupted switch can be retried from the same page. The transfer repairs files that Steam ships. Earlier installations have no file ownership inventory, so beta-only files, locally added files and Workshop data outside the public manifests stay in place. The launcher selects the public entry explicitly.
 
 ## Counter-Strike launch preparation

@@ -1002,6 +1002,8 @@ static std::wstring g_lastGameDir;  // last launched game dir (survives ResetGue
 // code: one greenhouse.title/1 JSON file per title, packaged from corpus/titles/
 // into <install>\guest\titles\ and overridable by id from LocalState\titles\
 // (GhTitles(), with the config helpers). The semantics above are unchanged.
+#include "gh_guest_library.h"
+
 struct GhTitleKnob { std::wstring file; unsigned value; bool early; };
 struct GhTitle {
     std::string id, name;         // schema id ("ghostoftsushima") and display name
@@ -1009,6 +1011,7 @@ struct GhTitle {
     std::wstring exe;             // guest exe basename
     std::wstring installProbe;    // under kDevGames: proves the title is installed (may be empty)
     std::wstring launch;          // exe path relative to the install folder, when the picker's guess is wrong
+    std::wstring libraryDir;      // native library directory relative to the exe, with trailing separator
     std::wstring seed;            // guest\seed\<seed>\ in the package (default: exe base)
     std::wstring args;            // appended to the guest command line
     // byConsole.<MODEL>.args: replaces `args` on that console model (ghcompat::ModelName
@@ -2839,7 +2842,7 @@ static BOOL WINAPI Bed_SetFileSecurityW(LPCWSTR, SECURITY_INFORMATION, PSECURITY
 // probes for optional APIs.
 // ---------------------------------------------------------------------------
 static const std::unordered_map<std::string, void*>& ShimTable();   // fwd
-static HMODULE LoadGuestDll(const char* dll);                       // fwd
+static HMODULE LoadGuestDll(const char* dll, std::wstring_view importerDir = {});                       // fwd
 static const char* GhCustomSteamBase(const char* dll);              // fwd (§65)
 static void    RepublishGuestTls(const char* why);                  // fwd (see TLS section)
 static void    RunGuestTlsCallbacksForThread();                     // fwd (see TLS section)
@@ -40049,6 +40052,18 @@ static bool GhTitleFromJson(const ghjson::Value& j, GhTitle& t, std::string& why
             why = "match.launch does not end in match.exe"; return false;
         }
     }
+    if ((v = m->get("libraryDir"))) {
+        if (!v->isStr() || v->s.size() > 240) { why = "match.libraryDir is not a relative directory"; return false; }
+        size_t start = 0;
+        for (;;) {
+            const size_t slash = v->s.find_first_of("/\\", start);
+            const std::string part = v->s.substr(start, slash - start);
+            if (!GhSafeFileName(part) || part.back() == '.') { why = "invalid match.libraryDir component"; return false; }
+            t.libraryDir += GhUtf8ToW(part) + L"\\";
+            if (slash == std::string::npos) break;
+            start = slash + 1;
+        }
+    }
     if ((v = m->get("steamAppId"))){
         if (!v->isNum() || !v->isInt || v->i < 0 || v->i > 0xFFFFFFFFLL){ why = "match.steamAppId is not a uint32"; return false; }
         t.steamAppId = (unsigned)v->i;
@@ -40183,10 +40198,13 @@ static void GhTitleApplySteamRoute(const GhTitle& current, GhTitle& local)
         if (local.seed.empty()) local.seed = current.seed;
         local.exe = current.exe;
         local.launch = current.launch;
+        local.libraryDir = current.libraryDir;
         local.steamBranch = current.steamBranch;
     }
-    if (local.steamBranch == current.steamBranch && local.launch == current.launch)
+    if (local.steamBranch == current.steamBranch && local.launch == current.launch) {
         local.previousSteamBranch = current.previousSteamBranch;
+        if (local.libraryDir.empty()) local.libraryDir = current.libraryDir;
+    }
 }
 
 static void GhTitlesLoadDir(const std::wstring& dir, const char* where, std::vector<GhTitle>& out)
@@ -48026,7 +48044,7 @@ static HMODULE GhCustomSteamLoad(const char* dll, const char* base)
     return nullptr;
 }
 
-static HMODULE LoadGuestDll(const char* dll)
+static HMODULE LoadGuestDll(const char* dll, std::wstring_view importerDir)
 {
     if (GuestDllDenied(dll)){ SetLastError(ERROR_MOD_NOT_FOUND); return nullptr; }
     // Garry's Mod's launcher joins its lowercased base dir onto a path that is
@@ -48139,12 +48157,13 @@ static HMODULE LoadGuestDll(const char* dll)
     // full path into its install tree (Unity loads mono by absolute path). Do
     // NOT prepend guest\ to an already-absolute path -- that yields garbage and
     // masks the real load error.
-    bool isAbs = (req.size()>=2 && req[1]==L':') || req.rfind(L"\\\\",0)==0;
-    std::wstring full = isAbs ? req : (g_guestDir.empty() ? req : g_guestDir + req);
-    if (!isAbs && GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES){
-        const std::wstring dd = GhGuestDllDir();
-        if (!dd.empty() && GetFileAttributesW((dd + req).c_str()) != INVALID_FILE_ATTRIBUTES) full = dd + req;
-    }
+    const bool isAbs = ghlibpath::Absolute(req);
+    std::wstring full = ghlibpath::Resolve(req, g_guestDir, importerDir,
+        g_title ? std::wstring_view(g_title->libraryDir) : std::wstring_view{}, GhGuestDllDir,
+        [](const std::wstring& path) {
+            DWORD attr = GetFileAttributesW(path.c_str());
+            return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+        });
     // M4.4: a DLL inside the mod overlay (UE4SS C++ mods: Mods\<mod>\dlls\main.dll).
     if (g_modOvl.on()){
         std::wstring m = GhModOvlFor(full);
@@ -48666,7 +48685,7 @@ static const char* GhImportOrdinalName(const char* dll, unsigned ord)
     return nullptr;
 }
 
-static void* ResolveImport(const char* dll, const char* fn)
+static void* ResolveImport(const char* dll, const char* fn, std::wstring_view importerDir = {})
 {
     if (t_cefWin && 0 == _stricmp(dll, "user32.dll"))
         if (void* r = GhCefWinLookup(fn)) return r;
@@ -48679,7 +48698,7 @@ static void* ResolveImport(const char* dll, const char* fn)
         if (0 == strcmp(fn, "_beginthreadex")) return (void*)&Bed_beginthreadex;
         if (0 == strcmp(fn, "_beginthread"))   return (void*)&Bed_beginthread;
     }
-    HMODULE m = LoadGuestDll(dll);
+    HMODULE m = LoadGuestDll(dll, importerDir);
     if (!m) return DsoundImport(dll, fn);   // a real one wins wherever it exists
     // A module WE mapped is not in the loader's list, so GetProcAddress cannot
     // see it: html_chromium bound every libcef export to a stub (GMod, §57).
@@ -53415,7 +53434,8 @@ static void OverwriteKernel32Cmdline(const std::wstring& w)
     }
 }
 
-static bool MapChildImage(const std::vector<uint8_t>& file, uint8_t** outBase, void** outEntry)
+static bool MapChildImage(const std::vector<uint8_t>& file, uint8_t** outBase, void** outEntry,
+                          std::wstring_view importerDir = {})
 {
     auto* dos = (IMAGE_DOS_HEADER*)file.data();
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
@@ -53468,7 +53488,7 @@ static bool MapChildImage(const std::vector<uint8_t>& file, uint8_t** outBase, v
                         auto it = ShimTable().find(on);
                         if (it != ShimTable().end()){ ft->u1.Function = (ULONGLONG)it->second; continue; }
                     }
-                    HMODULE m = LoadGuestDll(dll);
+                    HMODULE m = LoadGuestDll(dll, importerDir);
                     if (m) PinGuestModule(m, dll);
                     void* p = m ? (void*)GetProcAddress(m, (LPCSTR)(oft->u1.Ordinal & 0xFFFF)) : nullptr;
                     if (!p) p = DsoundImport(dll, nullptr, (unsigned)(oft->u1.Ordinal & 0xFFFF));
@@ -53476,7 +53496,7 @@ static bool MapChildImage(const std::vector<uint8_t>& file, uint8_t** outBase, v
                     continue;
                 }
                 auto* ibn = (IMAGE_IMPORT_BY_NAME*)(base + oft->u1.AddressOfData);
-                void* p = ResolveImport(dll, ibn->Name);
+                void* p = ResolveImport(dll, ibn->Name, importerDir);
                 if (!p){ p = MakeStub(dll, ibn->Name); Diag(std::string("SELFMAP STUB ") + dll + "!" + ibn->Name); }
                 ft->u1.Function = (ULONGLONG)p;
             }
@@ -53601,9 +53621,12 @@ static HMODULE GhSelfMapDll(const std::wstring& full, const char* dll, bool (*pr
         return nullptr;
     }
     uint8_t* base = nullptr; void* entry = nullptr;
+    const size_t separator = full.find_last_of(L"\\/");
+    const auto importerDir = std::wstring_view(full).substr(0, separator == std::wstring::npos ? 0 : separator + 1);
+    const bool parentCefWin = t_cefWin;
     t_cefWin = GhWantsCefWin(nm);
-    const bool mapped = MapChildImage(bytes, &base, &entry);
-    t_cefWin = false;
+    const bool mapped = MapChildImage(bytes, &base, &entry, importerDir);
+    t_cefWin = parentCefWin; // nested self-mapping must restore the parent's import policy
     if (!mapped){
         Diag("SELFMAP " + nm + " map failed");
         return nullptr;

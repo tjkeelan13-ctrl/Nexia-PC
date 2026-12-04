@@ -213,6 +213,7 @@ It is data, not code. The parser is `GhTitleFromJson`; the shipped examples are 
 | `match.steamAppId` | Steam app id |
 | `match.installProbe` | A relative path whose presence proves the game is installed |
 | `match.launch` | Relative path of the executable to start, ending in `match.exe` |
+| `match.libraryDir` | Optional native DLL directory relative to the executable. The x64 loader checks it for bare library names after the executable and SetDllDirectory locations. |
 | `match.steamBranch`, `match.steamSkipDepots`, `match.workshop` | Download options for the Steam add-on |
 | `match.previousSteamBranch` | Superseded branch. Existing managed installs must verify the selected branch before launch. An older installed title config using the superseded branch inherits the new launch entry and arguments. |
 | `match.requireSteamAppId` | Match this profile only when the launcher knows its Steam app ID. Use for games sharing a base game executable. |

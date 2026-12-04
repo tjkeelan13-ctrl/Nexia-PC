@@ -16,6 +16,9 @@ def section(source, start, end):
 
 harness = r"""
 #include "gh_json.h"
+#include "gh_guest_library.h"
+#include <filesystem>
+#include <dlfcn.h>
 #include <algorithm>
 #include <cassert>
 #include <cstring>
@@ -63,6 +66,35 @@ static void Diag(const char*) {}
 harness += section(launcher, "static const GhTitle* LuiSteamInstallTitle(", "static void LuiSrcInstalledScan(")
 harness += section(launcher, "static bool LuiAcquireGame(", "template <int K> static bool LuiAddonAcquire(")
 harness += r"""
+// Exercise host dynamic loading from a source-built public-layout fixture.
+static void CheckLibraries(const GhTitle& title) {
+    auto nativePath=[](std::wstring name) {
+        std::replace(name.begin(),name.end(),L'\\',L'/');
+        return std::filesystem::path(name);
+    };
+    auto exists=[&](const std::wstring& name) { return std::filesystem::is_regular_file(nativePath(name)); };
+    auto hint=[] { return std::wstring(L"game\\hint\\"); };
+    auto resolve=[&](const wchar_t* name, std::wstring_view importer={}) {
+        return ghlibpath::Resolve(name,L"game\\",importer,title.libraryDir,hint,exists);
+    };
+    auto call=[&](const std::wstring& name) {
+        void* handle=dlopen(nativePath(name).c_str(), RTLD_NOW | RTLD_LOCAL);
+        assert(handle);
+        auto get=(int(*)())dlsym(handle,"fixture_value");
+        assert(get);
+        int value=get(); dlclose(handle); return value;
+    };
+    assert(call(resolve(L"engine.dll")) == 1);  // exe in root; bare engine in bin/win64
+    assert(call(resolve(L"engine")) == 1);
+    assert(call(resolve(L"menu.dll",L"game\\garrysmod\\bin\\win64\\")) == 2);
+    assert(resolve(L"menu.dll") == L"game\\menu.dll"); // no previous importer's directory leaks
+    assert(resolve(L"order.dll") == L"game\\order.dll");
+    assert(resolve(L"hint.dll") == L"game\\hint\\hint.dll");
+    assert(resolve(L"bin\\engine.dll",L"game\\bin\\win64\\") == L"game\\bin\\engine.dll");
+    assert(resolve(L"X:\\elsewhere\\engine.dll") == L"X:\\elsewhere\\engine.dll");
+    assert(ghlibpath::Resolve(L"engine.dll", L"game\\", {}, {}, hint, exists) == L"game\\engine.dll");
+}
+
 int main(int argc, char** argv) {
     for (int i=1; i<argc; ++i) {
         std::ifstream input(argv[i]);
@@ -86,15 +118,25 @@ int main(int argc, char** argv) {
     assert(!GhTitleMatch(L"hl.exe",999));
     const GhTitle& title = *LuiSteamInstallTitle(4000);
     assert(title.steamBranch == "public" && title.launch == L"gmod_win64.exe");
+    assert(title.libraryDir == L"bin\\win64\\");
+    CheckLibraries(title);
+    for (auto field : {R"("")", R"("../bin")", R"("X:/bin")", R"("/bin")", R"("bin//win64")", R"(4)"}) {
+        ghjson::Value parsed; std::string why, notes;
+        std::string data = R"({"schema":"greenhouse.title/1","id":"demo","match":{"exe":"demo.exe","libraryDir":)";
+        data += field; data += "}}";
+        assert(ghjson::Parse(data,parsed,why));
+        GhTitle invalid; assert(!GhTitleFromJson(parsed,invalid,why,notes));
+    }
     assert(title.workshop && GhTitleMatch(title.exe,4000) == &title);
     GhTitle local = title;
-    local.steamBranch = "x86-64"; local.previousSteamBranch.clear();
+    local.libraryDir.clear(); local.steamBranch = "x86-64"; local.previousSteamBranch.clear();
     local.launch = L"bin\\win64\\gmod.exe"; local.exe = L"gmod.exe"; local.input = "custom";
     auto other = local; other.steamBranch = "another-branch";
     GhTitleApplySteamRoute(title,other); assert(other.exe == L"gmod.exe");
     GhTitleApplySteamRoute(title,local);
     assert(local.launch == title.launch && local.steamBranch == "public" && local.input == "custom");
-    assert(local.previousSteamBranch == "x86-64");
+    assert(local.previousSteamBranch == "x86-64" && local.libraryDir == title.libraryDir);
+    local.libraryDir.clear(); GhTitleApplySteamRoute(title,local); assert(local.libraryDir == title.libraryDir);
 
     GhAddonApi api{"steam", [](GhAddonRow*,int mode) { calledWith=mode; return transferOK; }};
     GhAddonRow row{4000,GH_ROW_LAUNCH};
@@ -119,7 +161,16 @@ with TemporaryDirectory() as directory:
     source = work / "routes.cpp"
     source.write_text(harness)
     test = work / "routes"
-    subprocess.run(["g++", "-std=c++20", "-O1", "-I", ROOT / "src/loader", source, "-o", test], check=True)
+    subprocess.run(["g++", "-std=c++20", "-O1", "-I", ROOT / "src/loader", source, "-ldl", "-o", test], check=True)
+    for subdir, module, value in [("bin/win64", "engine", 1), ("garrysmod/bin/win64", "menu", 2)]:
+        folder = work / "game" / subdir
+        folder.mkdir(parents=True)
+        subprocess.run(["cc", "-x", "c", "-shared", "-fPIC", "-o", folder / (module + ".dll"), "-"],
+                       input=f"int fixture_value(void) {{ return {value}; }}", text=True, check=True)
+    for relative in ["order.dll", "bin/win64/order.dll", "hint/hint.dll", "bin/win64/hint.dll"]:
+        candidate = work / "game" / relative
+        candidate.parent.mkdir(exist_ok=True)
+        candidate.touch()
     subprocess.run([test, *(ROOT / "corpus/titles" / (name + ".ghtitle.json")
-                            for name in ("cstrike", "hl", "garrysmod"))], check=True)
-print("Steam title lookup, superseded launch routes and interrupted branch updates passed")
+                            for name in ("cstrike", "hl", "garrysmod"))], cwd=work, check=True)
+print("Steam title lookup, native library directories, superseded launch routes and interrupted branch updates passed")

@@ -96,6 +96,7 @@ never has to write knob files. Schema id `greenhouse.title/1`.
 | `match.exe` | string | Bare file name of the game executable. This is what a launch is matched on. |
 | `match.installProbe` | string | Relative path under the games folder whose existence means "installed". |
 | `match.launch` | string | Relative path of the executable to start, when it is not at the install root. |
+| `match.libraryDir` | string | Optional native DLL directory relative to the executable. The x64 loader checks it for bare library names after the executable and SetDllDirectory locations. |
 | `match.steamAppId` | number | Steam app id. A config that names one applies to that app only, which separates two games that share an executable name. |
 | `match.steamBranch` | string | Branch to install (for example a 64-bit beta branch). |
 | `match.steamSkipDepots` | number[] | Depots not to download. |
