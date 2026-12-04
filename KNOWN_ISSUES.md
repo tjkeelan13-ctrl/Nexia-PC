@@ -300,3 +300,8 @@ The x64 shim stubs most `ISteamInput` operations. The x86 loader has a limited `
 | BoxedWine, Wine, Steam add-on zlib build, `run286.py`, `_wavectl/`, `_runargs50.txt`, and the Windows trace VM | Separate upstream tests and research builds. See [the toolchain reference](docs/reference/toolchain.md) for their input requirements. |
 
 Upstream UWP memory and API limits, driver shader-model limits, title-specific omissions, and security boundaries remain relevant. [Known limits](docs/reference/known-limits.md) · [Security model](docs/security.md)
+
+
+## Browser Lab microphone consent, display preview and blank Discord page
+
+One Series X player could not interact with the white Discord page and wanted a controller cursor for microphone consent. The colored local video test ran while the screen preview stayed black. An end-to-end Discord login, voice call and shared game picture still need a console test. [Hardware report and retest](docs/development/discord.md#research-host-and-results)

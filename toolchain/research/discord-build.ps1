@@ -130,6 +130,9 @@ try {
     foreach ($page in $pages) {
         if ((Hash "$probe\$page") -ne (Hash "$PSScriptRoot\discord-webview\$page")) { throw "Packaged page differs from source: $page" }
     }
+    if ((Hash "$unpacked\Assets\Host\DiscordControls.js") -ne (Hash "$PSScriptRoot\discord-host\DiscordControls.js")) {
+        throw 'Packaged Discord control check differs from the reviewed source.'
+    }
     foreach ($notice in @('LICENSE','THIRD-PARTY-NOTICES.md')) {
         if ((Hash "$unpacked\$notice") -ne (Hash "$repo\$notice")) { throw "Packaged attribution differs from source: $notice" }
     }
@@ -203,7 +206,7 @@ try {
     $instructions = @(
         "# Nexia PC Discord Research $Version", '',
         'This standalone x64 UWP test opens the official Discord site and two local browser capability probes. Xbox sign-in, audio, video and screen capture require hardware testing.', '',
-        '1. If Browser Lab 0.1.3.1 is installed, update it in place with this MSIX. The package identity and WinUI framework are the same. The CER is the public test certificate for this build.',
+        '1. If an earlier Nexia PC Browser Lab is installed, update it in place with this MSIX. The package identity and WinUI framework are the same. The CER is the public test certificate for this build.',
         "2. For a fresh console, download the [WinUI x64 APPX from Microsoft]($winUiUrl). Download each other APPX listed below from the release, or extract those APPX files from the deployment ZIP.",
         '3. Open Xbox Device Portal in Developer Mode. Select the research MSIX in Add, then select the required APPX files as dependencies. Follow the normal test-package trust flow on the console. Launch Nexia PC Browser Lab from Dev Home.', '',
         '| Required framework | Package version | Download | SHA-256 |', '| --- | --- | --- | --- |'

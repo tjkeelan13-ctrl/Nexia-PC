@@ -195,6 +195,10 @@ The player subsequently reported a startup crash and a second attempt that stopp
 
 The player reports that a separate CastleMiner Z port ran on their Xbox. The Windows Steam release has no Nexia PC hardware result yet.
 
+## Browser Lab on Series X
+
+In the December 4 player report, the headset test appeared to work and the left video panel played the colored test pattern. The microphone prompt was hard to operate with a controller. The display-preview panel stayed black and the official Discord client opened to an unresponsive white screen. This report followed the 0.1.5.1 release. The installed version and microphone capture remain unconfirmed. [Research test record](docs/development/discord.md#research-host-and-results)
+
 ## Series X smoke test
 
 Use the exact signed artifact and certificate documented in [BUILD.md](BUILD.md). Keep the resulting test record free of account details, addresses, device identifiers, credentials, and unredacted logs.

@@ -7,6 +7,8 @@ on:
       - 'toolchain/research/discord-build.ps1'
       - 'toolchain/research/discord-host/**'
       - 'toolchain/research/discord-webview/**'
+      - 'toolchain/research/discord-native-smoke/**'
+      - '.github/workflows/nexia-discord-native-smoke.yml'
   workflow_dispatch:
 
 permissions:
@@ -34,6 +36,7 @@ jobs:
           test -x "$CHROMIUM"
           "$py" toolchain/research/discord-webview/test_probe.py
           "$py" toolchain/research/discord-webview/test_video.py
+          "$py" toolchain/research/discord-host/tests/test_discord_controls.py
 
   build-x64:
     if: github.ref == 'refs/heads/nexia/research-discord'
@@ -64,9 +67,15 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  verify-packaged-pages:
+    needs: build-x64
+    uses: ./.github/workflows/nexia-discord-native-smoke.yml
+    with:
+      candidate_artifact: ${{ needs.build-x64.outputs.artifact }}
+
   publish-research-prerelease:
     if: github.ref == 'refs/heads/nexia/research-discord'
-    needs: [web-probes, build-x64]
+    needs: [web-probes, build-x64, verify-packaged-pages]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

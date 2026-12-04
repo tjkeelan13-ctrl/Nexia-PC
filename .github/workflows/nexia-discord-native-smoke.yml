@@ -2,6 +2,12 @@ name: Nexia Browser Lab desktop activation test
 on:
   push:
     branches: [nexia/native-discord-check]
+  workflow_call:
+    inputs:
+      candidate_artifact:
+        description: Signed package artifact from the current build
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       tag:
@@ -17,7 +23,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Fetch the signed research release and matching frameworks
+      - name: Fetch the signed release candidate
+        if: inputs.candidate_artifact != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ inputs.candidate_artifact }}
+          path: ${{ runner.temp }}/research-input
+      - name: Fetch the public research release
+        if: inputs.candidate_artifact == ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -33,6 +46,11 @@ jobs:
           Write-Host "Windows desktop activation test for $tag"
           $dir = "$env:RUNNER_TEMP\research-input"
           gh release download $tag --repo $env:GITHUB_REPOSITORY --dir $dir --pattern '*.msix' --pattern '*.appx' --pattern SHA256SUMS.txt
+      - name: Verify package hashes and fetch the pinned WinUI framework
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "$env:RUNNER_TEMP\research-input"
           foreach ($file in Get-ChildItem $dir -File -Exclude SHA256SUMS.txt) {
             $sum = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             if ((Get-Content "$dir\SHA256SUMS.txt") -cnotcontains "$sum  $($file.Name)") { throw "Hash mismatch for $($file.Name)" }
@@ -40,9 +58,11 @@ jobs:
           $winUI = "$dir\Microsoft.UI.Xaml.2.8.x64.appx"
           Invoke-WebRequest 'https://github.com/microsoft/microsoft-ui-xaml/releases/download/v2.8.6/Microsoft.UI.Xaml.2.8.x64.appx' -OutFile $winUI
           if ((Get-FileHash $winUI -Algorithm SHA256).Hash -ne '249d2afb41cc009494841372bd6dd2df46f87386d535ddf8d9f32c97226d2e46') { throw 'Unexpected WinUI dependency.' }
-      - name: Exercise native navigation, capture local fixtures, then check official navigation
+      - name: Verify the packaged local pages and run optional live checks
         shell: powershell
-        run: .\toolchain\research\discord-native-smoke\Test.ps1 -ReleaseDirectory "$env:RUNNER_TEMP\research-input" -LocalFixtureEvidenceDirectory "$env:RUNNER_TEMP\research-local-fixtures" -CheckOfficialPage
+        env:
+          CANDIDATE: ${{ inputs.candidate_artifact }}
+        run: .\toolchain\research\discord-native-smoke\Test.ps1 -ReleaseDirectory "$env:RUNNER_TEMP\research-input" -LocalFixtureEvidenceDirectory "$env:RUNNER_TEMP\research-local-fixtures" -CheckOfficialPage:([string]::IsNullOrEmpty($env:CANDIDATE)) -CheckPermissionPrompt
       - name: Save local fixture evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
