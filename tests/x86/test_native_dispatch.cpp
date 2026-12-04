@@ -124,6 +124,49 @@ static bool CheckPackagedCrt(const std::filesystem::path& directory, const std::
     assert(formatted(0, 601, L"%hs", {narrow}) == 600 && output[599] == L'K' && output[600] == 0);
     assert(formatted(0, 64, L"%I64u %ls", {42, 0, wide}) == 4 && !wcscmp(output, L"42 \u2190"));
     std::puts("Packaged x86 CRT binding-label formatting passed.");
+
+    // Execute both actual CRT exits through emulated kernel32 call gates. An
+    // ordinary exit(3) must never be reported as abort. No guest text is read.
+    std::vector<ghx86::Pe32Import> imports;
+    std::string error;
+    assert(ghx86::pe32_imports(image.data(), runtime.info, imports, error));
+    cpu.thunk_base = runtime.base + size;
+    cpu.thunk_end = cpu.thunk_base + 16;
+    const uint32_t debugGate = cpu.thunk_base, exitGate = cpu.thunk_base + 8;
+    for (const auto& imp : imports) {
+        if (imp.dll == "kernel32.dll" && imp.name == "OutputDebugStringA")
+            std::memcpy(image.data() + imp.iat_rva, &debugGate, 4);
+        if (imp.dll == "kernel32.dll" && imp.name == "ExitProcess")
+            std::memcpy(image.data() + imp.iat_rva, &exitGate, 4);
+    }
+    runtime.path = (directory / "ucrtbase.dll").wstring();
+    runtime.size = runtime.info.image_size;
+    const auto savedDirectory = ghx86::g_x86_sys_dir;
+    ghx86::g_x86_sys_dir = ghx86::Machine::dir_of(runtime.path);
+    const uint32_t code = 3;
+    put(frame, &code, 4);
+    assert(cpu.call_guest(machine.export_addr(runtime, "_exit", 0), frame));
+    assert(cpu.run(10000) == ghx86::Status::HostCall && cpu.host_call_target == exitGate);
+    assert(!machine.crt_abort_observed.load());
+    assert(cpu.call_guest(machine.export_addr(runtime, "abort", 0), frame));
+    assert(cpu.run(10000) == ghx86::Status::HostCall && cpu.host_call_target == debugGate);
+    bool ok = true;
+    auto ret = cpu.pop32(ok);
+    const auto marker = cpu.pop32(ok);
+    assert(ok);
+    machine.observe_crt_debug_pointer(narrow); // a label in user-owned data
+    ghx86::g_x86_sys_dir = L"DifferentFolder\\";
+    machine.observe_crt_debug_pointer(marker);
+    assert(!machine.crt_abort_observed.load());
+    ghx86::g_x86_sys_dir = ghx86::Machine::dir_of(runtime.path);
+    machine.observe_crt_debug_pointer(marker);
+    assert(machine.crt_abort_observed.load());
+    cpu.eip = ret;
+    assert(cpu.run(10000) == ghx86::Status::HostCall && cpu.host_call_target == exitGate);
+    cpu.pop32(ok);
+    assert(cpu.pop32(ok) == 3 && ok);
+    ghx86::g_x86_sys_dir = savedDirectory;
+    std::puts("Packaged x86 abort distinguished from ordinary exit(3).");
     return true;
 }
 

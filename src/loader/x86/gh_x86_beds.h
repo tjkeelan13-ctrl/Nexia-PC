@@ -4642,7 +4642,8 @@ inline void RegisterStdBeds(Machine& m)
 
     // -- misc --------------------------------------------------------------
     GH_X86_BED(R, "kernel32.dll", "OutputDebugStringA", 4,
-        [](Machine&, const uint32_t* a) -> uint64_t {
+        [](Machine& m, const uint32_t* a) -> uint64_t {
+            m.observe_crt_debug_pointer(a[0]);
             const char* s = (const char*)(uintptr_t)a[0];
             if (s) log_capped(std::string("dbg:") + s, std::string("X86 dbg: ") + s);
             return 0;

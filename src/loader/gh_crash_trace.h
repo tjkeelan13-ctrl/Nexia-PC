@@ -13,16 +13,16 @@ enum class TraceEvent : uint8_t {
     None, SteamBridgeLoaded, SteamEngineBegin, SteamEngineReturned, GuestRead,
     X86Begin, X86Failed, X86Returned, ImageAllocated, ImageRelocated, ImportsBound,
     ProtectionsSet, TlsCallbacks, EntryCalled, GuestException, EntryReturned, GuestExit, GlContextDeclined,
-    WindowClassRegistered, WindowHandleReturned
+    WindowClassRegistered, WindowHandleReturned, X86CrtAbort
 };
 
 inline constexpr auto TraceNames = std::to_array<std::string_view>({
     "", "steam_bridge_loaded", "steam_engine_begin", "steam_engine_returned", "guest_read",
     "x86_begin", "x86_failed", "x86_returned", "image_allocated", "image_relocated", "imports_bound",
     "protections_set", "tls_callbacks", "entry_called", "guest_exception", "entry_returned", "guest_exit", "gl_context_declined",
-    "window_class_registered", "window_handle_returned"
+    "window_class_registered", "window_handle_returned", "x86_crt_abort"
 });
-static_assert(TraceNames.size() == static_cast<size_t>(TraceEvent::WindowHandleReturned) + 1);
+static_assert(TraceNames.size() == static_cast<size_t>(TraceEvent::X86CrtAbort) + 1);
 
 class Trace {
 public:

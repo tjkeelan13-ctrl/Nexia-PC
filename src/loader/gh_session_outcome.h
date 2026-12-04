@@ -232,6 +232,7 @@ struct NativeResult {
     NativeEnd kind = NativeEnd::Unreported;
     uint32_t code = 0;
     Reason reason = Reason::None;
+    bool crtAbort = false;
 };
 
 class NativeExitSignal {

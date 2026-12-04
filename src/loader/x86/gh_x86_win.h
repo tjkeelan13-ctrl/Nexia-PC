@@ -2755,6 +2755,27 @@ struct Machine {
     // dependencies, and a reference into the container must survive that.
     std::deque<GuestDll> dlls;
 
+    std::atomic<bool> crt_abort_observed{false};
+
+    void observe_crt_debug_pointer(uint32_t pointer)
+    {
+        if (!pointer || g_x86_sys_dir.empty()) return;
+        for (const char* name : {"ucrtbase.dll", "msvcrt.dll"}) {
+            auto* dll = dll_by_name(name);
+            if (!dll || pointer < dll->base || pointer - dll->base >= dll->size) continue;
+            if (_wcsicmp(dir_of(dll->path).c_str(), g_x86_sys_dir.c_str()) != 0) continue;
+            // Only compare an address in our packaged runtime with its private
+            // data export. A game-local DLL or a copy of the text cannot match.
+            for (const auto& entry : dll->exports) {
+                if (entry.name == "nexia_crt_abort_marker" && entry.forward.empty() &&
+                    entry.rva == pointer - dll->base) {
+                    crt_abort_observed.store(true, std::memory_order_release);
+                    return;
+                }
+            }
+        }
+    }
+
     GuestDll* dll_by_name(const std::string& n)
     {
         for (auto& d : dlls) if (d.name == n) return &d;

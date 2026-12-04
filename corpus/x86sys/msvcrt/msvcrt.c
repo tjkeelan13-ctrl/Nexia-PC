@@ -1216,9 +1216,12 @@ static u32 g_seed = 1;
 void srand(unsigned s) { g_seed = s; }
 int rand(void) { g_seed = g_seed * 214013u + 2531011u; return (int)((g_seed >> 16) & 0x7FFF); }
 
+// A private identity for the loader to recognize abort() without collecting
+// a guest's diagnostic text or treating every exit(3) as a CRT abort.
+__declspec(dllexport) const char nexia_crt_abort_marker[] = "msvcrt: abort()";
 void abort(void)
 {
-    OutputDebugStringA("msvcrt: abort()");
+    OutputDebugStringA(nexia_crt_abort_marker);
     ExitProcess(3);
 }
 void exit(int code) { ExitProcess((u32)code); }
