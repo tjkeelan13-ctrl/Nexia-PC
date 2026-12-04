@@ -48792,7 +48792,7 @@ static uint64_t MissingStubLog(MissingImportMap::value_type* stub)
 // from a guest LoadLibrary, after the exe's entry) still wants stubs: writing
 // into the now read-execute page faulted (§55, RV There Yet?'s onnxruntime). So a
 // finalized or full page is left as it is and the next stub starts a fresh one.
-static SRWLOCK g_tramLock = SRWLOCK_INIT;
+static std::mutex g_tramLock;
 static bool g_tramFinal = false;
 static void* MakeStub(const char* dll, const char* fn)
 {
@@ -48800,14 +48800,13 @@ static void* MakeStub(const char* dll, const char* fn)
 #if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
     const auto sdkId = GhMissingSdkId(label);
 #endif
-    AcquireSRWLockExclusive(&g_tramLock);
+    std::lock_guard lock(g_tramLock);
     if (!g_tramPage || g_tramFinal || g_tramOff + 32 > g_tramCap){
         g_tramCap = 0x10000;
         g_tramPage = (uint8_t*)VirtualAlloc(nullptr, g_tramCap, MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE);
         g_tramOff = 0;
         g_tramFinal = false;
         if (!g_tramPage){
-            ReleaseSRWLockExclusive(&g_tramLock);
             GhRecordDiagnostic(ghdiag::Cause::StubAllocationFailed);
             return nullptr;
         }
@@ -48826,18 +48825,16 @@ static void* MakeStub(const char* dll, const char* fn)
     uint8_t* stub = g_tramPage + g_tramOff;
     std::memcpy(stub, code, sizeof(code));
     g_tramOff += sizeof(code);
-    ReleaseSRWLockExclusive(&g_tramLock);
     return stub;
 }
 static void FinalizeStubs()   // make trampoline page executable before entry
 {
-    AcquireSRWLockExclusive(&g_tramLock);
+    std::lock_guard lock(g_tramLock);
     if (g_tramPage && !g_tramFinal){
         DWORD old; VirtualProtect(g_tramPage, g_tramCap, PAGE_EXECUTE_READ, &old);
         FlushInstructionCache(GetCurrentProcess(), g_tramPage, g_tramCap);
         g_tramFinal = true;
     }
-    ReleaseSRWLockExclusive(&g_tramLock);
 }
 
 // Redirect a *loaded* module's IAT entry for `target` to `repl`. Needed because
@@ -53090,10 +53087,15 @@ static uint16_t GhMissingSdkId(std::string_view label)
 {
     if (g_installDir.empty()) return 0;
     static const auto catalog = [] {
-        std::vector<uint8_t> bytes;
-        if (!ghrepo::ReadFileAll(g_installDir + L"sdk-imports.txt", bytes, ghcollect::SdkImports::MaxBytes) ||
-            bytes.empty()) return ghcollect::SdkImports{};
-        return ghcollect::SdkImports::Parse({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+        try {
+            std::vector<uint8_t> bytes;
+            if (ghrepo::ReadFileAll(g_installDir + L"sdk-imports.txt", bytes, ghcollect::SdkImports::MaxBytes) &&
+                !bytes.empty())
+                return ghcollect::SdkImports::Parse({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+        } catch (const std::bad_alloc&) {
+            // Reporting is optional, including under guest memory pressure.
+        }
+        return ghcollect::SdkImports{};
     }();
     return catalog.Find(label);
 }
