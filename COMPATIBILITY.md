@@ -172,6 +172,18 @@ On 0.1.2.28, the private inbox received two native x86 Half-Life reports after a
 
 [HL-004](KNOWN_ISSUES.md#hl-004--half-life-session-ended)
 
+## December 4 Series X retest on 0.1.2.36
+
+The player reported the following behavior on Series X Developer Mode. The private inbox received one matching final report for each title on build 0.1.2.36. The reports have no menu actions, game content or raw instruction addresses.
+
+| Title | Player observation | Private report | Host regression check |
+|---|---|---|---|
+| Half-Life | Controls worked. Hovering over **Keyboard** on the way to other settings repeatedly closed the game. | The native x86 guest presented a frame, returned status 3 and reported no missing API. | The previous package’s x86 C runtime failed a mixed narrow/UTF-16 label test. The corrected runtime passed that case, long labels, size queries and truncation tests. The menu action that produced status 3 remains unconfirmed. |
+| Geometry Dash | Still closed on startup. | The x64 game registered a window class and got a handle, then hit a read access violation in game-engine code before a reported frame. | A client using the GLFW 3.1 window creation sequence lost its window pointer on build 0.1.2.36. The corrected loader delivered the creation parameter and returned that pointer on first focus. Rendering still needs an Xbox test. |
+| Garry’s Mod | Closed partway through loading. | The x64 guest presented a frame, called an unresolved API and exited with status 1. This report identifies neither the import nor the loading step. | The public executable is in the game root. A source-built fixture verified loading libraries from a separate engine folder and finding a nested dependency beside the module that imports it. Add-on state in the console run is unknown. |
+
+To adjust Half-Life controller sensitivity while playing, hold **Menu + View**, then open **Input settings → Sensitivity & options → Look / pointer speed**. Left and Right change the active mapping. In Half-Life’s own menus, click the right stick to engage the precision pointer. Moving past either horizontal edge wraps to the opposite side without moving through the intervening tabs. [Controller controls](docs/launcher/input.md)
+
 ## Geometry Dash launch report
 
 | Field | Reported result |

@@ -2,6 +2,10 @@
 
 ## Experimental integration builds
 
+- Half-Life’s 32-bit C runtime now formats mixed narrow and UTF-16 UI labels and handles long labels. In the game menu, the precision pointer wraps at either horizontal edge. The in-game guide exposes **Look / pointer speed** without opening Half-Life’s Keyboard tab.
+- Geometry Dash now receives its window creation data before its first focus event, and can retrieve the pointer stored by its window class. Garry’s Mod’s public executable now finds libraries in its engine directory and beside the importing module.
+- An authorized x64 failure report can identify the most recently called unresolved Windows SDK import on the traced guest entry thread. The report stores a numeric catalog ID. [Hardware observations and verification](COMPATIBILITY.md#december-4-series-x-retest-on-01236)
+
 - Garry’s Mod now installs from Steam’s public branch and launches its public x64 executable. Existing managed beta installations offer **Install public**. Verification reuses matching files and preserves saves, Workshop data and files outside the public manifest. The original Counter-Strike (Steam app 10) has a local launch profile separate from Half-Life. [Steam installation](docs/steam/README.md)
 - A 32-bit game’s process termination request now targets its own guest session. Nexia waits for guest threads to finish and requests a fresh launcher if shutdown stalls after an exit request. The x64 window now retains properties set by a game, and a caught Geometry Dash engine read fault uses fresh-process recovery. Half-Life Quit and Geometry Dash startup still need Xbox retests. [Hardware findings](COMPATIBILITY.md#geometry-dash-launch-report)
 - In the Half-Life and Garry’s Mod controller presets, use the D-pad or left stick to move menu selection, A to confirm, B to go back and the bumpers to move between focusable controls. Click the right stick to use the pointer on a mouse-only page. Movement and look now receive independent filtered events and active aiming is sampled more often. [Controller bindings](docs/launcher/input.md)

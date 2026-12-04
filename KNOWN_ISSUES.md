@@ -22,6 +22,10 @@ beyond the title screen, so gameplay and frame rate remain untested.
 
 **December 3 follow-up.** The original P0 describes baseline test #002. On a later Nexia PC build, one Series X player entered gameplay with zero add-ons and rebound controls in the game's Keyboard tab using the controller. Track bumper directions and aiming sensitivity separately from the original title-screen blocker. Add-on-enabled gameplay and independent reproduction remain open. [Hardware follow-up](COMPATIBILITY.md#series-x-follow-up-with-workshop-add-ons-disabled)
 
+### NXP-GMOD-LOAD-001 — Exit during public-build loading
+
+Open. The December 4 report on 0.1.2.36 records a frame, one or more calls to an unresolved API, and guest exit status 1. It contains no exception, API name or add-on count. The next candidate fixes lookup of the public build’s engine and nested module dependencies. Reaching a playable map on Xbox is the acceptance check. [Three-title retest](COMPATIBILITY.md#december-4-series-x-retest-on-01236)
+
 ### NXP-GMOD-NET-001 — Find Multiplayer Game
 
 The same player reported limited server browsing. The actual server count, selected filters and join outcome are unknown. The x64 bridge previously returned empty answers for flat server-list requests and could select the lobby interface when a game asked for the server directory. Test discovery and joining separately on hardware using an owned game and a signed-in session.
@@ -181,6 +185,8 @@ The player also observed jitter when strafing and looking with the right stick a
 
 ## HL-002 — Crash on opening keyboard settings
 
+**December 4 follow-up.** Hovering over the tab is sufficient according to the player. The inbox recorded a native x86 return of 3 after a frame. Host tests reproduced a C runtime bug formatting binding labels with the previous package. Opening, using and leaving the Keyboard tab on the console remain the acceptance checks. Controller sensitivity can also be adjusted from the in-game Nexia guide. [Retest record and controls](COMPATIBILITY.md#december-4-series-x-retest-on-01236)
+
 **Source:** Hardware baseline test #001
 
 **Platform:** Xbox Series X Developer Mode
@@ -259,6 +265,8 @@ Two subsequent Half-Life reports from 0.1.2.24 captured `steam_setup_cache_conte
 A player also reported that after reinstalling the runtime, Geometry Dash stayed on “Signing in with the saved Steam account.” There is no matching build-specific account failure in the inbox. Keep this pre-launch stall separate from the game's recorded x64 exception. The other two games have no new hardware result for this run.
 
 ## NXP-GD-001
+
+**December 4 follow-up.** The 0.1.2.36 engine read fault occurred after a window handle was returned. The next build enables the window creation messages and per-window pointer storage used by GLFW 3.1 for Geometry Dash. A source-built client now recovers its pointer on first focus. The package’s default OpenGL library still declines context creation. The previous report never recorded that call. Startup and the first rendered game frame remain open. [Retest record](COMPATIBILITY.md#december-4-series-x-retest-on-01236)
 
 **Open · Launch blocker.** Geometry Dash closed at startup on Series X. An opt-in 0.1.2.11 report identified an x64 access violation during guest execution (`0xC0000005`). The launcher had not recorded a presented frame. No missing API indicator or exit code was present. The report alone cannot identify the faulting component.
 
