@@ -28,4 +28,15 @@ The Windows CI job builds the pinned vcpkg ANGLE sources with a release-only x64
 
 The [Mesa 24.3.4 source-build workflow](../../../.github/workflows/nexia-osmesa-research.yml) checks the archive SHA-256 and enables only the software rasterizer. LLVM, llvmpipe, EGL, GLX, GBM and Vulkan are disabled. It exercises a native Linux process, a native desktop Windows process, and a separate build using the Windows Store SDK partition. The last job also development-registers a disposable UWP app to exercise the same shader and buffer test inside an app container. Check the result for each platform individually. [Qualification runs](https://github.com/tjkeelan13-ctrl/Nexia-PC/actions/workflows/nexia-osmesa-research.yml)
 
+### Qualification results, December 4, 2026
+
+| Isolated test | Observed result |
+| --- | --- |
+| Mesa 24.3.4, Linux x64 | Built the pinned source with softpipe and LLVM disabled. The desktop GL compatibility shader produced all 240 expected interior pixels. [Run](https://github.com/tjkeelan13-ctrl/Nexia-PC/actions/runs/47240247679) |
+| Mesa 24.3.4, native Windows x64 | The same shader produced the expected pixels. All 256 pixels survived upload to a typeless D3D11 guest-format texture, copy and mapped readback on the runner's adapter. [Run](https://github.com/tjkeelan13-ctrl/Nexia-PC/actions/runs/47240247679) |
+| ANGLE, x64 Windows Store build in a desktop process | The original GLES shader passed on D3D11 WARP with 240 expected pixels. This exercised the EGL/GLES interface. [Run](https://github.com/tjkeelan13-ctrl/Nexia-PC/actions/runs/47238792722) |
+| Mesa 24.3.4, strict Windows Store SDK | Failed compiling Mesa's optional desktop error-dialog controls at `SEM_FAILCRITICALERRORS` in `src/util/u_debug.c` after Meson successfully configured. A subsequent run failed applying the partition guard to the upstream tarball. CRLF patch failure was reproduced locally, the workflow checkout now pins patch files to LF, and further UWP compiler or activation results remain outstanding. [Source failure](https://github.com/tjkeelan13-ctrl/Nexia-PC/actions/runs/47240247679) · [Guard qualification](https://github.com/tjkeelan13-ctrl/Nexia-PC/actions/runs/47240863189) |
+
+The [GLFW 3.1.2 drawable fixture](wgl/README.md) separately tested what the Windows guest library requires before a context can exist. A provider-owned native DC under Wine/Xvfb negotiated a real pixel format, drew two checked pixels and swapped. Negative controls exercised a missing drawable, zero formats, exclusively generic software descriptors, and stale or mismatched DC leases. Mesa’s offscreen context and Nexia's surrogate DC have yet to be joined by a working provider.
+
 An Xbox WGL provider still needs per-DC pixel format state, per-thread current context rules, safe resizing and teardown, a frame copy into Nexia's existing graphics path, and a hardware timing budget. The shader probe intentionally excludes game binaries and guest assets. Its fixed-size offscreen workload cannot estimate gameplay speed.
