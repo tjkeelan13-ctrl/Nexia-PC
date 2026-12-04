@@ -1,6 +1,6 @@
 # Nexia PC Browser Lab
 
-This separate x64 UWP research package opens the official Discord web app in a foreground WebView2 on Xbox Developer Mode. The hub also opens two local media tests. It shares no package identity, storage or release workflow with the Nexia PC launcher. [Microsoft's WinUI 2 UWP sample at the inspected revision](https://github.com/MicrosoftEdge/WebView2Samples/tree/ded5c257ebcc650c74d753292b7790ee55428898/GettingStartedGuides/WinUI2_GettingStarted/MyUWPGetStartApp)
+This separate x64 UWP research package opens the official Discord web app in a foreground WebView2 on Xbox Developer Mode. The hub also opens two local media tests. It uses a separate package identity and local storage. Standalone test packages are delivered privately. Public Discord features ship with Nexia PC. [Microsoft's WinUI 2 UWP sample at the inspected revision](https://github.com/MicrosoftEdge/WebView2Samples/tree/ded5c257ebcc650c74d753292b7790ee55428898/GettingStartedGuides/WinUI2_GettingStarted/MyUWPGetStartApp)
 
 ## Build
 
@@ -11,6 +11,14 @@ From the repository root in a Developer PowerShell:
 ```powershell
 pwsh -NoProfile -File toolchain/research/discord-host/Test-Policy.ps1
 msbuild toolchain/research/discord-host/Nexia.DiscordResearch.csproj /restore /t:Build /p:Configuration=Release /p:Platform=x64 /p:UapAppxPackageBuildMode=SideloadOnly /p:AppxBundle=Never /p:GenerateAppxPackageOnBuild=true /p:AppxPackageSigningEnabled=false
+```
+
+## Windows qualification of a private build
+
+Use the existing native test harness on a disposable interactive Windows desktop with the private build output directory. The directory contains the signed MSIX and its matching frameworks. The test saves captures of the local fixture pages to a new local folder.
+
+```powershell
+.\toolchain\research\discord-native-smoke\Test.ps1 -ReleaseDirectory C:\NexiaTest\package -LocalFixtureEvidenceDirectory C:\NexiaTest\fixture-evidence
 ```
 
 ## On-device test
