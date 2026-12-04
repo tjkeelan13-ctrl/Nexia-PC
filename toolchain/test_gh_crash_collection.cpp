@@ -133,6 +133,28 @@ int main()
         }
     }
 
+    // A called SDK import survives retry of the typed report. No name or
+    // call argument is part of the journal or network representation.
+    for (bool called : {false, true}) {
+        auto stopped = report;
+        stopped.title = ghsession::Title::GarrysMod;
+        stopped.architecture = ghsession::Architecture::X64;
+        stopped.phase = ghsession::Phase::FramePresented;
+        stopped.outcome = ghsession::Outcome::ErrorExit;
+        stopped.hasExitCode = true;
+        stopped.exitCode = 1;
+        stopped.missingApi = called;
+        ghcollect::Trace evidence;
+        evidence.SetSdkImport(41);
+        CrashOutbox initial, retry;
+        initial.Observe(stopped, evidence, id, false);
+        std::string journal;
+        assert(initial.Queue(0, now, true, [&](const auto& data) { journal = data; return true; }));
+        assert(retry.Restore(bytes(journal), 0, now));
+        auto request = retry.Begin(0, now);
+        assert(request && request->trace.SdkImport() == (called ? 41 : 0));
+    }
+
     // Simulate process loss between a confirmed launcher fault and journaling the
     // private request. Replay has no worker trace. Keep the site without turning
     // it into an exit code, and keep the receipt/body stable across another restart.

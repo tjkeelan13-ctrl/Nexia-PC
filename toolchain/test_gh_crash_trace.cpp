@@ -1,5 +1,6 @@
 #include "gh_crash_trace.h"
 #include "gh_launcher_sites.h"
+#include "gh_sdk_imports.h"
 #include "gh_session_outcome.h"
 #include <cassert>
 #include <cstdio>
@@ -96,6 +97,34 @@ int main()
     log.Record(other, E::EntryCalled);
     log.Record(other, E::WindowHandleReturned);
     assert(log.Snapshot(other).Size() == 1);
+    const auto catalog = SdkImports::Parse("NexiaSdkImports/1\na.dll!Foo\nb32.dll!GetBarW\n");
+    assert(catalog.Find("A.DLL!Foo") == 1 && catalog.Find("b32.dll!GetBarW") == 2);
+    for (const auto label : {"A.DLL!foo", "a.dll!PrivateMod", "path/a.dll!Foo", "#41", ""})
+        assert(catalog.Find(label) == 0);
+    for (const auto invalid : {"NexiaSdkImports/1\na.dll!Foo", "NexiaSdkImports/1\na.dll!1abc\n",
+                               "NexiaSdkImports/1\na.dll!Foo\na.dll!Foo\n", "bad\na.dll!Foo\n"})
+        assert(SdkImports::Parse(invalid).Find("a.dll!Foo") == 0);
+    const auto withImport = log.Begin();
+    log.RecordSdkImport(withImport, 90);
+    assert(log.Snapshot(withImport).SdkImport() == 0);
+    log.Record(withImport, E::EntryCalled);
+    log.RecordSdkImport(0, 9);
+    log.RecordSdkImport(second, 9);
+    assert(!log.Snapshot(withImport).SdkImport());
+    log.RecordSdkImport(withImport, 42);
+    log.RecordSdkImport(withImport, 0);
+    log.RecordSdkImport(withImport, 89);
+    log.Record(withImport, E::GuestExit);
+    log.RecordSdkImport(withImport, 999);
+    assert(log.Snapshot(withImport).SdkImport() == 89);
+    assert(WithTrace(original, log.Snapshot(withImport)).find(R"({"sdkImport":89})") != std::string::npos);
+    full.SetSdkImport(256);
+    full.SetLauncherSite(513);
+    assert(DecodeTrace(EncodeTrace(full), decoded) && decoded == full);
+    assert(!DecodeTrace(std::string("\xfe\0\0", 3), decoded));
+    const auto both = WithTrace(original, full);
+    assert(std::count(both.begin()+both.find('['), both.end(), ',') == Trace::Capacity-1);
+    assert(both.find(R"({"launcherSite":513},{"sdkImport":256})") != both.npos);
     result.traceGeneration = second;
     assert(result.recordedAtSeconds == 0 && original == ghsession::ToJson(result));
     const auto checkpoint = ghsession::Checkpoint(result);

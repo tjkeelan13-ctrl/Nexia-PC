@@ -48702,16 +48702,28 @@ static void* ResolveImport(const char* dll, const char* fn)
 // fine; if it does call one, the log tells us precisely which bed to build.
 // ---------------------------------------------------------------------------
 #include <deque>
-static std::deque<std::string> g_stubNames;   // stable addresses for the mov imm
+struct MissingImportState {
+    std::atomic_flag logged = ATOMIC_FLAG_INIT;
+    uint16_t sdkId = 0;
+};
+// Map nodes keep their addresses across rehashes. Mutate the map only under
+// g_tramLock. Guest callers use immutable metadata and an atomic first-call flag.
+using MissingImportMap = std::unordered_map<std::string, MissingImportState>;
+static MissingImportMap g_missingImports;
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+static uint16_t GhMissingSdkId(std::string_view label);
+#endif
 static uint8_t* g_tramPage = nullptr; static size_t g_tramOff = 0, g_tramCap = 0;
 
-static uint64_t MissingStubLog(const char* name)
+static uint64_t MissingStubLog(MissingImportMap::value_type* stub)
 {
     g_sessionMissingApi.store(true, std::memory_order_relaxed);
-    static std::unordered_map<std::string,int> seen;
-    if (seen[name]++ == 0) {
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+    g_crashTrace.RecordSdkImport(g_crashTraceWorker, stub->second.sdkId);
+#endif
+    if (!stub->second.logged.test_and_set(std::memory_order_relaxed)) {
         GhRecordDiagnostic(ghdiag::Cause::StubCalled);
-        Diag(std::string("STUB-CALLED ") + name);
+        Diag(std::string("STUB-CALLED ") + stub->first);
     }
     return 0;
 }
@@ -48723,6 +48735,10 @@ static SRWLOCK g_tramLock = SRWLOCK_INIT;
 static bool g_tramFinal = false;
 static void* MakeStub(const char* dll, const char* fn)
 {
+    auto label = std::string(dll) + "!" + fn;
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+    const auto sdkId = GhMissingSdkId(label);
+#endif
     AcquireSRWLockExclusive(&g_tramLock);
     if (!g_tramPage || g_tramFinal || g_tramOff + 32 > g_tramCap){
         g_tramCap = 0x10000;
@@ -48735,8 +48751,11 @@ static void* MakeStub(const char* dll, const char* fn)
             return nullptr;
         }
     }
-    g_stubNames.push_back(std::string(dll) + "!" + fn);
-    uint64_t np = (uint64_t)g_stubNames.back().c_str();
+    auto item = g_missingImports.try_emplace(std::move(label));
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+    if (item.second) item.first->second.sdkId = sdkId;
+#endif
+    uint64_t np = reinterpret_cast<uint64_t>(&*item.first);
     uint64_t lg = (uint64_t)&MissingStubLog;
     uint8_t code[] = { 0x48,0xB9,0,0,0,0,0,0,0,0,   // mov rcx, name
                        0x48,0xB8,0,0,0,0,0,0,0,0,   // mov rax, logger
@@ -53002,8 +53021,20 @@ static void GhSeedGuestCookie(uint8_t* base, IMAGE_NT_HEADERS64* nt)
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
 #include "gh_repo.h"
 #include "gh_launcher_sites.h"
+#include "gh_sdk_imports.h"
 #endif
 #if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+static uint16_t GhMissingSdkId(std::string_view label)
+{
+    if (g_installDir.empty()) return 0;
+    static const auto catalog = [] {
+        std::vector<uint8_t> bytes;
+        if (!ghrepo::ReadFileAll(g_installDir + L"sdk-imports.txt", bytes, ghcollect::SdkImports::MaxBytes) ||
+            bytes.empty()) return ghcollect::SdkImports{};
+        return ghcollect::SdkImports::Parse({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+    }();
+    return catalog.Find(label);
+}
 static void GhCheckpointRead(ghsession::Reason reason, uint32_t code, uint16_t site) noexcept;
 #endif
 static ghsession::Reason GhReadFaultOwner(const void* instruction, bool beforeEntry, std::string_view& api, uint16_t& siteId)

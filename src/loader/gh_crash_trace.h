@@ -27,7 +27,9 @@ static_assert(TraceNames.size() == static_cast<size_t>(TraceEvent::WindowHandleR
 class Trace {
 public:
     static constexpr size_t Capacity = 16;
-    static constexpr size_t MaxEncoded = Capacity + 3;
+    static constexpr size_t MaxEncoded = Capacity + 6;
+    uint16_t SdkImport() const { return sdkImport; }
+    void SetSdkImport(uint16_t id) { sdkImport = id; }
     uint16_t LauncherSite() const { return site; }
     void SetLauncherSite(uint16_t id) { site = id; }
     size_t Size() const { return count; }
@@ -47,13 +49,18 @@ public:
 private:
     std::array<TraceEvent, Capacity> events{};
     size_t count = 0;
-    uint16_t site = 0;
+    uint16_t site = 0, sdkImport = 0;
 };
 
 inline std::string EncodeTrace(const Trace& trace)
 {
     std::string bytes;
     for (size_t i = 0; i < trace.Size(); ++i) bytes.push_back(static_cast<char>(trace[i]));
+    if (const auto id = trace.SdkImport()) {
+        bytes.push_back(static_cast<char>(0xfe));
+        bytes.push_back(static_cast<char>(id & 255));
+        bytes.push_back(static_cast<char>(id >> 8));
+    }
     if (const auto site = trace.LauncherSite()) {
         bytes.push_back(static_cast<char>(0xff));
         bytes.push_back(static_cast<char>(site & 255));
@@ -74,6 +81,13 @@ inline bool DecodeTrace(std::string_view bytes, Trace& result)
         parsed.SetLauncherSite(site);
         bytes.remove_suffix(3);
     }
+    if (bytes.size() >= 3 && static_cast<unsigned char>(bytes[bytes.size()-3]) == 0xfe) {
+        const auto end = reinterpret_cast<const uint8_t*>(bytes.data()+bytes.size());
+        const auto id = uint16_t(end[-2] | (uint16_t(end[-1]) << 8));
+        if (!id) return false;
+        parsed.SetSdkImport(id);
+        bytes.remove_suffix(3);
+    }
     if (bytes.size() > Trace::Capacity) return false;
     for (const unsigned char value : bytes) {
         if (!value || value >= TraceNames.size() ||
@@ -88,12 +102,13 @@ inline bool DecodeTrace(std::string_view bytes, Trace& result)
 // previous process can have a valid report without an associated trace.
 inline std::string WithTrace(std::string body, const Trace& trace)
 {
-    if (!trace.Size() && !trace.LauncherSite()) return body;
+    if (!trace.Size() && !trace.LauncherSite() && !trace.SdkImport()) return body;
     const auto end = body.find_last_not_of(" \t\r\n");
     if (end == std::string::npos || body[end] != '}') return {};
     body.resize(end);
     body += ",\"events\":[";
-    const size_t first = trace.LauncherSite() && trace.Size() == Trace::Capacity ? 1 : 0;
+    const size_t total = trace.Size() + (trace.LauncherSite() != 0) + (trace.SdkImport() != 0);
+    const size_t first = total > Trace::Capacity ? total - Trace::Capacity : 0;
     for (size_t i = first; i < trace.Size(); ++i) {
         if (i != first) body += ',';
         body += '"';
@@ -103,6 +118,10 @@ inline std::string WithTrace(std::string body, const Trace& trace)
     if (const auto site = trace.LauncherSite()) {
         if (trace.Size()) body += ',';
         body += "{\"launcherSite\":" + std::to_string(site) + '}';
+    }
+    if (const auto id = trace.SdkImport()) {
+        if (trace.Size() || trace.LauncherSite()) body += ',';
+        body += "{\"sdkImport\":" + std::to_string(id) + '}';
     }
     body += "]}\n";
     return body;
@@ -118,6 +137,7 @@ public:
         std::unique_lock lock(mutex, std::try_to_lock);
         if (!lock) return 0;
         trace = {};
+        insideEntry = false;
         armWindowOnEntry = captureGuestWindow;
         pendingWindowEvents = {};
         ++generation;
@@ -133,6 +153,9 @@ public:
         if (!worker || worker != Active()) return;
         std::unique_lock lock(mutex, std::try_to_lock);
         if (!lock || worker != Active() || worker != generation) return;
+        if (event == TraceEvent::EntryCalled) insideEntry = true;
+        if (event == TraceEvent::GuestException || event == TraceEvent::GuestExit || event == TraceEvent::EntryReturned)
+            insideEntry = false;
         // Steam uses the same window shims during bootstrap. Only the selected
         // guest worker can contribute these two observations after PE entry.
         if (event == TraceEvent::EntryCalled && armWindowOnEntry) {
@@ -147,6 +170,12 @@ public:
             pendingWindowEvents = {};
         }
         trace.Add(event);
+    }
+    void RecordSdkImport(uint64_t worker, uint16_t id) noexcept
+    {
+        if (!id || !worker || worker != Active()) return;
+        std::unique_lock lock(mutex, std::try_to_lock);
+        if (lock && worker == Active() && worker == generation && insideEntry) trace.SetSdkImport(id);
     }
     void RecordLauncherSite(uint64_t worker, uint16_t site) noexcept
     {
@@ -164,7 +193,7 @@ private:
     std::atomic<uint64_t> active{};
     std::mutex mutex;
     uint64_t generation = 0;
-    bool armWindowOnEntry = false;
+    bool armWindowOnEntry = false, insideEntry = false;
     std::array<bool, 2> pendingWindowEvents{};
     Trace trace;
 };

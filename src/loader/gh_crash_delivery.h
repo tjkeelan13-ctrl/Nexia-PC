@@ -18,6 +18,12 @@ struct DeliveryRecord {
     bool attempted = false;        // transient: an explicit retry can rearm this request
 };
 
+inline bool CanReportSdkImport(const ghsession::Result& result)
+{
+    return result.missingApi && result.architecture == ghsession::Architecture::X64 &&
+           result.phase >= ghsession::Phase::GuestExecution;
+}
+
 inline bool SameIncident(ghsession::Result left, ghsession::Result right)
 {
     left.shareArmed = right.shareArmed = false; // claiming changes only the local policy bit
@@ -60,6 +66,7 @@ public:
             }
         }
         Trace evidence = ghsession::IsSteamSetupFailure(result.reason) ? Trace{} : trace;
+        if (!CanReportSdkImport(result)) evidence.SetSdkImport(0);
         if (!ghsession::HasLauncherReadEvidence(result)) evidence.SetLauncherSite(0);
         else if (result.launcherSite) evidence.SetLauncherSite(result.launcherSite);
         observed = DeliveryRecord{result, evidence, std::move(id)};
@@ -130,6 +137,7 @@ public:
             if (count > Trace::MaxEncoded || end - at < count || !DecodeTrace({reinterpret_cast<const char*>(bytes.data() + at), count}, item.trace))
                 return false;
             at += count;
+            if (item.trace.SdkImport() && !CanReportSdkImport(item.report)) return false;
             if (ghsession::IsSteamSetupFailure(item.report.reason) && count) return false;
             if (!ghsession::Recent(item.report, now)) continue;
             if (item.automaticConsent && !item.accepted && !Pending{item.automaticConsent, item.report}.Eligible(consent, now))
