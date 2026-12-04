@@ -40,6 +40,8 @@
     <Compile Include="LabJournal.cs" />
     <Compile Include="MainPage.Reports.cs" />
     <Compile Include="MainPage.Permission.cs" />
+    <Compile Include="MainPage.Headset.cs" />
+    <Compile Include="HeadsetLevel.cs" />
     <Compile Include="PermissionCursor.cs" />
     <Compile Include="MainPage.Controller.cs" />
     <Compile Include="PageChoiceInput.cs" />

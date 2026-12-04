@@ -322,6 +322,7 @@ namespace Nexia.DiscordResearch
             if (attempt.Stage == BrowserStage.Navigate) Enter(BrowserStage.Ready);
             SetPagePointer(true);
             Notice.Text = "Left stick to point  ·  A to select  ·  B to return";
+            if (currentKind == SurfaceKind.Video) ShowScreenCaptureSupport();
             if (microphoneRequest == null) browser.Focus(FocusState.Programmatic);
         }
 
@@ -375,6 +376,7 @@ namespace Nexia.DiscordResearch
 
         private void CloseSurface()
         {
+            CloseNativeHeadset();
             FinishMicrophone(false, false);
             if (confirm != null)
             {
