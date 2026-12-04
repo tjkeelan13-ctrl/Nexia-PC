@@ -130,8 +130,10 @@ try {
     foreach ($page in $pages) {
         if ((Hash "$probe\$page") -ne (Hash "$PSScriptRoot\discord-webview\$page")) { throw "Packaged page differs from source: $page" }
     }
-    if ((Hash "$unpacked\Assets\Host\DiscordControls.js") -ne (Hash "$PSScriptRoot\discord-host\DiscordControls.js")) {
-        throw 'Packaged Discord control check differs from the reviewed source.'
+    foreach ($script in @('DiscordControls.js','DiscordBoot.js')) {
+        if ((Hash "$unpacked\Assets\Host\$script") -ne (Hash "$PSScriptRoot\discord-host\$script")) {
+            throw "Packaged Discord host script differs from source: $script"
+        }
     }
     foreach ($notice in @('LICENSE','THIRD-PARTY-NOTICES.md')) {
         if ((Hash "$unpacked\$notice") -ne (Hash "$repo\$notice")) { throw "Packaged attribution differs from source: $notice" }

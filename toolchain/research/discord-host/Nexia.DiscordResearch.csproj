@@ -46,6 +46,9 @@
     <Compile Include="StartupAttempt.cs" />
     <Compile Include="MainPage.Result.cs" />
     <Compile Include="MainPage.Discord.cs" />
+    <Compile Include="DiscordBootState.cs" />
+    <Compile Include="MainPage.BrowserHealth.cs" />
+    <Content Include="DiscordBoot.js"><Link>Assets\Host\DiscordBoot.js</Link></Content>
     <Content Include="DiscordControls.js"><Link>Assets\Host\DiscordControls.js</Link></Content>
     <Content Include="..\..\..\LICENSE"><Link>LICENSE</Link></Content>
     <Content Include="..\..\..\THIRD-PARTY-NOTICES.md"><Link>THIRD-PARTY-NOTICES.md</Link></Content>

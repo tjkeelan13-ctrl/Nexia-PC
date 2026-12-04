@@ -12,7 +12,6 @@ namespace Nexia.DiscordResearch
     public sealed partial class MainPage
     {
         private const string DiscordLogin = "https://discord.com/login";
-        private string discordControlsCheck;
         private int discordRetryNumber;
 
         private const string DiscordPointerHint = "Left stick to point  ·  A to select  ·  Menu for page options  ·  B to return";
@@ -86,50 +85,6 @@ namespace Nexia.DiscordResearch
             {
                 if (browser.IsFocusEngaged) browser.RemoveFocusEngagement();
                 FocusPageOption(1);
-            }
-        }
-
-        private async void DiscordDocumentLoaded(StartupAttempt owner, CoreWebView2NavigationCompletedEventArgs args)
-        {
-            var core = browser.CoreWebView2;
-            // HTTP failures can still count as completed browser navigations.
-            int status = 0;
-            try { status = args.HttpStatusCode; } catch (Exception) { }
-            if (status >= 400 || !args.IsSuccess)
-            {
-                OfferDiscordRecovery(status >= 400 ? "Discord returned HTTP " + status + "." :
-                    "Discord navigation failed (" + args.WebErrorStatus + ").");
-                return;
-            }
-            var id = args.NavigationId;
-            Enter(BrowserStage.DiscordControls);
-            owner.ExpectNavigation(id);
-            try
-            {
-                if (discordControlsCheck == null)
-                    discordControlsCheck = File.ReadAllText(Path.Combine(Package.Current.InstalledLocation.Path,
-                        "Assets", "Host", "DiscordControls.js"));
-                while (owner == attempt && owner.Stage == BrowserStage.DiscordControls && owner.MatchesNavigation(id))
-                {
-                    var result = await core.ExecuteScriptAsync(discordControlsCheck);
-                    if (owner != attempt || owner.Stage != BrowserStage.DiscordControls || !owner.MatchesNavigation(id)) return;
-                    if (result == "true")
-                    {
-                        Enter(BrowserStage.Ready);
-                        if (!discordOptionsOpen)
-                        {
-                            Notice.Text = DiscordPointerHint;
-                            if (microphoneRequest == null) browser.Focus(FocusState.Programmatic);
-                        }
-                        return;
-                    }
-                    await Task.Delay(900);
-                }
-            }
-            catch (Exception)
-            {
-                if (owner == attempt && owner.Stage == BrowserStage.DiscordControls && owner.MatchesNavigation(id))
-                    OfferDiscordRecovery("Discord opened, but this browser could not verify its controls.");
             }
         }
 

@@ -37,6 +37,7 @@ jobs:
           "$py" toolchain/research/discord-webview/test_probe.py
           "$py" toolchain/research/discord-webview/test_video.py
           "$py" toolchain/research/discord-host/tests/test_discord_controls.py
+          "$py" toolchain/research/discord-host/tests/test_discord_boot.py
 
   build-x64:
     if: github.ref == 'refs/heads/nexia/research-discord'

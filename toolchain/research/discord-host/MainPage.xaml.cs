@@ -106,7 +106,7 @@ namespace Nexia.DiscordResearch
             if (active.Expired(clock.ElapsedMilliseconds))
             {
                 if (currentKind == SurfaceKind.Discord && active.Stage == BrowserStage.DiscordControls)
-                    OfferDiscordRecovery("Discord loaded a page but no usable controls appeared.", BrowserOutcome.TimedOut);
+                    DiscordControlsTimedOut();
                 else if (currentKind == SurfaceKind.Discord && active.Stage == BrowserStage.Navigate)
                     OfferDiscordRecovery("Discord did not finish loading.", BrowserOutcome.TimedOut);
                 else Fail("No response within " + active.LimitSeconds + " seconds.", null, BrowserOutcome.TimedOut);
@@ -159,7 +159,10 @@ namespace Nexia.DiscordResearch
             var seconds = attempt.Seconds(clock.ElapsedMilliseconds);
             if (discordOptionsOpen || displayedSeconds == seconds) return;
             displayedSeconds = seconds;
-            Notice.Text = StageName(attempt.Stage) + "  ·  " + seconds + "/" + attempt.LimitSeconds + " s  ·  B to return";
+            string label = StageName(attempt.Stage);
+            if (currentKind == SurfaceKind.Discord && discordBoot != null && discordBoot.TriedSignIn &&
+                attempt.Stage == BrowserStage.Navigate) label = "Discord stayed blank · Opening official sign-in";
+            Notice.Text = label + "  ·  " + seconds + "/" + attempt.LimitSeconds + " s  ·  B to return";
         }
 
         private void Enter(BrowserStage stage)
@@ -175,6 +178,7 @@ namespace Nexia.DiscordResearch
             if (attempt != null) return;
             attempt = new StartupAttempt();
             currentKind = kind;
+            discordBoot = null;
             discordOptionsOpen = false;
             reportedPointer = false;
             pageOptionsBackAt = -1000;
@@ -259,7 +263,12 @@ namespace Nexia.DiscordResearch
                 core.PermissionRequested += (sender, args) => OnPermission(active, sender, args);
                 core.DownloadStarting += (sender, args) => OnDownload(active, args);
                 core.ProcessFailed += (sender, args) => OnProcessFailed(active, args);
-                if (currentKind != SurfaceKind.Discord)
+                if (currentKind == SurfaceKind.Discord)
+                {
+                    await InstallDiscordObserver(core, active);
+                    if (active != attempt) return;
+                }
+                else
                 {
                     RegisterFixtureReports(core, active);
                     var folder = Path.Combine(Package.Current.InstalledLocation.Path, "Assets", "DiscordProbe");
