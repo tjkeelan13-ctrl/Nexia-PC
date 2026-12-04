@@ -202,6 +202,19 @@ try {
     if ($CheckOfficialPage) {
         Open-Test 'Discord'
         $visible = Measure-OfficialPage $handle
+        if ($enhanced -and $visible -eq 'sign-in-form') {
+            $options = Wait-For 'native Discord page options' { Find-ByProperty $window $desc $id 'DiscordOptions' }
+            Invoke-Button $options
+            foreach ($choice in 'DiscordResume','DiscordRetry','SystemBrowser') {
+                $null = Wait-For "the native $choice action" {
+                    $button = Find-ByProperty $window $desc $id $choice
+                    if ($button -and !$button.Current.IsOffscreen -and $button.Current.IsEnabled) { return $true }
+                } 10
+            }
+            Invoke-Button (Find-ByProperty $window $desc $id 'DiscordResume')
+            if ((Measure-OfficialPage $handle) -ne 'sign-in-form') { $failures += 'Resume did not return to the sign-in form.' }
+            else { Write-Host 'PASS: native page options exposed Retry and system browser, and Resume returned to sign-in.' }
+        }
         Close-Test
         Write-Host "Official signed-out page result: $visible (no account or media tested)."
         if ($visible -ne 'sign-in-form') { $failures += "Official sign-in form not observed: $visible." }
@@ -209,6 +222,9 @@ try {
 
     if ($CheckPermissionPrompt -and $enhanced) {
         Open-Test 'Headset'
+        $mediaFlagQuery = "SELECT ProcessId FROM Win32_Process WHERE Name='msedgewebview2.exe' AND CommandLine LIKE '%--use-fake-device-for-media-stream%'"
+        $syntheticAudio = @(Get-CimInstance -Query $mediaFlagQuery).Count -gt 0
+        Write-Host "Synthetic audio input switch seen on disposable Windows runner: $syntheticAudio"
         try { Test-MicrophonePrompt }
         catch { $failures += $_.Exception.Message }
     }
