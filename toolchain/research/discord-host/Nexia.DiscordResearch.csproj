@@ -39,6 +39,8 @@
     <Compile Include="ResearchPolicy.cs" />
     <Compile Include="MainPage.Permission.cs" />
     <Compile Include="PermissionCursor.cs" />
+    <Compile Include="MainPage.Controller.cs" />
+    <Compile Include="PageChoiceInput.cs" />
     <Compile Include="StartupAttempt.cs" />
     <Compile Include="MainPage.Result.cs" />
     <Compile Include="MainPage.Discord.cs" />

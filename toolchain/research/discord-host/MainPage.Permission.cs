@@ -39,6 +39,8 @@ namespace Nexia.DiscordResearch
                 microphoneRequest = args;
                 microphoneOwner = owner;
                 browserPermissionPrompt = !canLimitLifetime;
+                SetPagePointer(false);
+                ResetNativeChoice();
                 microphonePointer.Snap(false);
                 microphonePollAt = Stopwatch.GetTimestamp();
                 MicrophoneExplanation.Text = currentKind == SurfaceKind.Discord
@@ -85,7 +87,12 @@ namespace Nexia.DiscordResearch
             {
                 MicrophonePrompt.Visibility = Visibility.Collapsed;
                 BrowserPanel.IsHitTestVisible = true;
-                if (returnFocus && owner == attempt) browser?.Focus(FocusState.Programmatic);
+                if (returnFocus && owner == attempt)
+                {
+                    SetPagePointer(true);
+                    if (discordOptionsOpen) FocusPageOption(pageChoice);
+                    else browser?.Focus(FocusState.Programmatic);
+                }
                 // A top-level navigation tears the prompt down. Check the origin
                 // once more here before completing an affirmative user decision.
                 if (allow && owner == attempt && ResearchPolicy.MediaOriginAllowed(currentKind,

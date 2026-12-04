@@ -15,13 +15,18 @@ namespace Nexia.DiscordResearch
         private string discordControlsCheck;
         private int discordRetryNumber;
 
-        private const string DiscordPointerHint = "A to engage the page  ·  Left stick to point  ·  A to select  ·  Menu for page options  ·  B to return";
+        private const string DiscordPointerHint = "Left stick to point  ·  A to select  ·  Menu for page options  ·  B to return";
         private bool discordMenuWasDown;
         private bool discordOptionsOpen;
+        private bool browserLaunchInProgress;
 
         private void SetDiscordActions(bool options)
         {
             discordOptionsOpen = options;
+            ResetNativeChoice();
+            SetPagePointer(false);
+            Surface.IsHitTestVisible = !options;
+            if (browser != null) browser.IsTabStop = !options;
             DiscordOptions.Visibility = currentKind == SurfaceKind.Discord && !options ? Visibility.Visible : Visibility.Collapsed;
             var visibility = options ? Visibility.Visible : Visibility.Collapsed;
             DiscordResume.Visibility = DiscordRetry.Visibility = SystemBrowser.Visibility = visibility;
@@ -33,24 +38,27 @@ namespace Nexia.DiscordResearch
             bool down = ButtonDown(GamepadButtons.Menu);
             bool pressed = down && !discordMenuWasDown;
             discordMenuWasDown = down;
-            if (!pressed || microphoneRequest != null || browser.CoreWebView2 == null) return;
+            if (!pressed || microphoneRequest != null) return;
             if (discordOptionsOpen) ResumeDiscord(null, null);
             else PageOptions(null, null);
         }
 
         private void PageOptions(object sender, RoutedEventArgs e)
         {
-            if (currentKind != SurfaceKind.Discord || browser?.CoreWebView2 == null || microphoneRequest != null) return;
+            if (currentKind != SurfaceKind.Discord || browser == null || microphoneRequest != null) return;
             SetDiscordActions(true);
             if (browser.IsFocusEngaged) browser.RemoveFocusEngagement();
             Notice.Text = "Use the D-pad and A to choose. Resume page continues this browser session.";
-            DiscordResume.Focus(FocusState.Keyboard);
+            FocusPageOption(0);
+            RecordLabEvent("discord", "page_options", "started");
         }
 
         private void ResumeDiscord(object sender, RoutedEventArgs e)
         {
-            if (currentKind != SurfaceKind.Discord || browser == null || microphoneRequest != null) return;
+            if (!discordOptionsOpen || currentKind != SurfaceKind.Discord || browser == null || microphoneRequest != null) return;
+            RecordLabEvent("discord", "page_options", "completed");
             SetDiscordActions(false);
+            SetPagePointer(true);
             if (attempt.LimitSeconds > 0) { displayedSeconds = -1; ShowProgress(); }
             else Notice.Text = DiscordPointerHint;
             browser.Focus(FocusState.Programmatic);
@@ -77,7 +85,7 @@ namespace Nexia.DiscordResearch
             if (!alreadyInOptions && microphoneRequest == null)
             {
                 if (browser.IsFocusEngaged) browser.RemoveFocusEngagement();
-                DiscordRetry.Focus(FocusState.Keyboard);
+                FocusPageOption(1);
             }
         }
 
@@ -128,8 +136,16 @@ namespace Nexia.DiscordResearch
         private async void RetryDiscord(object sender, RoutedEventArgs e)
         {
             var owner = attempt;
-            if (owner == null || currentKind != SurfaceKind.Discord || browser?.CoreWebView2 == null ||
+            if (owner == null || currentKind != SurfaceKind.Discord || browser == null ||
                 DiscordRetry.Visibility != Visibility.Visible) return;
+            RecordLabEvent("discord", "page_options", "completed");
+            if (browser.CoreWebView2 == null)
+            {
+                // A stalled runtime still leaves the native menu operable.
+                CloseBrowser();
+                Open(SurfaceKind.Discord, Discord);
+                return;
+            }
             var retry = ++discordRetryNumber;
             var core = browser.CoreWebView2;
             SetDiscordActions(false);
@@ -154,12 +170,15 @@ namespace Nexia.DiscordResearch
         private async void OpenDiscordInSystemBrowser(object sender, RoutedEventArgs e)
         {
             var owner = attempt;
-            if (owner == null || currentKind != SurfaceKind.Discord || SystemBrowser.Visibility != Visibility.Visible) return;
+            if (owner == null || browserLaunchInProgress || currentKind != SurfaceKind.Discord || SystemBrowser.Visibility != Visibility.Visible) return;
+            browserLaunchInProgress = true;
+            RecordLabEvent("discord", "page_options", "completed");
             try
             {
                 if (await Launcher.LaunchUriAsync(new Uri(DiscordLogin), new LauncherOptions { IgnoreAppUriHandlers = true })) return;
             }
             catch (Exception) { }
+            finally { browserLaunchInProgress = false; }
             if (owner == attempt) Notice.Text = "The system browser could not open. You can retry Discord sign-in here.";
         }
     }
