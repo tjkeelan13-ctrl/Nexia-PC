@@ -2,6 +2,7 @@
 #include "gh_x64_entry.h"
 #include "gh_guest_quiescence.h"
 #include "gh_window_properties.h"
+#include "gh_window_creation.h"
 #include "gh_read_fault.h"
 #include <cassert>
 #include <cstdio>
@@ -139,6 +140,58 @@ static DWORD WINAPI AwaitExit(void* gate)
 static const HWND fixtureWindow = reinterpret_cast<HWND>(static_cast<UINT_PTR>(0x417));
 static ghwndprops::Store fixtureProps;
 
+// A GLFW 3.1 style class reserves a pointer at offset 0 and a LONG after
+// it. The first focus message reads the pointer set during WM_NCCREATE.
+static void CheckWindowCreation()
+{
+    ghwincreate::MainExtra extra;
+    struct Engine { bool focused = false; } engine;
+    CREATESTRUCTW cs{};
+    cs.lpCreateParams = &engine;
+    const LONG tail = 23;
+    const auto width = static_cast<int>(sizeof(LONG_PTR) + sizeof(tail));
+    const auto send = [&](UINT message, LPARAM param) -> LRESULT {
+        if (message == WM_NCCREATE) {
+            auto* create = reinterpret_cast<const CREATESTRUCTW*>(param);
+            const LONG_PTR context = reinterpret_cast<LONG_PTR>(create->lpCreateParams);
+            assert(extra.Access<LONG_PTR>(0, &context) == 0);
+            return TRUE;
+        }
+        if (message == WM_CREATE)
+            assert(extra.Access<LONG>(sizeof(LONG_PTR), &tail) == 0);
+        if (message == WM_SETFOCUS) {
+            const auto saved = extra.Access<LONG_PTR>(0);
+            assert(saved == reinterpret_cast<LONG_PTR>(&engine));
+            reinterpret_cast<Engine*>(saved)->focused = true;
+        }
+        return 0;
+    };
+    assert(extra.Begin(width));
+    assert(ghwincreate::NotifyCreate(cs, send));
+    send(WM_SETFOCUS, 0);
+    assert(engine.focused && extra.Access<LONG>(sizeof(LONG_PTR)) == tail);
+    assert(extra.Access<LONG_PTR>(sizeof(LONG_PTR)) == 0 && GetLastError() == ERROR_INVALID_INDEX);
+    assert(extra.BeginDestroy() && !extra.BeginDestroy());
+    extra.Clear();
+    assert(extra.Begin(width));
+    assert(extra.Access<LONG_PTR>(0) == 0 && extra.Access<LONG>(sizeof(LONG_PTR)) == 0);
+    extra.Clear();
+
+    for (const auto refuse : {WM_NCCREATE, WM_CREATE}) {
+        std::vector<UINT> messages;
+        assert(!ghwincreate::NotifyCreate(cs, [&](UINT msg, LPARAM) -> LRESULT {
+            messages.push_back(msg);
+            if (msg == WM_NCCREATE) return msg == refuse ? FALSE : TRUE;
+            return msg == refuse ? -1 : 0;
+        }));
+        const std::vector<UINT> expected = refuse == WM_NCCREATE
+            ? std::vector<UINT>{WM_NCCREATE, WM_NCDESTROY}
+            : std::vector<UINT>{WM_NCCREATE, WM_CREATE, WM_DESTROY, WM_NCDESTROY};
+        assert(messages == expected);
+    }
+    std::puts("x64 creation callback, engine pointer on first focus, LONG width and refusal passed");
+}
+
 static void CheckWindowProperties()
 {
     using Wide = ghwndprops::Beds<wchar_t, fixtureWindow, fixtureProps>;
@@ -226,6 +279,7 @@ static void CheckRetirement()
 
 int wmain(int argc, wchar_t** argv)
 {
+    CheckWindowCreation();
     CheckWindowProperties();
     CheckRetirement();
     CheckDiagnosticReads();

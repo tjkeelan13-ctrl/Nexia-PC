@@ -1,0 +1,16 @@
+{
+  "schema": "greenhouse.title/1",
+  "id": "geometrydash",
+  "name": "Geometry Dash",
+  "match": {
+    "exe": "GeometryDash.exe",
+    "launch": "GeometryDash.exe",
+    "steamAppId": 322170
+  },
+  "requires": {
+    "services": ["steam-runtime"]
+  },
+  "knobs": {
+    "gh_window_creation": 1
+  }
+}

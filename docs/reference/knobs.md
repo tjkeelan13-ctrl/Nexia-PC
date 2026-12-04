@@ -219,6 +219,7 @@ What the guest is told about the machine, and how frames reach the screen.
 | `gh_rawinput` | 0 | yes | Bitmask. 1 = `GetMessageW` drains the injected input queue; 2 = raw-input device list reports a keyboard and a mouse; 4 = deliver keyboard raw packets; 8 = log `RegisterRawInputDevices`; 16 = hold the activation message burst until `gh_activate.txt` appears; 32 = log message-ladder counts; 64 = print a `FRAME` line only every 60th present. |
 | `gh_wgi_inject` | 0 | yes | Fold the merged synthetic/real pad state into the Windows.Gaming.Input reading the guest sees, for games that read pads through WGI rather than XInput. |
 | `gh_mouse_pointer` | 1 | no | How `EnableMouseInPointer` is answered. 2 = refuse it. |
+| `gh_window_creation` | 0 | yes | For a registered x64 main-window class with extra bytes, send the creation parameter through its window procedure before focus and support byte-indexed LONG and LONG_PTR slots. Enabled by the Geometry Dash profile. |
 | `gh_wnd_threads` | 1 | yes | Per-thread synthetic window ownership (windows belong to the thread that created them). 0 = rollback to one global window. |
 | `gh_pad_poll_ms` | 16 | no | Gamepad poll interval of the dedicated pad thread. |
 | `gh_pad_ui_poll` | 0 | no | Rollback: poll the gamepad on the UI thread instead of the pad thread. |

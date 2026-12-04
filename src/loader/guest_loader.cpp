@@ -35706,7 +35706,8 @@ static LONG_PTR g_fakeWndUser = 0, g_fakeWndStyle = WS_POPUP | WS_VISIBLE, g_fak
 // class "Reign" -- so every injected click, key and WM_INPUT may have been going
 // to a procedure that never draws anything. Keep the classes and let the window
 // that actually gets created choose, which is what CreateWindowEx means.
-static std::map<std::wstring, WNDPROC> g_wndClasses;
+struct GhWndClass { WNDPROC proc; int extra; };
+static std::map<std::wstring, GhWndClass> g_wndClasses;
 static std::mutex                      g_wndClassMutex;
 static void GhRecordWindowMilestone(ghcollect::TraceEvent event) noexcept
 {
@@ -35716,13 +35717,13 @@ static void GhRecordWindowMilestone(ghcollect::TraceEvent event) noexcept
     (void)event;
 #endif
 }
-static void GhClassRegister(const wchar_t* name, WNDPROC proc, const char* which)
+static void GhClassRegister(const wchar_t* name, WNDPROC proc, int extra, const char* which)
 {
     if (!proc) return;
     std::wstring n = (name && (uintptr_t)name > 0xFFFF) ? name : L"(atom)";
     {
         std::lock_guard<std::mutex> lk(g_wndClassMutex);
-        g_wndClasses[n] = proc;
+        g_wndClasses[n] = {proc, extra};
     }
     // First registration still wins the fallback, so a guest that never reaches
     // CreateWindowEx behaves exactly as it did before this change.
@@ -35736,14 +35737,14 @@ static void GhClassRegister(const wchar_t* name, WNDPROC proc, const char* which
 static constexpr uint32_t g_injectMsgs[] = { WM_ACTIVATEAPP, WM_ACTIVATE, WM_SETFOCUS, WM_NCACTIVATE };
 static ghinjected::ActivationBurst<std::size(g_injectMsgs)> g_activationBurst;
 static std::atomic<bool> g_nexiaFilteredPump{false};
-static void GhClassSelect(const std::wstring& n)
+static GhWndClass GhFindWndClass(const std::wstring& name)
 {
-    WNDPROC p = nullptr;
-    {
-        std::lock_guard<std::mutex> lk(g_wndClassMutex);
-        auto it = g_wndClasses.find(n);
-        if (it != g_wndClasses.end()) p = it->second;
-    }
+    std::lock_guard<std::mutex> lock(g_wndClassMutex);
+    const auto it = g_wndClasses.find(name);
+    return it == g_wndClasses.end() ? GhWndClass{} : it->second;
+}
+static void GhClassSelect(const std::wstring& n, WNDPROC p)
+{
     if (!p){
         // The kept proc can belong to someone else -- the launcher's own Steam engine
         // registers SteamWinsockInitFakeClass_1 at boot, and by the time a later guest
@@ -36123,12 +36124,7 @@ static bool IsGameSized(int w, int h){
 static HWND Create(const std::wstring& cls, int cw, int ch){
     const DWORD tid = GetCurrentThreadId();
     if (!g_guestWorkerTid || tid == g_guestWorkerTid || !Enabled() || IsGameSized(cw, ch)) return nullptr;
-    WNDPROC p = nullptr;
-    {
-        std::lock_guard<std::mutex> lk(g_wndClassMutex);
-        auto it = g_wndClasses.find(cls);
-        if (it != g_wndClasses.end()) p = it->second;
-    }
+    WNDPROC p = GhFindWndClass(cls).proc;
     if (!p) return nullptr;
     HWND h;
     {
@@ -36237,31 +36233,31 @@ static bool Quit(int code){
 } // namespace ghwnd2
 
 static ATOM   WINAPI Bed_RegisterClassExW(const WNDCLASSEXW* wc){
-    if (wc) GhClassRegister(wc->lpszClassName, wc->lpfnWndProc, "RegisterClassExW");
+    if (wc) GhClassRegister(wc->lpszClassName, wc->lpfnWndProc, wc->cbWndExtra, "RegisterClassExW");
     return (ATOM)1;
 }
 static ATOM   WINAPI Bed_RegisterClassW(const WNDCLASSW* wc){
-    if (wc) GhClassRegister(wc->lpszClassName, wc->lpfnWndProc, "RegisterClassW");
+    if (wc) GhClassRegister(wc->lpszClassName, wc->lpfnWndProc, wc->cbWndExtra, "RegisterClassW");
     return (ATOM)1;
 }
 // ANSI classes (§65: a user's own ANSI-only exe). RegisterClassA was not bedded at all
 // and RegisterClassExA dropped the proc, so CreateWindowExA found no class and the
 // activation burst went to whatever proc was left over. Names are byte-widened, the
 // same way Bed_CreateWindowExA widens the class it looks up.
-static void GhClassRegisterA(const char* name, WNDPROC proc, const char* which)
+static void GhClassRegisterA(const char* name, WNDPROC proc, int extra, const char* which)
 {
     if (name && (uintptr_t)name > 0xFFFF) {
         const std::string a(name);
         const std::wstring w(a.begin(), a.end());
-        GhClassRegister(w.c_str(), proc, which);
-    } else GhClassRegister(nullptr, proc, which);
+        GhClassRegister(w.c_str(), proc, extra, which);
+    } else GhClassRegister(nullptr, proc, extra, which);
 }
 static ATOM   WINAPI Bed_RegisterClassExA(const WNDCLASSEXA* wc){
-    if (wc) GhClassRegisterA(wc->lpszClassName, wc->lpfnWndProc, "RegisterClassExA");
+    if (wc) GhClassRegisterA(wc->lpszClassName, wc->lpfnWndProc, wc->cbWndExtra, "RegisterClassExA");
     return (ATOM)1;
 }
 static ATOM   WINAPI Bed_RegisterClassA(const WNDCLASSA* wc){
-    if (wc) GhClassRegisterA(wc->lpszClassName, wc->lpfnWndProc, "RegisterClassA");
+    if (wc) GhClassRegisterA(wc->lpszClassName, wc->lpfnWndProc, wc->cbWndExtra, "RegisterClassA");
     return (ATOM)1;
 }
 // The requested rect is logged, not honoured -- there is one CoreWindow and the
@@ -36283,6 +36279,8 @@ static ATOM   WINAPI Bed_RegisterClassA(const WNDCLASSA* wc){
 // is still selected whatever its style, so nothing changes for a title whose only
 // window is a child.
 #include "gh_window_properties.h"
+#include "gh_window_creation.h"
+static ghwincreate::MainExtra g_mainWindowExtra;
 static ghwndprops::Store g_mainWindowProps;
 using GhWindowPropsA = ghwndprops::Beds<char, kFakeHwnd, g_mainWindowProps>;
 using GhWindowPropsW = ghwndprops::Beds<wchar_t, kFakeHwnd, g_mainWindowProps>;
@@ -36302,40 +36300,69 @@ static HWND GhReturnGuestWindow(HWND handle) noexcept
     return handle;
 }
 
-static HWND   WINAPI Bed_CreateWindowExW(DWORD, LPCWSTR cls, LPCWSTR, DWORD style,
-                                         int x, int y, int w, int h,
-                                         HWND parent, HMENU, HINSTANCE, LPVOID){
-    std::wstring c = (cls && (uintptr_t)cls > 0xFFFF) ? cls : L"(atom)";
-    Diag("BED CreateWindowExW cls=" + std::string(c.begin(), c.end()) +
-         " style=" + Hex((uint32_t)style) + " at " + std::to_string(x) + "," + std::to_string(y) +
-         " size " + std::to_string(w) + "x" + std::to_string(h));
-    if (HWND own = ghwnd2::Create(c, w, h)) return GhReturnGuestWindow(own);
-    if (GhHelperWindow(c, style, parent)) return GhReturnGuestWindow(kFakeHwnd);
-    GhClassSelect(c);
+// Some game window classes initialize their per-window state only when
+// CreateWindowEx synchronously passes their creation parameter to the procedure.
+// Keep this handshake opt-in until other synthetic-window profiles are qualified.
+template<class CreateStruct>
+static HWND GhCreateMainWindow(const std::wstring& name, CreateStruct& cs)
+{
+    if (HWND own = ghwnd2::Create(name, cs.cx, cs.cy)) return GhReturnGuestWindow(own);
+    if (GhHelperWindow(name, cs.style, cs.hwndParent)) return GhReturnGuestWindow(kFakeHwnd);
+    const auto cls = GhFindWndClass(name);
+    const bool notify = cls.extra > 0 && GhCfgNumZ(L"gh_window_creation.txt", "GH_WINDOW_CREATION", 0);
+    if (notify && !g_mainWindowExtra.Begin(cls.extra)) return nullptr;
+    GhClassSelect(name, cls.proc);
     g_gameWndMade = true;
-    g_fakeWndStyle = (LONG_PTR)style;
+    g_fakeWndStyle = cs.style;
+    if (notify) {
+        g_fakeWndExStyle = cs.dwExStyle;
+        g_fakeWndUser = 0;
+        const auto send = [](UINT message, LPARAM param) -> LRESULT {
+            return g_guestWndProc ? g_guestWndProc(kFakeHwnd, message, 0, param) : 0;
+        };
+        if (!ghwincreate::NotifyCreate(cs, send) || !g_mainWindowExtra.Alive()) {
+            g_mainWindowExtra.Clear();
+            g_mainWindowProps.Clear();
+            g_gameWndMade = false;
+            g_guestWndProc = nullptr;
+            return nullptr;
+        }
+    }
     return GhReturnGuestWindow(kFakeHwnd);
 }
-static HWND   WINAPI Bed_CreateWindowExA(DWORD, LPCSTR cls, LPCSTR, DWORD style,
-                                         int x, int y, int w, int h,
-                                         HWND parent, HMENU, HINSTANCE, LPVOID){
-    Diag(std::string("BED CreateWindowExA cls=") +
-         ((cls && (uintptr_t)cls > 0xFFFF) ? cls : "(atom)") +
-         " style=" + Hex((uint32_t)style) + " at " + std::to_string(x) + "," + std::to_string(y) +
+
+static HWND WINAPI Bed_CreateWindowExW(DWORD ex, LPCWSTR cls, LPCWSTR title, DWORD style,
+                                        int x, int y, int w, int h, HWND parent, HMENU menu,
+                                        HINSTANCE instance, LPVOID param)
+{
+    const std::wstring name = cls && (uintptr_t)cls > 0xFFFF ? cls : L"(atom)";
+    Diag("BED CreateWindowExW cls=" + std::string(name.begin(), name.end()) +
+         " style=" + Hex(style) + " at " + std::to_string(x) + "," + std::to_string(y) +
          " size " + std::to_string(w) + "x" + std::to_string(h));
-    {
-        std::string a = (cls && (uintptr_t)cls > 0xFFFF) ? cls : "(atom)";
-        const std::wstring wa(a.begin(), a.end());
-        if (HWND own = ghwnd2::Create(wa, w, h)) return GhReturnGuestWindow(own);
-        if (GhHelperWindow(wa, style, parent)) return GhReturnGuestWindow(kFakeHwnd);
-        GhClassSelect(wa);
-    }
-    g_gameWndMade = true;
-    g_fakeWndStyle = (LONG_PTR)style;
-    return GhReturnGuestWindow(kFakeHwnd);
+    CREATESTRUCTW cs{param, instance, menu, parent, h, w, y, x, (LONG)style, title, cls, ex};
+    return GhCreateMainWindow(name, cs);
+}
+static HWND WINAPI Bed_CreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR title, DWORD style,
+                                        int x, int y, int w, int h, HWND parent, HMENU menu,
+                                        HINSTANCE instance, LPVOID param)
+{
+    const std::string name = cls && (uintptr_t)cls > 0xFFFF ? cls : "(atom)";
+    Diag("BED CreateWindowExA cls=" + name + " style=" + Hex(style) + " at " +
+         std::to_string(x) + "," + std::to_string(y) + " size " + std::to_string(w) + "x" + std::to_string(h));
+    CREATESTRUCTA cs{param, instance, menu, parent, h, w, y, x, (LONG)style, title, cls, ex};
+    return GhCreateMainWindow(std::wstring(name.begin(), name.end()), cs);
 }
 static BOOL   WINAPI Bed_DestroyWindow(HWND h){
-    if (h == kFakeHwnd) g_mainWindowProps.Clear();
+    if (h == kFakeHwnd) {
+        if (g_mainWindowExtra.BeginDestroy()) {
+            if (g_guestWndProc) g_guestWndProc(h, WM_DESTROY, 0, 0);
+            if (g_guestWndProc) g_guestWndProc(h, WM_NCDESTROY, 0, 0);
+            g_mainWindowExtra.Clear();
+            g_guestWndProc = nullptr;
+            g_gameWndMade = false;
+        }
+        g_mainWindowProps.Clear();
+    }
     ghwnd2::Wnd own;
     if (ghwnd2::BeginDestroy(h, &own)){
         own.proc(h, WM_DESTROY, 0, 0);
@@ -36421,6 +36448,7 @@ static BOOL WINAPI Bed_GetPointerInfo(UINT32 id, POINTER_INFO* pi){
 // splash Hide() posts WM_CLOSE, its proc leaves that to DefWindowProc, and only the
 // WM_DESTROY that DestroyWindow then sends makes it PostQuitMessage.
 static LRESULT WINAPI Bed_DefWindowProcW(HWND h, UINT msg, WPARAM, LPARAM){
+    if (msg == WM_NCCREATE) return TRUE;
     if (msg == WM_CLOSE && ghwnd2::Find(h, nullptr)) Bed_DestroyWindow(h);
     return 0;
 }
@@ -36694,11 +36722,24 @@ static LONG_PTR GhFakeWndSetLong(HWND h, int i, LONG_PTR v){
     }
     return old;
 }
-static LONG_PTR WINAPI Bed_SetWindowLongPtrW(HWND h, int i, LONG_PTR v){ return GhFakeWndSetLong(h, i, v); }
-static LONG_PTR WINAPI Bed_GetWindowLongPtrW(HWND h, int i){ return GhFakeWndLong(h, i); }
-static LONG     WINAPI Bed_SetWindowLongW(HWND h, int i, LONG v){ return (LONG)GhFakeWndSetLong(h, i, v); }
-static LONG     WINAPI Bed_GetWindowLongW(HWND h, int i){ return (LONG)GhFakeWndLong(h, i); }
+static LONG_PTR WINAPI Bed_SetWindowLongPtrW(HWND h, int i, LONG_PTR v){
+    if (h == kFakeHwnd && i >= 0) return g_mainWindowExtra.Access<LONG_PTR>(i, &v);
+    return GhFakeWndSetLong(h, i, v);
+}
+static LONG_PTR WINAPI Bed_GetWindowLongPtrW(HWND h, int i){
+    if (h == kFakeHwnd && i >= 0) return g_mainWindowExtra.Access<LONG_PTR>(i);
+    return GhFakeWndLong(h, i);
+}
+static LONG     WINAPI Bed_SetWindowLongW(HWND h, int i, LONG v){
+    if (h == kFakeHwnd && i >= 0) return g_mainWindowExtra.Access<LONG>(i, &v);
+    return (LONG)GhFakeWndSetLong(h, i, v);
+}
+static LONG     WINAPI Bed_GetWindowLongW(HWND h, int i){
+    if (h == kFakeHwnd && i >= 0) return g_mainWindowExtra.Access<LONG>(i);
+    return (LONG)GhFakeWndLong(h, i);
+}
 static LRESULT  WINAPI Bed_DefWindowProcA(HWND h, UINT msg, WPARAM, LPARAM){
+    if (msg == WM_NCCREATE) return TRUE;
     if (msg == WM_CLOSE && ghwnd2::Find(h, nullptr)) Bed_DestroyWindow(h);
     return 0;
 }
@@ -55238,6 +55279,7 @@ static void ResetGuestForRelaunch()
     // §56: the last game's threads are frozen and its handlers gone; the next
     // session starts its own lists. (g_formerGuest stays until the next image.)
     g_guestStarts.Reset();
+    g_mainWindowExtra.Clear();
     g_mainWindowProps.Clear();
     GhClearGuestAtexit();     // a session that ended any other way must not hand its list on
     InterlockedExchange(&g_guestVehN, 0);
