@@ -1,0 +1,56 @@
+name: Geometry Dash graphics research
+on:
+  push:
+    branches: [nexia/research-gd-gl]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mesa-desktop-gl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Draw through the desktop GL API on Mesa software rendering
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl-dev libgles-dev libopengl-dev libgl1-mesa-dri
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror toolchain/research/gd-gl/probe.cpp -lEGL -lOpenGL -o "$RUNNER_TEMP/mesa-gl-probe"
+          LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless "$RUNNER_TEMP/mesa-gl-probe" mesa-gl
+  uwp-angle:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Restore pinned vcpkg tool and recipe
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: microsoft/vcpkg
+          ref: 693ddcaf46f18fa9db0ace1ff4a1b764630fc626
+          path: vcpkg
+          persist-credentials: false
+      - name: Build x64 Windows Store ANGLE from source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./vcpkg/bootstrap-vcpkg.bat -disableMetrics
+          $env:VCPKG_ROOT = (Resolve-Path vcpkg).Path
+          $env:VCPKG_BINARY_SOURCES = 'clear'
+          ./vcpkg/vcpkg.exe install angle:x64-uwp-release --overlay-triplets=toolchain/research/gd-gl/triplets --clean-after-build
+      - name: Exercise the UWP-targeted libraries in a desktop process
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $prefix = (Resolve-Path vcpkg/installed/x64-uwp-release).Path
+          $env:Path = "$prefix/bin;$env:Path"
+          cl /nologo /EHsc /std:c++17 /O2 "/I$prefix/include" toolchain/research/gd-gl/probe.cpp "/Fe:$env:RUNNER_TEMP/angle-probe.exe" /link "/LIBPATH:$prefix/lib" libEGL.lib libGLESv2.lib
+          & "$env:RUNNER_TEMP/angle-probe.exe" angle-warp
