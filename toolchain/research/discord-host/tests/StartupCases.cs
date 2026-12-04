@@ -13,7 +13,7 @@ namespace Nexia.DiscordResearch
         {
             var a = new StartupAttempt();
             foreach (var stage in new[] { BrowserStage.Layout, BrowserStage.Runtime, BrowserStage.Configure,
-                                          BrowserStage.Navigate, BrowserStage.ClearData })
+                                          BrowserStage.Navigate, BrowserStage.DiscordControls, BrowserStage.ClearData })
             {
                 a.Enter(stage, 2100);
                 var deadline = 2100L + a.LimitSeconds * 1000L;

@@ -31,6 +31,7 @@ namespace Nexia.DiscordResearch
 
         internal static bool MediaOriginAllowed(SurfaceKind kind, string topLevel, string origin)
         {
+            if (kind != SurfaceKind.Headset && kind != SurfaceKind.Discord) return false;
             if (!NavigationAllowed(kind, topLevel) || !SecureUri(topLevel, out var top) ||
                 !SecureUri(origin, out var frame) || frame.Host != top.Host) return false;
             return kind != SurfaceKind.Discord || top.Host == "discord.com";

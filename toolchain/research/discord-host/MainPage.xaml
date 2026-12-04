@@ -15,8 +15,36 @@
       </StackPanel>
       <Grid x:Name="BrowserPanel" Visibility="Collapsed">
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-        <Button x:Name="Back" Content="B  ·  Return to tests" Click="BackToHub" Margin="0,4,0,8" />
+        <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,4,0,8">
+          <Button x:Name="Back" Content="B  ·  Return to tests" Click="BackToHub" />
+          <Button x:Name="DiscordOptions" Content="Page options" Click="PageOptions" Visibility="Collapsed" />
+          <Button x:Name="DiscordResume" Content="Resume page" Click="ResumeDiscord" Visibility="Collapsed" />
+          <Button x:Name="DiscordRetry" Content="Retry Discord sign-in" Click="RetryDiscord" Visibility="Collapsed" />
+          <Button x:Name="SystemBrowser" Content="Open in system browser" Click="OpenDiscordInSystemBrowser" Visibility="Collapsed" />
+        </StackPanel>
         <Grid x:Name="Surface" Grid.Row="1" />
+      </Grid>
+      <Grid x:Name="MicrophonePrompt" Visibility="Collapsed" Background="#102337"
+            TabFocusNavigation="Cycle" PreviewKeyDown="MicrophoneKeyDown">
+        <StackPanel MaxWidth="510" HorizontalAlignment="Stretch" VerticalAlignment="Center" Spacing="12">
+          <TextBlock Text="Allow microphone access?" FontSize="30" FontWeight="SemiBold" TextWrapping="Wrap" />
+          <TextBlock x:Name="MicrophoneExplanation" FontSize="20" TextWrapping="Wrap" />
+          <Grid x:Name="MicrophoneChoices" Height="58" SizeChanged="MicrophoneChoicesSizeChanged">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+            <Button x:Name="MicrophoneDeny" Content="Don’t allow" Click="ChooseMicrophone"
+                    GotFocus="MicrophoneChoiceFocused" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+            <Button x:Name="MicrophoneAllow" Grid.Column="1" Content="Allow once" Click="ChooseMicrophone"
+                    GotFocus="MicrophoneChoiceFocused" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+            <Canvas Grid.ColumnSpan="2" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+              <Grid x:Name="MicrophoneCursor" Width="18" Height="18">
+                <Ellipse Stroke="Black" StrokeThickness="5" />
+                <Ellipse Stroke="White" StrokeThickness="2" />
+              </Grid>
+            </Canvas>
+          </Grid>
+          <TextBlock Text="Left stick to point or D-pad to choose · A to select · B to decline"
+                     TextWrapping="Wrap" FontSize="17" />
+        </StackPanel>
       </Grid>
     </Grid>
     <TextBlock x:Name="Notice" Grid.Row="2" Margin="0,8,0,0" FontSize="19" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />

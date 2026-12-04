@@ -26,7 +26,7 @@
   <div class="controls">
     <button id="start" autofocus>Start</button><button id="stop" aria-disabled="true">Stop</button>
   </div>
-  <p class="secondary">Tab or D-pad to choose. Enter or A to select. B or Escape to stop.</p>
+  <p class="secondary">On Xbox, press A to engage the pointer. Aim at Start with the left stick and press A. You can also focus a button and press Enter.</p>
   <h2><label for="level">Microphone level</label></h2>
   <meter id="level" min="0" max="100" value="0"></meter>
   <p id="status" role="status">Ready.</p>
@@ -49,8 +49,6 @@ el('opus').textContent = Array.isArray(codecs) ?
   (codecs.some(c => String(c.mimeType).toLowerCase() === 'audio/opus') ? 'Advertised' : 'Absent') : 'Unreported';
 
 function buttons() {
-  // Keep focus on the selected action when the host delivers both a native
-  // activation and a Gamepad A press. Start and Stop are each idempotent.
   startButton.setAttribute('aria-disabled', String(Boolean(session || micIssue)));
   stopButton.setAttribute('aria-disabled', String(!session));
 }
@@ -65,8 +63,10 @@ function stop(msg = 'Stopped.') {
   status.textContent = msg;
   buttons();
 }
-async function start() {
-  if (session || micIssue) return;
+async function start(event) {
+  // WebView2's microphone permission request needs a user action. A timer's
+  // synthetic click can race the real controller click and get denied first.
+  if (!event.isTrusted || session || micIssue) return;
   const current = session = {};
   buttons();
   status.textContent = 'Waiting for microphone access…';
@@ -74,6 +74,7 @@ async function start() {
     const stream = await navigator.mediaDevices.getUserMedia({audio: true, video: false});
     if (current !== session) { stream.getTracks().forEach(t => t.stop()); return; }
     current.stream = stream;
+    if (document.hidden) { stop('Microphone stopped while the page was hidden.'); return; }
     const track = stream.getAudioTracks()[0];
     if (!track || track.readyState === 'ended') { stop('Microphone disconnected.'); return; }
     track.addEventListener('ended', () => { if (current === session) stop('Microphone disconnected.'); }, {once: true});
@@ -86,7 +87,7 @@ async function start() {
     await current.audio.resume();
     if (current === session) status.textContent = 'Listening to the default microphone.';
   } catch (e) {
-    if (current === session) stop(e?.name === 'NotAllowedError' ? 'Microphone permission denied.' :
+    if (current === session) stop(e?.name === 'NotAllowedError' ? 'Microphone access was denied. If you chose Allow, check microphone privacy on the console.' :
       e?.name === 'NotFoundError' ? 'No microphone available.' : 'Audio capture could not start.');
   }
 }
@@ -107,7 +108,7 @@ function tick() {
     const pad = pads[slot];
     if (!pad?.connected || pad.mapping !== 'standard') continue;
     const before = previousPads.get(slot), down = new Set();
-    for (const i of [0, 1, 14, 15]) {
+    for (const i of [1, 14, 15]) {
       if (!pad.buttons[i]?.pressed) continue;
       down.add(i);
       if (before && !before.has(i)) pressed.add(i);
@@ -120,23 +121,34 @@ function tick() {
   if (pressed.has(14)) startButton.focus();
   if (pressed.has(15)) stopButton.focus();
   if (pressed.has(1)) stop();
-  else if (pressed.has(0)) (document.activeElement === stopButton ? stopButton : startButton).click();
 }
 startButton.onclick = start;
 stopButton.onclick = () => stop();
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') stop();
+  if (e.key === 'Escape' || e.key === 'GamepadB') stop();
   else if (e.key === 'ArrowLeft') startButton.focus();
   else if (e.key === 'ArrowRight') stopButton.focus();
+  else if (e.key === 'GamepadA') {
+    if (!e.repeat) {
+      if (document.activeElement === stopButton) stop();
+      else if (document.activeElement === startButton) start(e);
+    }
+  }
   else return;
   e.preventDefault();
 });
 for (const event of ['gamepadconnected','gamepaddisconnected'])
   window.addEventListener(event, e => previousPads.delete(e.gamepad.index));
-function pause() { clearInterval(timer); timer = 0; previousPads.clear(); stop(); }
+function stopPolling() { clearInterval(timer); timer = 0; previousPads.clear(); }
 function wake() { if (!document.hidden && !timer) timer = setInterval(tick, 80); }
-document.addEventListener('visibilitychange', () => document.hidden ? pause() : wake());
-window.addEventListener('pagehide', pause);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { wake(); return; }
+  stopPolling();
+  // A permission sheet may cover the page. A pending request can finish
+  // after returning to the page. Active audio always stops on hide.
+  if (session?.stream) stop();
+});
+window.addEventListener('pagehide', () => { stopPolling(); stop(); });
 window.addEventListener('pageshow', wake);
 if (micIssue) status.textContent = micIssue;
 buttons();

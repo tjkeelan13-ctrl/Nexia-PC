@@ -27,6 +27,8 @@ namespace Nexia.DiscordResearch
                 Check(!ResearchPolicy.NavigationAllowed(headset, url));
             Check(!ResearchPolicy.NavigationAllowed(video, ResearchPolicy.Start(headset)));
             Check(!ResearchPolicy.NavigationAllowed(SurfaceKind.ClearSignIn, ResearchPolicy.Start(discord)));
+            Check(!ResearchPolicy.MediaOriginAllowed(video, ResearchPolicy.Start(video), "https://probe.example/"));
+            Check(!ResearchPolicy.MediaOriginAllowed(SurfaceKind.ClearSignIn, ResearchPolicy.Start(headset), "https://probe.example/"));
             Check(ResearchPolicy.MediaOriginAllowed(headset, ResearchPolicy.Start(headset), "https://probe.example/"));
             Check(ResearchPolicy.MediaOriginAllowed(discord, "https://discord.com/channels/@me", "https://discord.com/"));
             foreach (var origin in new[] {"http://discord.com/", "https://cdn.discordapp.com/", "https://discord.gg/",

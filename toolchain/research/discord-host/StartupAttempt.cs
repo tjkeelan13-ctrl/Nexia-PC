@@ -2,7 +2,7 @@ using System;
 
 namespace Nexia.DiscordResearch
 {
-    internal enum BrowserStage { Layout, Runtime, Configure, Navigate, ClearData, Ready }
+    internal enum BrowserStage { Layout, Runtime, Configure, Navigate, DiscordControls, DiscordRecovery, ClearData, Ready }
     internal enum BrowserOutcome { Started, Failed, TimedOut, Cancelled, Completed }
 
     // One attempt per WebView. Redirects and repeated layout events do not
@@ -20,6 +20,7 @@ namespace Nexia.DiscordResearch
                     case BrowserStage.Runtime: return 60;
                     case BrowserStage.Configure: return 15;
                     case BrowserStage.Navigate: return 45;
+                    case BrowserStage.DiscordControls: return 30;
                     case BrowserStage.ClearData: return 30;
                     default: return 0;
                 }

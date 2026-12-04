@@ -94,7 +94,8 @@ def run():
             page.keyboard.press("Escape")
             assert page.evaluate("tracks[0].readyState === 'ended' && document.querySelector('meter').value === 0")
 
-            # Changing focus alone must not start capture. Hold A through multiple polls.
+            # Raw A can arrive before the Xbox pointer delivers the trusted click.
+            # Polling and synthetic clicks must leave the request available to that click.
             def pad(index):
                 page.evaluate("(index) => window.pressed = index", index)
                 page.wait_for_timeout(220)
@@ -102,15 +103,19 @@ def run():
             pad(14)
             assert page.evaluate("mics === 1")
             pad(0)
+            page.evaluate("document.querySelector('#start').click()")
+            page.dispatch_event("#start", "keydown", {"key": "GamepadA"})
+            assert page.evaluate("mics === 1")
+            page.locator("#start").click()
             expect(page.locator("#status")).to_contain_text("Listening")
             assert page.evaluate("mics === 2")
             pad(15)
             expect(page.locator("#stop")).to_be_focused()
-            pad(0)
+            page.keyboard.press("Enter")
             expect(page.locator("#status")).to_have_text("Stopped.")
             assert page.evaluate("tracks[1].readyState === 'ended'")
             pad(14)
-            pad(0)
+            page.keyboard.press("Enter")
             expect(page.locator("#status")).to_contain_text("Listening")
             pad(1)
             expect(page.locator("#status")).to_have_text("Stopped.")
@@ -124,6 +129,32 @@ def run():
             page.evaluate("releaseMic(); hold = false")
             wait_for("tracks.every(t => t.readyState === 'ended')")
             assert page.evaluate("outputs === 0")
+
+            # A permission sheet may temporarily hide and then restore the page.
+            # Hold a real stream until after the simulated cover. A late stream
+            # delivered while still hidden must be released without using audio.
+            page.evaluate("""() => {
+                window.coverPage = hidden => {
+                    Object.defineProperty(document, 'hidden', {value:hidden, configurable:true});
+                    document.dispatchEvent(new Event('visibilitychange'));
+                };
+            }""")
+            for restore in [True, False]:
+                page.evaluate("hold = true; delete window.releaseMic")
+                page.locator("#start").click()
+                wait_for("typeof window.releaseMic === 'function'")
+                page.evaluate("coverPage(true)")
+                if restore:
+                    page.evaluate("coverPage(false)")
+                page.evaluate("releaseMic(); hold = false")
+                if restore:
+                    expect(page.locator("#status")).to_contain_text("Listening")
+                    page.evaluate("coverPage(true)")
+                else:
+                    expect(page.locator("#status")).to_contain_text("hidden")
+                wait_for("tracks.every(t => t.readyState === 'ended')")
+                page.evaluate("coverPage(false)")
+            page.evaluate("delete document.hidden")
 
             # A real navigation triggers the fixture's pagehide handler before the observer.
             page.locator("#start").click()
@@ -153,12 +184,12 @@ def run():
             expect(restricted.locator("#rtc")).to_have_text("Unavailable")
             expect(restricted.locator("#opus")).to_have_text("Unreported")
             restricted.locator("#start").click()
-            expect(restricted.locator("#status")).to_have_text("Microphone permission denied.")
+            expect(restricted.locator("#status")).to_contain_text("Microphone access was denied")
             browser.close()
     finally:
         server.shutdown()
         server.server_close()
-    print("PASS: synthetic microphone level, keyboard/gamepad, stop, late permission, navigation cleanup, secure origin, local-only traffic, zero playback")
+    print("PASS: microphone meter, trusted activation, gamepad focus and stop, permission sheet lifecycle, navigation cleanup, secure origin, local-only traffic, zero playback")
 
 
 if __name__ == "__main__":

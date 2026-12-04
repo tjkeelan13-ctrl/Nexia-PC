@@ -57,7 +57,22 @@ OBSERVE = """
     media.getDisplayMedia = async options => {
         probe.constraints.push([!!options.video, options.audio === false]);
         if (probe.picker === 'denied') throw new DOMException('', 'NotAllowedError');
-        const stream = await select(options);
+        let stream;
+        if (probe.picker === 'dark' || probe.picker === 'empty') {
+            const canvas = document.createElement('canvas');
+            canvas.width = 64; canvas.height = 36;
+            const ctx = canvas.getContext('2d');
+            stream = canvas.captureStream(0);
+            // The empty fixture never paints. The dark fixture sends a real
+            // black frame and can later publish our changing synthetic image.
+            const track = stream.getVideoTracks()[0];
+            probe.paint = color => {
+                ctx.fillStyle = color;
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                track.requestFrame();
+            };
+            if (probe.picker === 'dark') probe.paint('black');
+        } else stream = await select(options);
         stream.getTracks().forEach(t => { probe.display.add(t); probe.tracks.add(t); });
         if (probe.picker === 'held') await new Promise(resolve => { probe.release = resolve; });
         return stream;
@@ -124,6 +139,9 @@ def exercise(browser, url):
     page.add_init_script(OBSERVE)
     page.goto(url)
     start, choose = page.locator("#receive-start"), page.locator("#display-start")
+    state = page.locator("#display-state")
+    expect(state).to_be_visible()
+    expect(state).to_have_text("No screen selected")
     # A script-generated click and a raw Gamepad A polling edge must never
     # open the system picker, even if the button has focus.
     choose.evaluate("(b) => b.click()")
@@ -174,6 +192,37 @@ def exercise(browser, url):
     eventually(page, "probe.released()", "late picker grant kept a track alive")
     assert page.evaluate("!document.querySelector('#preview').srcObject")
 
+    # An unresolved picker must clear its state. A late grant cannot replace a
+    # newer preview or leave a device running. Shorten only the picker timeout.
+    page.evaluate("""const nativeTimeout = window.setTimeout.bind(window);
+        window.setTimeout = (fn,ms,...args) => nativeTimeout(fn,ms === 45000 ? 600 : ms,...args);
+        probe.release = null;""")
+    choose.click()
+    eventually(page, "typeof probe.release === 'function'", "timed picker never opened")
+    expect(page.locator("#display-status")).to_contain_text("within 45 seconds")
+    page.evaluate("probe.release()")
+    eventually(page, "probe.released()", "timed out picker grant kept a track alive")
+
+    page.evaluate("probe.picker = 'empty'")
+    choose.click()
+    expect(state).to_have_text("No preview frames", timeout=11000)
+    assert page.evaluate("probe.released()")
+    page.evaluate("probe.picker = 'dark'")
+    choose.click()
+    dark = page.evaluate("setInterval(() => probe.paint('black'), 120)")
+    expect(state).to_have_text("Dark preview")
+    page.evaluate(f"clearInterval({dark})")
+    # Genuine local captured frames change from dark to light, then alternate.
+    page.evaluate("""probe.paint('#cddcef'); let phase = 0;
+        probe.draw = setInterval(() => probe.paint(++phase % 2 ? '#e38e7c' : '#659aa9'), 320)""")
+    expect(page.locator("#display-status")).to_contain_text("visible and changing")
+    expect(state).to_be_hidden()
+    page.evaluate("clearInterval(probe.draw)")
+    page.locator("#display-stop").click()
+    assert page.evaluate("probe.released() && probe.localOnly()")
+    expect(state).to_be_visible()
+    expect(state).to_have_text("No screen selected")
+
     # Observe the real navigation after both panels are live. Retain booleans only
     # in the test tab across page teardown, when the renderer can drop console events.
     page.evaluate("probe.picker = 'normal'")
@@ -192,6 +241,7 @@ def exercise(browser, url):
         Object.defineProperty(window, 'RTCPeerConnection', {value: undefined});
     """)
     limited.goto(url)
+    expect(limited.locator("#display-state")).to_have_text("Screen picker unavailable")
     expect(limited.locator("#display-status")).to_contain_text("unavailable", ignore_case=True)
     expect(limited.locator("#receive-status")).to_contain_text("unavailable", ignore_case=True)
     assert set(requests) == {url, url + "?closed"} and not errors, errors
@@ -215,7 +265,7 @@ def run():
         server.shutdown()
         server.server_close()
     print("PASS: actual decoded/changing WebRTC receive frames, synthetic desktop preview, "
-          "trusted activation, controller stop, no display transmission or camera use, cleanup and host failures")
+          "picker timeout, empty, dark and changing previews, controller stop, no transmission or camera use, cleanup")
 
 
 if __name__ == "__main__":

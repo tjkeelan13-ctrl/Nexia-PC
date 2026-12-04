@@ -72,26 +72,29 @@ namespace Nexia.DiscordResearch
             Application.Current.Exit();
         }
 
-        private static bool BackDown()
+        private static bool ButtonDown(GamepadButtons button)
         {
             foreach (var pad in Gamepad.Gamepads)
-                if ((pad.GetCurrentReading().Buttons & GamepadButtons.B) != 0) return true;
+                if ((pad.GetCurrentReading().Buttons & button) != 0) return true;
             return false;
         }
 
-        // Embedded browser focus can consume routed XAML key events. Read only B,
+        // Embedded browser focus can consume routed XAML key events. Poll native actions
         // only while a browser surface is open, and never synthesize website input.
         private void PollBack(object sender, object args)
         {
-            bool down = BackDown();
+            bool down = ButtonDown(GamepadButtons.B);
             bool pressed = down && !backWasDown;
             backWasDown = down;
             if (pressed && browser != null)
             {
+                if (HandleMicrophoneBack()) return;
                 backHandledAt = Stopwatch.GetTimestamp();
                 CloseBrowser();
                 return;
             }
+            UpdateMicrophoneCursor();
+            PollDiscordMenu();
             var active = attempt;
             if (active == null) return;
             if (pendingFailure != null)
@@ -101,7 +104,11 @@ namespace Nexia.DiscordResearch
             }
             if (active.Expired(clock.ElapsedMilliseconds))
             {
-                Fail("No response within " + active.LimitSeconds + " seconds.", null, BrowserOutcome.TimedOut);
+                if (currentKind == SurfaceKind.Discord && active.Stage == BrowserStage.DiscordControls)
+                    OfferDiscordRecovery("Discord loaded a page but no usable controls appeared.", BrowserOutcome.TimedOut);
+                else if (currentKind == SurfaceKind.Discord && active.Stage == BrowserStage.Navigate)
+                    OfferDiscordRecovery("Discord did not finish loading.", BrowserOutcome.TimedOut);
+                else Fail("No response within " + active.LimitSeconds + " seconds.", null, BrowserOutcome.TimedOut);
                 return;
             }
             if (active.Stage == BrowserStage.Layout && browser != null && browser.IsLoaded && browser.XamlRoot != null &&
@@ -110,7 +117,7 @@ namespace Nexia.DiscordResearch
                 Enter(BrowserStage.Runtime);
                 InitializeBrowser(browser, active);
             }
-            else if (active.Stage != BrowserStage.Ready)
+            else if (active.LimitSeconds > 0)
             {
                 ShowProgress();
             }
@@ -128,7 +135,7 @@ namespace Nexia.DiscordResearch
                 return;
             }
             args.Handled = true;
-            CloseBrowser();
+            if (!HandleMicrophoneBack()) CloseBrowser();
         }
 
         private static string StageName(BrowserStage stage)
@@ -139,6 +146,8 @@ namespace Nexia.DiscordResearch
                 case BrowserStage.Runtime: return "Starting the Xbox web runtime";
                 case BrowserStage.Configure: return "Configuring the browser";
                 case BrowserStage.Navigate: return "Loading the first page";
+                case BrowserStage.DiscordControls: return "Waiting for Discord controls";
+                case BrowserStage.DiscordRecovery: return "Discord page recovery";
                 case BrowserStage.ClearData: return "Clearing browser data";
                 default: return "Browser session";
             }
@@ -147,7 +156,7 @@ namespace Nexia.DiscordResearch
         private void ShowProgress()
         {
             var seconds = attempt.Seconds(clock.ElapsedMilliseconds);
-            if (displayedSeconds == seconds) return;
+            if (discordOptionsOpen || displayedSeconds == seconds) return;
             displayedSeconds = seconds;
             Notice.Text = StageName(attempt.Stage) + "  ·  " + seconds + "/" + attempt.LimitSeconds + " s  ·  B to return";
         }
@@ -157,7 +166,7 @@ namespace Nexia.DiscordResearch
             attempt.Enter(stage, clock.ElapsedMilliseconds);
             ReportBrowserStage(stage, stage == BrowserStage.Ready ? BrowserOutcome.Completed : BrowserOutcome.Started, null);
             displayedSeconds = -1;
-            if (stage != BrowserStage.Ready) ShowProgress();
+            if (attempt.LimitSeconds > 0) ShowProgress();
         }
 
         private void Open(SurfaceKind kind, Button trigger)
@@ -165,6 +174,9 @@ namespace Nexia.DiscordResearch
             if (attempt != null) return;
             attempt = new StartupAttempt();
             currentKind = kind;
+            discordOptionsOpen = false;
+            discordMenuWasDown = kind == SurfaceKind.Discord && ButtonDown(GamepadButtons.Menu);
+            SetDiscordActions(false);
             returnFocus = trigger;
             Enter(BrowserStage.Layout);
             try
@@ -172,12 +184,14 @@ namespace Nexia.DiscordResearch
                 Hub.Visibility = Visibility.Collapsed;
                 BrowserPanel.Visibility = Visibility.Visible;
                 Back.Focus(FocusState.Programmatic);
-                backWasDown = BackDown();
+                backWasDown = ButtonDown(GamepadButtons.B);
                 backPoll.Start();
                 var view = new WebView2();
                 browser = view;
-                if (kind == SurfaceKind.Discord)
+                if (kind != SurfaceKind.ClearSignIn)
                 {
+                    // Xbox can deliver a real browser click from A when the user
+                    // engages this control. The native hub keeps directional focus.
                     view.IsFocusEngagementEnabled = true;
                     view.RequiresPointer = RequiresPointer.WhenEngaged;
                 }
@@ -264,6 +278,9 @@ namespace Nexia.DiscordResearch
         {
             if (owner == attempt && ResearchPolicy.NavigationAllowed(currentKind, args.Uri))
             {
+                if (currentKind == SurfaceKind.Discord && attempt.Stage != BrowserStage.Navigate)
+                    Enter(BrowserStage.Navigate);
+                FinishMicrophone(false, false);
                 attempt.ExpectNavigation(args.NavigationId);
                 return;
             }
@@ -281,6 +298,11 @@ namespace Nexia.DiscordResearch
         private void OnNavigated(StartupAttempt owner, CoreWebView2NavigationCompletedEventArgs args)
         {
             if (owner != attempt || pendingFailure != null || !attempt.MatchesNavigation(args.NavigationId)) return;
+            if (currentKind == SurfaceKind.Discord)
+            {
+                DiscordDocumentLoaded(owner, args);
+                return;
+            }
             if (!args.IsSuccess)
             {
                 string why = "Page load failed (" + args.WebErrorStatus + ").";
@@ -289,10 +311,8 @@ namespace Nexia.DiscordResearch
                 return;
             }
             if (attempt.Stage == BrowserStage.Navigate) Enter(BrowserStage.Ready);
-            Notice.Text = currentKind == SurfaceKind.Discord ?
-                "A to engage the page  ·  Left stick to point  ·  A to select  ·  Right stick to scroll  ·  B to return" :
-                "Press B to return to tests and close this session.";
-            browser.Focus(FocusState.Programmatic);
+            Notice.Text = "A to engage the pointer  ·  Left stick to point  ·  A to select  ·  B to return";
+            if (microphoneRequest == null) browser.Focus(FocusState.Programmatic);
         }
 
         private void OnPopup(StartupAttempt owner, CoreWebView2NewWindowRequestedEventArgs args)
@@ -306,24 +326,6 @@ namespace Nexia.DiscordResearch
             args.Cancel = true;
             args.Handled = true;
             if (owner == attempt) Notice.Text = "File downloads are disabled in this research host.";
-        }
-
-        private void OnPermission(StartupAttempt owner, CoreWebView2 sender, CoreWebView2PermissionRequestedEventArgs args)
-        {
-            // Only the trusted local headset test or the active official client
-            // may ask the browser to show its own microphone permission prompt.
-            // Camera capture is disabled. Receiving video needs no camera grant.
-            bool microphonePrompt = owner == attempt && currentKind != SurfaceKind.Video && args.IsUserInitiated &&
-                args.PermissionKind == CoreWebView2PermissionKind.Microphone &&
-                ResearchPolicy.MediaOriginAllowed(currentKind, sender.Source, args.Uri);
-            if (microphonePrompt)
-            {
-                // Some older Xbox runtimes expose the standard browser prompt
-                // without the newer per-request lifetime setting.
-                try { args.SavesInProfile = false; }
-                catch (Exception) { Notice.Text = "This browser manages microphone permission. Clear sign-in and site data to reset its saved choices."; }
-            }
-            args.State = microphonePrompt ? CoreWebView2PermissionState.Default : CoreWebView2PermissionState.Deny;
         }
 
         private void OnProcessFailed(StartupAttempt owner, CoreWebView2ProcessFailedEventArgs args)
@@ -363,6 +365,7 @@ namespace Nexia.DiscordResearch
 
         private void CloseSurface()
         {
+            FinishMicrophone(false, false);
             if (confirm != null)
             {
                 var dialog = confirm;

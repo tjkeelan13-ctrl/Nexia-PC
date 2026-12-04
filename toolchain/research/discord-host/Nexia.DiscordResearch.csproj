@@ -37,8 +37,12 @@
     <Compile Include="App.xaml.cs"><DependentUpon>App.xaml</DependentUpon></Compile>
     <Compile Include="MainPage.xaml.cs"><DependentUpon>MainPage.xaml</DependentUpon></Compile>
     <Compile Include="ResearchPolicy.cs" />
+    <Compile Include="MainPage.Permission.cs" />
+    <Compile Include="PermissionCursor.cs" />
     <Compile Include="StartupAttempt.cs" />
     <Compile Include="MainPage.Result.cs" />
+    <Compile Include="MainPage.Discord.cs" />
+    <Content Include="DiscordControls.js"><Link>Assets\Host\DiscordControls.js</Link></Content>
     <Content Include="..\..\..\LICENSE"><Link>LICENSE</Link></Content>
     <Content Include="..\..\..\THIRD-PARTY-NOTICES.md"><Link>THIRD-PARTY-NOTICES.md</Link></Content>
     <Content Include="Properties\Default.rd.xml" />

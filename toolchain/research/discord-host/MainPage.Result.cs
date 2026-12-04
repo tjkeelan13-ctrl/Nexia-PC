@@ -48,6 +48,8 @@ namespace Nexia.DiscordResearch
                     case "Runtime": step = "starting WebView2"; break;
                     case "Configure": step = "configuring the browser"; break;
                     case "Navigate": step = "loading the page"; break;
+                    case "DiscordControls": step = "waiting for Discord controls"; break;
+                    case "DiscordRecovery": step = "recovering the Discord page"; break;
                     case "ClearData": step = "clearing browser data"; break;
                     case "Ready": step = "displaying the page"; break;
                     default: return "";

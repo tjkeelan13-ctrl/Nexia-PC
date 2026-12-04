@@ -13,6 +13,9 @@
  .panels {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.7rem; margin:1rem 0}
  section {background:#172c40; padding:.82rem; border:1px solid #3e607b}
  video {display:block; width:100%; aspect-ratio:16/9; object-fit:contain; background:#0a121d; margin:.6rem 0}
+ .monitor {position:relative; margin:.6rem 0; isolation:isolate}
+ .monitor video {margin:0}
+ #display-state {position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); box-sizing:border-box; width:max-content; max-width:90%; padding:.4rem .8rem; border:1px solid #62809c; border-radius:.2rem; background:#172c40; color:#edf6ff; text-align:center}
  button {font:inherit; color:white; padding:.35rem .7rem; border:1px solid #73a6c5; background:#144c72; border-radius:.2rem}
  button[aria-disabled="true"] {color:#b2c0cf; background:#293847; border-color:#536779}
  button:focus-visible {outline:3px solid #a8e4ff; outline-offset:3px}
@@ -30,12 +33,15 @@
   <p role="status" id="receive-status">Ready. The test peer sends a moving pattern.</p>
  </section>
  <section aria-labelledby="display-title"><h2 id="display-title">Screen preview</h2>
-  <video id="preview" aria-label="Local display preview" muted autoplay playsinline></video>
+  <div class="monitor">
+   <video id="preview" aria-label="Local display preview" muted autoplay playsinline></video>
+   <span id="display-state" aria-hidden="true">No screen selected</span>
+  </div>
   <button id="display-start">Choose screen</button> <button id="display-stop">Stop preview</button>
-  <p role="status" id="display-status">Ready. The selected display stays on this device.</p>
+  <p role="status" id="display-status">Select Choose screen, then pick a source. Its preview stays on this device.</p>
  </section>
 </div>
-<p class="muted">D-pad or arrows to choose. A or Enter to select. B or Escape stops both.</p>
+<p class="muted">Xbox: press A to engage the pointer, aim with the left stick, then press A on Choose screen. B returns to tests.</p>
 </main>
 <script>
 'use strict';
@@ -69,13 +75,22 @@ function stopReceive(message = 'Test stopped.') {
  recvStatus.textContent = message;
  refresh();
 }
-function stopDisplay(message = 'Preview stopped.') {
+function showDisplay(label, detail) {
+ const banner = byId('display-state');
+ banner.hidden = !label;
+ if (banner.textContent !== label) banner.textContent = label;
+ if (displayStatus.textContent !== detail) displayStatus.textContent = detail;
+}
+function stopDisplay(detail = 'Preview stopped. Select Choose screen to start again.', label = 'No screen selected') {
  if (!display) return;
  const old = display;
  display = null;
+ clearTimeout(old.pickerDeadline);
+ clearInterval(old.monitor);
+ if (old.frameRequest !== undefined) preview.cancelVideoFrameCallback(old.frameRequest);
  stopTracks(old.stream);
  clearVideo(preview);
- displayStatus.textContent = message;
+ showDisplay(label, detail);
  refresh();
 }
 
@@ -151,30 +166,110 @@ async function startReceive() {
    await flushSender();
  } catch { if (receive === r) stopReceive('This host could not establish the local video test.'); }
 }
+// Retain a tiny, transient sample to distinguish a changing picture from a
+// dark frame. Samples never leave this page and are discarded when it closes.
+function monitorDisplay(d, track) {
+ const started = performance.now();
+ let lastSampleWasDark = false;
+ let frames = 0, sampledFrames = 0, previous = null, lastChange = 0, lastFrame = started;
+ const sample = document.createElement('canvas');
+ sample.width = 16; sample.height = 9;
+ let ctx = sample.getContext('2d', {willReadFrequently:true});
+ const hasFrameCallback = typeof preview.requestVideoFrameCallback === 'function';
+ if (hasFrameCallback) {
+   function onFrame() {
+     if (display !== d) return;
+     frames++;
+     d.frameRequest = preview.requestVideoFrameCallback(onFrame);
+   }
+   d.frameRequest = preview.requestVideoFrameCallback(onFrame);
+ }
+ d.monitor = setInterval(() => {
+   if (display !== d) return;
+   const now = performance.now();
+   // Older engines can expose the decoded-frame count without the callback.
+   const count = hasFrameCallback ? frames : (preview.getVideoPlaybackQuality?.().totalVideoFrames ??
+       preview.webkitDecodedFrameCount ?? (preview.readyState >= 2 ? 1 : 0));
+   if (track.readyState === 'ended') {
+     stopDisplay('The selected screen is no longer available.');
+     return;
+   }
+   if (!sampledFrames && now - started >= 8000 && (!count || track.muted || preview.readyState < 2 ||
+                                                  !preview.videoWidth || !preview.videoHeight)) {
+     stopDisplay('The source sent no usable video frame within 8 seconds. Select Choose screen to retry.',
+                 'No preview frames');
+     return;
+   }
+   if (track.muted) {
+     showDisplay('Source is paused', 'The selected source is temporarily withholding video. You can stop the preview.');
+     return;
+   }
+   if (!count || preview.readyState < 2 || !preview.videoWidth || !preview.videoHeight) return;
+   if (count === sampledFrames) {
+     if (now - lastFrame >= 4000 && !lastSampleWasDark)
+       showDisplay('Waiting for another frame', 'The last frame is still displayed. Try moving something on the selected screen.');
+     return;
+   }
+   sampledFrames = count;
+   lastFrame = now;
+   let pixels;
+   try {
+     if (ctx) {
+       ctx.drawImage(preview, 0, 0, sample.width, sample.height);
+       pixels = ctx.getImageData(0, 0, sample.width, sample.height).data;
+     }
+   } catch { ctx = null; } // Frames may be present even if sampling is restricted.
+   if (!pixels) {
+     showDisplay('', 'The browser delivered a video frame. Check that you can see the selected screen.');
+     return;
+   }
+   let dark = true, changed = 0;
+   for (let i = 0; i < pixels.length; i += 4) {
+     if (Math.max(pixels[i], pixels[i+1], pixels[i+2]) > 12) dark = false;
+     if (previous && Math.max(Math.abs(pixels[i] - previous[i]), Math.abs(pixels[i+1] - previous[i+1]),
+                              Math.abs(pixels[i+2] - previous[i+2])) > 12) changed++;
+   }
+   if (changed >= 2) lastChange = now;
+   previous = pixels;
+   lastSampleWasDark = dark;
+   if (dark) showDisplay('Dark preview', 'Video arrived, but the sampled picture is dark. Show something bright on the selected screen or choose a different source.');
+   else if (lastChange && now - lastChange < 3500)
+     showDisplay('', 'The selected screen is visible and changing in this local preview.');
+   else showDisplay('', 'The selected screen is visible. Move something on it to check motion.');
+ }, 500);
+}
 async function startDisplay(event) {
  if (display || pickerIssue) return;
  if (!event?.isTrusted || (navigator.userActivation && !navigator.userActivation.isActive)) {
-   displayStatus.textContent = 'The picker needs a trusted host activation. Use Enter or select Choose screen directly.';
+   displayStatus.textContent = 'Aim the Xbox pointer at Choose screen and press A, or focus the button and press Enter.';
    return;
  }
  const d = display = {};
  refresh();
- displayStatus.textContent = 'Waiting for the system picker…';
+ showDisplay('Waiting for screen selection', 'Select a screen in the system picker or cancel to return.');
+ d.pickerDeadline = setTimeout(() => {
+   if (display === d) stopDisplay('The picker returned no source within 45 seconds. Dismiss any open picker and try again.',
+                                  'No screen selected');
+ }, 45000);
  try {
    // Invoke the picker inside the trusted action before any asynchronous work.
    const stream = await navigator.mediaDevices.getDisplayMedia({video:true, audio:false});
    if (display !== d) { stopTracks(stream); return; }
+   clearTimeout(d.pickerDeadline);
    d.stream = stream;
    if (document.hidden) { stopDisplay('Preview stopped while the page was hidden.'); return; }
    const track = stream.getVideoTracks()[0];
    if (!track || track.readyState === 'ended') { stopDisplay('The selected display ended.'); return; }
    track.addEventListener('ended', () => { if (display === d) stopDisplay('Screen selection ended.'); }, {once:true});
+   showDisplay('Waiting for video', 'A source was selected. Waiting for its first video frame.');
    preview.srcObject = stream;
+   monitorDisplay(d, track);
    await preview.play();
-   if (display === d) displayStatus.textContent = 'Previewing locally. Select Stop preview to release the display.';
  } catch (error) {
    if (display === d) stopDisplay(error?.name === 'NotAllowedError' ? 'Selection cancelled or permission denied.' :
      error?.name === 'InvalidStateError' ? 'The picker needs a trusted action in the active host window.' :
+     error?.name === 'NotFoundError' ? 'This device offered no screen to capture.' :
+     error?.name === 'NotReadableError' ? 'The selected screen could not be read on this device.' :
      'This host could not provide a display to preview.');
  }
 }
@@ -227,8 +322,7 @@ function poll() {
    const button=buttons.includes(document.activeElement) ? document.activeElement : buttons[0];
    // A polled gamepad edge is not a trusted DOM click. Hosts that translate
    // A to a trusted key/click take the native path above instead.
-   if (button===buttons[2]) { if (!display && !pickerIssue) displayStatus.textContent='The picker needs host activation. Use Enter or a native button press.'; }
-   else button.click();
+   if (button!==buttons[2]) button.click();
  }
 }
 for (const event of ['gamepadconnected','gamepaddisconnected'])
@@ -247,7 +341,7 @@ document.addEventListener('visibilitychange', () => {
  } else wake();
 });
 if (!canReceive) recvStatus.textContent = 'Local WebRTC video is unavailable in this host.';
-if (pickerIssue) displayStatus.textContent = pickerIssue;
+if (pickerIssue) showDisplay('Screen picker unavailable', pickerIssue);
 refresh(); wake();
 </script>
 </body></html>
