@@ -10,8 +10,9 @@ static Entry lookup(const char* name) {
     return reinterpret_cast<Entry>(OSMesaGetProcAddress(name));
 }
 
-// Returns a bounded result that can also be recorded in a disposable app container.
-const char* softwareFrame() {
+using Frame = std::array<GLubyte, 16 * 16 * 4>;
+
+static const char* renderFrame(Frame& pixels) {
     const int attributes[] = {OSMESA_FORMAT, OSMESA_RGBA, OSMESA_PROFILE,
         OSMESA_COMPAT_PROFILE, OSMESA_CONTEXT_MAJOR_VERSION, 2,
         OSMESA_CONTEXT_MINOR_VERSION, 0, 0};
@@ -19,7 +20,6 @@ const char* softwareFrame() {
         OSMesaContext context;
         ~Owner() { if (context) OSMesaDestroyContext(context); }
     } owner{OSMesaCreateContextAttribs(attributes, nullptr)};
-    std::array<GLubyte, 16*16*4> pixels{};
     if (!owner.context || !OSMesaMakeCurrent(owner.context, pixels.data(), GL_UNSIGNED_BYTE, 16, 16))
         return "context-failed";
     auto renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
@@ -75,10 +75,27 @@ const char* softwareFrame() {
     }
     return "passed";
 }
-#ifndef NEXIA_UWP_GL_PROBE
-int main() {
-    const char* result = softwareFrame();
+#ifdef NEXIA_UWP_GL_PROBE
+const char* softwareFrame() {
+    Frame pixels{};
+    return renderFrame(pixels);
+}
+#else
+int main(int argc, char** argv) {
+    if (argc > 2) {
+        std::fprintf(stderr, "Usage: probe [frame-16x16.rgba]\n");
+        return 1;
+    }
+    Frame pixels{};
+    const char* result = renderFrame(pixels);
     std::printf("OSMesa desktop GL2, softpipe, caller RGBA, 240 exact pixels: %s\n", result);
-    return std::strcmp(result, "passed") != 0;
+    if (std::strcmp(result, "passed") != 0) return 1;
+    if (argc == 2) {
+        auto* file = std::fopen(argv[1], "wb");
+        if (!file) return 1;
+        const auto written = std::fwrite(pixels.data(), 1, pixels.size(), file);
+        if (std::fclose(file) != 0 || written != pixels.size()) return 1;
+    }
+    return 0;
 }
 #endif

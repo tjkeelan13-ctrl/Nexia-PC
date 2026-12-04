@@ -10,7 +10,7 @@ d3d11_upload_probe.exe
 d3d11_upload_probe.exe frame-16x16.rgba
 ```
 
-The optional file holds 1,024 raw RGBA8 bytes in GL bottom-row-first order. The shader frame used in the first combined host run had SHA-256 `ac5b1d2dba2c7bf463e138db384bb978c7fbc7114cdb25147464e8843ebe33e1`. The probe flips rows once, includes deliberate row padding in the source pitch and compares each returned pixel through the D3D readback pitch.
+Run the desktop OSMesa shader fixture as `probe frame-16x16.rgba` to produce its image. The native Windows qualification runs both fixtures in sequence. The optional file holds 1,024 raw RGBA8 bytes in GL bottom-row-first order. The shader frame used in the first combined host run had SHA-256 `ac5b1d2dba2c7bf463e138db384bb978c7fbc7114cdb25147464e8843ebe33e1`. The probe flips rows once, includes deliberate row padding in the source pitch and compares each returned pixel through the D3D readback pitch.
 
 ## Path to a console frame
 

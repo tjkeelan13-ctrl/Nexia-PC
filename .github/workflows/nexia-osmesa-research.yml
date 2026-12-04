@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: nexia-osmesa-${{ github.ref }}
+  group: nexia-osmesa-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 jobs:
   mesa24:
@@ -54,6 +54,15 @@ jobs:
           $flags = @()
           if ($env:TEST_TARGET -eq 'windows-app') { $devArgs += ' -app_platform=UWP'; $flags += '--app' }
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments $devArgs
+          if ($env:TEST_TARGET -eq 'windows-app') {
+            $vc = Get-AppxPackage -Name Microsoft.VCLibs.140.00 | Where-Object { $_.Architecture -eq 'X64' } | Sort-Object Version -Descending | Select-Object -First 1
+            if (!$vc) {
+              $sdk = "${env:ProgramFiles(x86)}/Microsoft SDKs/Windows Kits/10/ExtensionSDKs/Microsoft.VCLibs/14.0/AppX/Retail/x64/Microsoft.VCLibs.x64.14.00.appx"
+              Add-AppxPackage -Path $sdk
+              $vc = Get-AppxPackage -Name Microsoft.VCLibs.140.00 | Where-Object { $_.Architecture -eq 'X64' } | Sort-Object Version -Descending | Select-Object -First 1
+            }
+            $env:Path = "$($vc.InstallLocation);$env:Path"
+          }
           python toolchain/research/gd-gl/build_softpipe.py "$env:RUNNER_TEMP/softpipe" @flags
           if ($env:TEST_TARGET -eq 'windows-app') {
             & ./toolchain/research/gd-gl/pack-test.ps1 -Layout "$env:RUNNER_TEMP/softpipe/app"

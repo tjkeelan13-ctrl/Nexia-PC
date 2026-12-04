@@ -40,7 +40,8 @@ def build(directory, app):
              "-Dlibunwind=disabled", "-Dbuild-tests=false"]
     if app:
         flags.extend(["-Dc_args=/DWINAPI_FAMILY=WINAPI_FAMILY_APP",
-                      "-Dcpp_args=/DWINAPI_FAMILY=WINAPI_FAMILY_APP"])
+                      "-Dcpp_args=/DWINAPI_FAMILY=WINAPI_FAMILY_APP",
+                      "-Dc_link_args=windowsapp.lib", "-Dcpp_link_args=windowsapp.lib"])
     run("meson", "setup", out, src, "--wrap-mode=nodownload", "--buildtype=release", *flags)
     run("meson", "compile", "-C", out, "-j", "4", "osmesa" if os.name == "nt" else "OSMesa")
     target = out / "src/gallium/targets/osmesa"
@@ -56,7 +57,12 @@ def build(directory, app):
                 "/SUBSYSTEM:WINDOWS", "windowsapp.lib", cwd=directory)
         else:
             run("cl", *flags, f"/Fe:{appdir/'probe.exe'}", cwd=directory)
-            run(appdir/"probe.exe", cwd=appdir)
+            frame = appdir / "frame-16x16.rgba"
+            run(appdir/"probe.exe", frame, cwd=appdir)
+            upload = appdir / "d3d11_upload_probe.exe"
+            run("cl", "/nologo", "/std:c++20", "/EHsc", ROOT/"d3d11_upload_probe.cpp",
+                f"/Fe:{upload}", "/link", "d3d11.lib", cwd=directory)
+            run(upload, frame, cwd=appdir)
     else:
         run("c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{src/'include'}",
             ROOT/"osmesa_probe.cpp", f"-L{target}", "-lOSMesa", f"-Wl,-rpath,{target}", "-o", directory/"probe")
