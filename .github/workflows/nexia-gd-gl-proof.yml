@@ -7,13 +7,23 @@ on:
       - 'toolchain/research/gd-gl/probe.cpp'
       - 'toolchain/research/gd-gl/triplets/**'
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Graphics contract to exercise
+        type: choice
+        options: [angle, softpipe]
+        default: angle
 permissions:
   contents: read
 concurrency:
-  group: gd-gl-proof-${{ github.ref }}
+  group: gd-gl-proof-${{ github.ref }}-${{ inputs.suite }}
   cancel-in-progress: true
 jobs:
+  softpipe-desktop-gl:
+    if: inputs.suite == 'softpipe'
+    uses: ./.github/workflows/nexia-osmesa-research.yml
   mesa-desktop-gl:
+    if: inputs.suite != 'softpipe'
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
@@ -28,6 +38,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless "$RUNNER_TEMP/mesa-gl-probe" mesa-gl
           LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless "$RUNNER_TEMP/mesa-gl-probe" mesa-es
   uwp-angle:
+    if: inputs.suite != 'softpipe'
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
