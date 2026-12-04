@@ -119,17 +119,22 @@ try {
         $capture = [FixtureCapture]::ReadForeground($handle)
         try { Read-WindowText $capture } finally { $capture.Dispose() }
     }
-    function Test-MicrophonePrompt {
-        $start = Wait-For 'the local microphone Start button' {
+    function Click-MicFixtureButton([string]$label) {
+        if ($label -notin 'Start','Stop') { throw 'Unknown fixture control.' }
+        $bounds = Wait-For "the local microphone $label button" {
             $page = Get-LocalPage
             foreach ($line in $page.Lines) {
                 # Exclude "Select Start, then speak ..." and other instructions.
-                if ($line.Text -notmatch '^Start(?:\s+Stop)?$') { continue }
-                $word = $line.Words | Where-Object Text -eq 'Start' | Select-Object -First 1
+                if ($line.Text -notmatch '^(?:Start|Stop)(?:\s+Stop)?$') { continue }
+                $word = $line.Words | Where-Object Text -eq $label | Select-Object -First 1
                 if ($word) { return $word.BoundingRect }
             }
         } 20
-        [FixtureCapture]::ClickFixture($handle, [int]($start.X + $start.Width/2), [int]($start.Y + $start.Height/2))
+        [FixtureCapture]::ClickFixture($handle, [int]($bounds.X + $bounds.Width/2), [int]($bounds.Y + $bounds.Height/2))
+    }
+    function Test-MicrophonePrompt {
+        Add-Type -AssemblyName System.Windows.Forms
+        Click-MicFixtureButton 'Start'
         $deny = Wait-For 'the native microphone consent controls' {
             $found = Find-ByProperty $window $desc $id 'MicrophoneDeny'
             if ($found -and !$found.Current.IsOffscreen) { return $found }
@@ -140,11 +145,35 @@ try {
         } 40
         $allow = Wait-For 'the separate allow-once choice' { Find-ByProperty $window $desc $id 'MicrophoneAllow' }
         if (!$allow.Current.IsEnabled -or !$deny.Current.IsEnabled) { throw 'The microphone choices must both be operable.' }
-        Invoke-Button $deny
+        $null = Wait-For 'Deny to receive initial focus' { if ($deny.Current.HasKeyboardFocus) { return $true } } 5
+        [Windows.Forms.SendKeys]::SendWait('{RIGHT}')
+        $null = Wait-For 'Right to focus Allow once' { if ($allow.Current.HasKeyboardFocus) { return $true } } 5
+        [Windows.Forms.SendKeys]::SendWait('{LEFT}')
+        $null = Wait-For 'Left to focus Deny' { if ($deny.Current.HasKeyboardFocus) { return $true } } 5
+        [Windows.Forms.SendKeys]::SendWait('{ENTER}')
         $null = Wait-For 'the local page to observe the chosen denial' {
             if ((Get-LocalPage).Text -match 'microphone (?:permission denied|access was denied)') { return $true }
         } 20
-        Write-Host 'PASS: a real local Start action displayed the native Allow once and Deny prompt, and the page observed Deny.'
+        Write-Host 'PASS: a real local Start action displayed the native Allow once and Deny prompt, and the page observed Deny after Right, Left and Enter.'
+        Click-MicFixtureButton 'Start'
+        $allow = Wait-For 'Allow once on a fresh microphone request' {
+            $choice = Find-ByProperty $window $desc $id 'MicrophoneAllow'
+            if ($choice -and !$choice.Current.IsOffscreen -and $choice.Current.Name -eq 'Allow once') { return $choice }
+        } 20
+        Invoke-Button $allow
+        $outcome = Wait-For 'the local capture result after Allow once' {
+            $state = (Get-LocalPage).Text
+            if ($state -match 'listening to the default microphone') { return 'capturing' }
+            if ($state -match 'no microphone available') { return 'device-unavailable' }
+            if ($state -match 'microphone (?:permission denied|access was denied)') { return 'platform-denied' }
+            if ($state -match 'audio capture could not start') { return 'capture-error' }
+        } 30
+        if ($outcome -ne 'capturing') { throw "Allow once completed with local fixture result $outcome." }
+        Click-MicFixtureButton 'Stop'
+        $null = Wait-For 'local capture to stop after Stop' {
+            if ((Get-LocalPage).Text -match 'Microphone stopped') { return $true }
+        } 15
+        Write-Host 'PASS: new request reached Allow once, started the test microphone and stopped from the local page.'
     }
     function Close-Test {
         $back = Wait-For 'the native return action' { Find-ByProperty $window $desc $id 'Back' }
