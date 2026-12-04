@@ -11,6 +11,7 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -Path (Join-Path $PSScriptRoot 'Activate.cs')
 Add-Type -Path (Join-Path $PSScriptRoot 'FixtureCapture.cs') -ReferencedAssemblies System.Drawing
+. (Join-Path $PSScriptRoot 'Read-Window.ps1')
 
 function Find-ByProperty($root, $scope, $property, [string]$value) {
     $condition = [Windows.Automation.PropertyCondition]::new($property, $value)
@@ -116,7 +117,7 @@ try {
         Invoke-Button $back
         $null = Wait-For 'the hub returning after native browser teardown' { Find-ByProperty $window $desc $id 'Headset' }
     }
-    # All captures occur before the browser ever opens the official client.
+    # Only packaged fixture pixels are ever written as evidence.
     if (Test-Path -LiteralPath $LocalFixtureEvidenceDirectory) { throw 'The local fixture evidence directory must be new.' }
     foreach ($target in 'Headset','Video') {
         Open-Test $target 'Press B to return to tests and close this session.'
@@ -126,11 +127,11 @@ try {
         Write-Host "PASS: packaged $target navigation completed and the native Back action returned to the hub."
     }
     if ($CheckOfficialPage) {
-        # Fresh test-only package, no persistent account, no credentials,
-        # no external-page screenshots and no external page text collection.
         Open-Test 'Discord' 'A to engage the page*'
+        $visible = Measure-OfficialPage ([IntPtr]$window.Current.NativeWindowHandle)
         Close-Test
-        Write-Host 'PASS: official client navigation completed and native Back returned to the hub (no account or media tested).'
+        Write-Host "Official signed-out page result: $visible (no account or media tested)."
+        if ($visible -ne 'sign-in-form') { throw "Official sign-in form not observed: $visible." }
     }
 
 } finally {

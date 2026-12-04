@@ -1,5 +1,5 @@
-// Capture only the research application's own foreground client area on a
-// disposable test desktop. The caller invokes this only on packaged fixtures.
+// Isolate the research window on a disposable desktop. Only the local test
+// fixtures may be saved. Remote-page measurements never leave memory.
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -17,46 +17,90 @@ public static class FixtureCapture
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Rect bounds);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr window, ref PointNative point);
-    [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr window, IntPtr device, uint flags);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(PointNative point);
+
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
+
+    private static bool OwnsForeground(IntPtr window, PointNative origin, Rect bounds)
+    {
+        if (GetAncestor(GetForegroundWindow(), 2) != window) return false;
+        for (int y = 1; y < bounds.Bottom; y += 16)
+            for (int x = 1; x < bounds.Right; x += 16)
+            {
+                var point = new PointNative { X = origin.X + x, Y = origin.Y + y };
+                if (GetAncestor(WindowFromPoint(point), 2) != window) return false;
+            }
+        return true;
+    }
+
+    private static Rect GetBounds(IntPtr window, out PointNative origin)
+    {
+        if (window == IntPtr.Zero || IsIconic(window))
+            throw new InvalidOperationException("The research window is missing or minimized.");
+        Rect bounds;
+        origin = new PointNative();
+        if (!GetClientRect(window, out bounds) || !ClientToScreen(window, ref origin) ||
+            bounds.Right < 100 || bounds.Bottom < 100)
+            throw new InvalidOperationException("Cannot locate the research window.");
+        return bounds;
+    }
+
+    public static Bitmap ReadForeground(IntPtr window)
+    {
+        window = GetAncestor(window, 2);
+        PointNative origin;
+        Rect bounds = GetBounds(window, out origin);
+        if (!OwnsForeground(window, origin, bounds))
+            throw new InvalidOperationException("Research window must own the visible area.");
+        var bitmap = new Bitmap(bounds.Right, bounds.Bottom, PixelFormat.Format32bppRgb);
+        try
+        {
+            using (var graphics = Graphics.FromImage(bitmap))
+                graphics.CopyFromScreen(origin.X, origin.Y, 0, 0, bitmap.Size);
+            if (GetAncestor(GetForegroundWindow(), 2) != window)
+                throw new InvalidOperationException("Research application lost foreground.");
+            return bitmap;
+        }
+        catch { bitmap.Dispose(); throw; }
+    }
+
+    // Click only fixture coordinates resolved by OCR. Called before opening any
+    // external address, after checking that the local research window owns the point.
+    public static void ClickFixture(IntPtr window, int x, int y)
+    {
+        window = GetAncestor(window, 2);
+        PointNative origin;
+        Rect bounds = GetBounds(window, out origin);
+        if (x < 0 || x >= bounds.Right || y < 0 || y >= bounds.Bottom ||
+            !OwnsForeground(window, origin, bounds))
+            throw new InvalidOperationException("Fixture button is unavailable.");
+        if (!SetCursorPos(origin.X + x, origin.Y + y))
+            throw new InvalidOperationException("Cannot point at fixture button.");
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
+
+    public static bool LooksWhite(Bitmap bitmap)
+    {
+        int pale = 0, count = 0;
+        // Ignore the native XAML header, toolbar and footer around WebView2.
+        for (int y = bitmap.Height / 3; y < bitmap.Height * 3 / 4; y += 8)
+            for (int x = bitmap.Width / 5; x < bitmap.Width * 4 / 5; x += 8)
+            {
+                Color c = bitmap.GetPixel(x, y);
+                if (c.R >= 245 && c.G >= 245 && c.B >= 245) pale++;
+                count++;
+            }
+        return count > 0 && pale >= count * 0.995;
+    }
 
     public static void Save(IntPtr window, string directory, string fixture)
     {
         if (fixture != "Headset" && fixture != "Video") throw new ArgumentException("Unrecognized local fixture.");
-        if (window == IntPtr.Zero || IsIconic(window))
-            throw new InvalidOperationException("The research window is missing or minimized.");
-        window = GetAncestor(window, 2);
-        Rect bounds;
-        var origin = new PointNative();
-        if (!GetClientRect(window, out bounds) || !ClientToScreen(window, ref origin))
-            throw new InvalidOperationException("Cannot locate the research window.");
-        if (bounds.Right < 100 || bounds.Bottom < 100)
-            throw new InvalidOperationException("The research window has no visible client area.");
         Directory.CreateDirectory(directory);
-        using (var bitmap = new Bitmap(bounds.Right, bounds.Bottom, PixelFormat.Format32bppRgb))
-        {
-            bool printed;
-            using (var graphics = Graphics.FromImage(bitmap))
-            {
-                IntPtr device = graphics.GetHdc();
-                try { printed = PrintWindow(window, device, 3); } // PW_CLIENTONLY | PW_RENDERFULLCONTENT
-                finally { graphics.ReleaseHdc(device); }
-            }
-            if (printed) bitmap.Save(Path.Combine(directory, fixture + "-window.png"), ImageFormat.Png);
-            if (GetAncestor(GetForegroundWindow(), 2) != window) return;
-            // Some GPU-backed WebView surfaces are not drawn by PrintWindow.
-            // Capture client pixels only when the test window owns the area.
-            for (int y = 1; y < bounds.Bottom; y += 16)
-                for (int x = 1; x < bounds.Right; x += 16)
-                {
-                    var point = new PointNative { X = origin.X + x, Y = origin.Y + y };
-                    if (GetAncestor(WindowFromPoint(point), 2) != window) return;
-                }
-            using (var graphics = Graphics.FromImage(bitmap))
-                graphics.CopyFromScreen(origin.X, origin.Y, 0, 0, bitmap.Size);
-            if (GetAncestor(GetForegroundWindow(), 2) == window)
-                bitmap.Save(Path.Combine(directory, fixture + "-foreground.png"), ImageFormat.Png);
-        }
+        using (var bitmap = ReadForeground(window))
+            bitmap.Save(Path.Combine(directory, fixture + "-foreground.png"), ImageFormat.Png);
     }
 }
