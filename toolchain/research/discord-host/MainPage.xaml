@@ -7,25 +7,29 @@
     <Grid Grid.Row="1">
       <ScrollViewer x:Name="Hub" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" VerticalAlignment="Center">
         <StackPanel HorizontalAlignment="Center" MaxWidth="500" Spacing="8">
-        <TextBlock Text="Choose a foreground test" FontSize="30" Margin="0,0,0,8" />
-        <Button x:Name="Discord" Content="Open Discord" Click="OpenDiscord" HorizontalAlignment="Stretch" />
-        <Button x:Name="Headset" Content="Headset check" Click="OpenHeadset" HorizontalAlignment="Stretch" />
-        <Button Content="Test headset on console" Click="OpenNativeHeadset" HorizontalAlignment="Stretch" />
-        <Button x:Name="Video" Content="Video and screen sharing check" Click="OpenVideo" HorizontalAlignment="Stretch" />
-        <Button x:Name="ClearSignIn" Content="Clear Discord sign-in on this console" Click="ConfirmClear" HorizontalAlignment="Stretch" />
-        <Button x:Name="SendReport" Content="Send lab report" Click="SendLabReport" HorizontalAlignment="Stretch" />
-        <TextBlock x:Name="ReportStatus" AutomationProperties.LiveSetting="Polite" Text="Sends test stages to the private Nexia inbox for three days. Audio, images and Discord messages stay on this device." TextWrapping="Wrap" FontSize="15" />
-        <Button Content="Exit lab" Click="ExitLab" HorizontalAlignment="Stretch" />
+          <TextBlock Text="Choose a foreground test" FontSize="30" Margin="0,0,0,8" />
+          <Button x:Name="Discord" Content="Open Discord" Click="OpenDiscord" HorizontalAlignment="Stretch" />
+          <Button x:Name="Headset" Content="Headset check" Click="OpenHeadset" HorizontalAlignment="Stretch" />
+          <Button Content="Test headset on console" Click="OpenNativeHeadset" HorizontalAlignment="Stretch" />
+          <Button x:Name="Video" Content="Video and screen sharing check" Click="OpenVideo" HorizontalAlignment="Stretch" />
+          <Button x:Name="ClearSignIn" Content="Clear Discord sign-in on this console" Click="ConfirmClear" HorizontalAlignment="Stretch" />
+          <Button x:Name="SendReport" Content="Send lab report" Click="SendLabReport" HorizontalAlignment="Stretch" />
+          <TextBlock x:Name="ReportStatus" AutomationProperties.LiveSetting="Polite" Text="Sends test stages to the private Nexia inbox for three days. Audio, images and Discord messages stay on this device." TextWrapping="Wrap" FontSize="15" />
+          <Button Content="Exit lab" Click="ExitLab" HorizontalAlignment="Stretch" />
         </StackPanel>
       </ScrollViewer>
       <Grid x:Name="BrowserPanel" Visibility="Collapsed">
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-        <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,4,0,8">
-          <Button x:Name="Back" Content="B  ·  Return to tests" Click="BackToHub" />
-          <Button x:Name="DiscordOptions" Content="Page options" Click="PageOptions" Visibility="Collapsed" />
-          <Button x:Name="DiscordResume" Content="Resume page" Click="ResumeDiscord" Visibility="Collapsed" />
-          <Button x:Name="DiscordRetry" Content="Retry Discord sign-in" Click="RetryDiscord" Visibility="Collapsed" />
-          <Button x:Name="SystemBrowser" Content="Open in system browser" Click="OpenDiscordInSystemBrowser" Visibility="Collapsed" />
+        <StackPanel Margin="0,4,0,8">
+          <StackPanel Orientation="Horizontal" Spacing="12">
+            <Button x:Name="Back" Content="B  ·  Return to tests" Click="BackToHub" />
+            <Button x:Name="DiscordOptions" Content="Page options" Click="PageOptions" Visibility="Collapsed" />
+          </StackPanel>
+          <StackPanel Spacing="4" HorizontalAlignment="Left">
+            <Button x:Name="DiscordResume" Content="Resume page" Click="ResumeDiscord" HorizontalAlignment="Stretch" Visibility="Collapsed" />
+            <Button x:Name="DiscordRetry" Content="Retry Discord sign-in" Click="RetryDiscord" HorizontalAlignment="Stretch" Visibility="Collapsed" />
+            <Button x:Name="SystemBrowser" Content="Open in system browser" Click="OpenDiscordInSystemBrowser" HorizontalAlignment="Stretch" Visibility="Collapsed" />
+          </StackPanel>
         </StackPanel>
         <Grid x:Name="Surface" Grid.Row="1" />
         <Canvas Grid.Row="1" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
