@@ -201,7 +201,7 @@ namespace Nexia.DiscordResearch
                 var active = attempt;
                 initialized = (sender, args) => OnInitialized(active, args);
                 view.CoreWebView2Initialized += initialized;
-                Surface.Children.Add(view);
+                AttachBrowserSurface(view);
             }
             catch (Exception ex) { Fail("The browser surface could not open.", ex.HResult); }
         }
@@ -395,7 +395,7 @@ namespace Nexia.DiscordResearch
                 if (initialized != null) view.CoreWebView2Initialized -= initialized;
                 initialized = null;
                 TryClose(view);
-                Surface.Children.Remove(view);
+                DetachBrowserSurface();
             }
             BrowserPanel.Visibility = Visibility.Collapsed;
             Hub.Visibility = Visibility.Visible;

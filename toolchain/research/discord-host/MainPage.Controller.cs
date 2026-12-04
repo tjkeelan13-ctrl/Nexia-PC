@@ -10,6 +10,7 @@ namespace Nexia.DiscordResearch
     public sealed partial class MainPage
     {
         private readonly PageChoiceInput nativeChoice = new PageChoiceInput();
+        private Page webPointerPage;
         private bool pagePointerActive;
         private bool reportedPointer;
         private long pageOptionsBackAt = -1000;
@@ -23,13 +24,30 @@ namespace Nexia.DiscordResearch
             Surface.PointerExited += (s, e) => PageCursor.Visibility = Visibility.Collapsed;
         }
 
+        private void AttachBrowserSurface(Microsoft.UI.Xaml.Controls.WebView2 view)
+        {
+            // The Xbox shell inspects the request when focus enters a Page.
+            // Use a dedicated scope configured before attachment. Moving focus
+            // back to the hub, options or consent leaves the mouse-mode page.
+            webPointerPage = new Page
+            {
+                RequiresPointer = Windows.UI.Xaml.Controls.RequiresPointer.WhenFocused,
+                Content = view
+            };
+            Surface.Children.Add(webPointerPage);
+        }
+
+        private void DetachBrowserSurface()
+        {
+            if (webPointerPage == null) return;
+            webPointerPage.Content = null;
+            Surface.Children.Remove(webPointerPage);
+            webPointerPage = null;
+        }
+
         private void SetPagePointer(bool enabled)
         {
             pagePointerActive = enabled && browser != null && !discordOptionsOpen && microphoneRequest == null;
-            // WhenFocused is supported on a Page. Setting it on WebView2 throws.
-            // The shell delivers real mouse input, including user activation for
-            // web microphone consent and the operating system's screen picker.
-            RequiresPointer = pagePointerActive ? RequiresPointer.WhenFocused : RequiresPointer.Never;
             if (!pagePointerActive) PageCursor.Visibility = Visibility.Collapsed;
         }
 
