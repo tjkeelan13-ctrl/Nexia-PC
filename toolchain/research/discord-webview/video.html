@@ -13,31 +13,46 @@
  .panels {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.7rem; margin:1rem 0}
  section {background:#172c40; padding:.82rem; border:1px solid #3e607b}
  video {display:block; width:100%; aspect-ratio:16/9; object-fit:contain; background:#0a121d; margin:.6rem 0}
- .monitor {position:relative; margin:.6rem 0; isolation:isolate}
+ .monitor {display:grid; place-items:center; width:100%; aspect-ratio:16/9; margin:.6rem 0; background:#0e2234}
+ .controls {display:flex; flex-wrap:wrap; gap:.3rem; margin-top:.3rem}
+ .monitor > * {grid-area:1/1}
+ .monitor [hidden] {display:none}
  .monitor video {margin:0}
- #display-state {position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); box-sizing:border-box; width:max-content; max-width:90%; padding:.4rem .8rem; border:1px solid #62809c; border-radius:.2rem; background:#172c40; color:#edf6ff; text-align:center}
+ #display-state {position:relative; box-sizing:border-box; width:max-content; max-width:90%; padding:.4rem .8rem; border:1px solid #62809c; border-radius:.2rem; background:#172c40; color:#edf6ff; text-align:center}
  button {font:inherit; color:white; padding:.35rem .7rem; border:1px solid #73a6c5; background:#144c72; border-radius:.2rem}
  button[aria-disabled="true"] {color:#b2c0cf; background:#293847; border-color:#536779}
  button:focus-visible {outline:3px solid #a8e4ff; outline-offset:3px}
  [role="status"] {margin:.55rem 0 0; color:#d3e6f3; min-height:2.8em}
- @media(max-width:720px) {.panels {grid-template-columns:1fr} video {max-height:30vh}}
+ @media(max-width:560px) and (orientation:portrait) {
+  .panels {grid-template-columns:1fr}
+  video,.monitor {max-height:25vh}
+ }
+ @media(max-height:540px) {
+  body {padding:1vh 2vw}
+  h1 {font-size:1.65rem}
+  .panels {gap:.5rem; margin:.4rem 0}
+  section {padding:.5rem}
+  button {padding:.28rem .5rem}
+  video,.monitor {max-height:27vh; margin:.35rem 0}
+  [role="status"] {margin:.25rem 0; min-height:0}
+ }
 </style>
 </head>
 <body><main>
 <h1>Video check</h1>
-<p class="muted">Receive a test pattern or preview a display selected in the system picker.</p>
+<p class="muted">Try the color pattern or choose a screen to preview.</p>
 <div class="panels">
  <section aria-labelledby="receive-title"><h2 id="receive-title">Receive video</h2>
+  <div class="controls"><button id="receive-start" autofocus>Start test</button> <button id="receive-stop">Stop test</button></div>
   <video id="remote" aria-label="Video received from a local test peer" muted autoplay playsinline></video>
-  <button id="receive-start" autofocus>Start test</button> <button id="receive-stop">Stop test</button>
   <p role="status" id="receive-status">Ready. The test peer sends a moving pattern.</p>
  </section>
  <section aria-labelledby="display-title"><h2 id="display-title">Screen preview</h2>
+  <div class="controls"><button id="display-start">Choose screen</button> <button id="display-stop">Stop preview</button></div>
   <div class="monitor">
-   <video id="preview" aria-label="Local display preview" muted autoplay playsinline></video>
+   <video hidden id="preview" aria-label="Local display preview" muted autoplay playsinline></video>
    <span id="display-state" aria-hidden="true">No screen selected</span>
   </div>
-  <button id="display-start">Choose screen</button> <button id="display-stop">Stop preview</button>
   <p role="status" id="display-status">Select Choose screen, then pick a source. Its preview stays on this device.</p>
  </section>
 </div>
@@ -77,6 +92,7 @@ function stopReceive(message = 'Test stopped.') {
 }
 function showDisplay(label, detail) {
  const banner = byId('display-state');
+ preview.hidden = !display?.stream;
  banner.hidden = !label;
  if (banner.textContent !== label) banner.textContent = label;
  if (displayStatus.textContent !== detail) displayStatus.textContent = detail;

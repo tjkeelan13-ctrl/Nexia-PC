@@ -82,6 +82,17 @@ public static class FixtureCapture
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);
     }
 
+    public static void ScrollLocalFixture(IntPtr window)
+    {
+        window = GetAncestor(window, 2);
+        PointNative origin;
+        Rect bounds = GetBounds(window, out origin);
+        if (!OwnsForeground(window, origin, bounds)) throw new InvalidOperationException("The fixture lost foreground.");
+        if (!SetCursorPos(origin.X + bounds.Right / 2, origin.Y + bounds.Bottom / 2))
+            throw new InvalidOperationException("Cannot point at fixture.");
+        mouse_event(0x800, 0, 0, unchecked((uint)-480), UIntPtr.Zero);
+    }
+
     public static bool LooksWhite(Bitmap bitmap)
     {
         int pale = 0, count = 0;

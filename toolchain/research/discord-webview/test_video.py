@@ -142,6 +142,20 @@ def exercise(browser, url):
     state = page.locator("#display-state")
     expect(state).to_be_visible()
     expect(state).to_have_text("No screen selected")
+    expect(page.locator("#preview")).to_be_hidden()
+    # Native header/footer chrome reduces the WebView below full console size.
+    # Both panels and their first actions must be discoverable on first entry.
+    for width, height in [(960, 540), (864, 340), (704, 350), (576, 320), (480, 300)]:
+        page.set_viewport_size({"width": width, "height": height})
+        for item in [start, choose, state]:
+            expect(item).to_be_in_viewport(ratio=1)
+    page.set_viewport_size({"width": 360, "height": 640})
+    page.locator("#receive-stop").focus()
+    page.keyboard.press("Tab")
+    expect(choose).to_be_focused()
+    expect(choose).to_be_in_viewport(ratio=1)
+    page.set_viewport_size({"width": 1280, "height": 720})
+    start.focus()
     # A script-generated click and a raw Gamepad A polling edge must never
     # open the system picker, even if the button has focus.
     choose.evaluate("(b) => b.click()")
