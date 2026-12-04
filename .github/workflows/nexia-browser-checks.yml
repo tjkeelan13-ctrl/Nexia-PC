@@ -1,0 +1,93 @@
+name: Nexia Browser Lab checks
+on:
+  push:
+    branches: [nexia/research-discord]
+    paths:
+      - '.github/workflows/nexia-browser-checks.yml'
+      - 'toolchain/research/discord-build.ps1'
+      - 'toolchain/research/discord-host/**'
+      - 'toolchain/research/discord-webview/**'
+      - 'toolchain/research/discord-native-smoke/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web-probes:
+    if: github.ref == 'refs/heads/nexia/research-discord'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Test packaged pages using matching Playwright Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/discord-probes"
+          py="$RUNNER_TEMP/discord-probes/bin/python"
+          "$py" -m pip install --disable-pip-version-check playwright==1.56.0
+          "$py" -m playwright install --with-deps chromium
+          export CHROMIUM
+          CHROMIUM=$("$py" -c 'from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          test -x "$CHROMIUM"
+          "$py" toolchain/research/discord-webview/test_probe.py
+          "$py" toolchain/research/discord-webview/test_video.py
+          "$py" toolchain/research/discord-host/tests/test_discord_controls.py
+          "$py" toolchain/research/discord-host/tests/test_discord_boot.py
+
+  signed-x64-check:
+    if: github.ref == 'refs/heads/nexia/research-discord'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Provide the pinned SDK for the Windows desktop test runner
+        shell: pwsh
+        run: |
+          $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
+          $sdk = 'Microsoft.VisualStudio.Component.Windows11SDK.22621'
+          $vs = & "$installer\vswhere.exe" -latest -version '[17.0,18.0)' -products * -property installationPath
+          if (!$vs) { throw 'VS 2022 is required.' }
+          if (!(& "$installer\vswhere.exe" -latest -version '[17.0,18.0)' -products * -requires $sdk -property installationPath)) {
+            $arguments = "modify --installPath `"$vs`" --add $sdk --quiet --norestart"
+            $result = Start-Process "$installer\setup.exe" -ArgumentList $arguments -WorkingDirectory $env:RUNNER_TEMP -PassThru -Wait
+            if ($result.ExitCode -notin 0, 3010) { throw "SDK installation failed ($($result.ExitCode))." }
+          }
+      - name: Test navigation and microphone restrictions
+        shell: pwsh
+        run: ./toolchain/research/discord-host/Test-Policy.ps1
+      - name: Build and verify the signed local candidate
+        shell: pwsh
+        run: |
+          # The package stays on this runner. This identity is only used for UI validation.
+          ./toolchain/research/discord-build.ps1 -Version "0.1.9.$env:GITHUB_RUN_ATTEMPT" -Output "$env:RUNNER_TEMP/research-input"
+      - name: Check package hashes and provide the pinned WinUI test framework
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP/research-input"
+          $checksums = Get-Content "$dir/SHA256SUMS.txt"
+          foreach ($file in Get-ChildItem $dir -File -Exclude SHA256SUMS.txt) {
+            $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($checksums -cnotcontains "$hash  $($file.Name)") { throw "Hash mismatch for $($file.Name)" }
+          }
+          $winUI = "$dir/Microsoft.UI.Xaml.2.8.x64.appx"
+          Invoke-WebRequest 'https://github.com/microsoft/microsoft-ui-xaml/releases/download/v2.8.6/Microsoft.UI.Xaml.2.8.x64.appx' -OutFile $winUI
+          if ((Get-FileHash $winUI -Algorithm SHA256).Hash -ne '249d2afb41cc009494841372bd6dd2df46f87386d535ddf8d9f32c97226d2e46') { throw 'Unexpected WinUI test dependency.' }
+      - name: Activate the candidate and recognize both rendered local pages
+        timeout-minutes: 10
+        shell: powershell
+        run: |
+          .\toolchain\research\discord-native-smoke\Test.ps1 -ReleaseDirectory "$env:RUNNER_TEMP\research-input" -LocalFixtureEvidenceDirectory "$env:RUNNER_TEMP\research-local-fixtures" -CheckControllerNavigation -CheckPermissionPrompt
+      - name: Discard the standalone package and local test images
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($name in 'research-input','research-local-fixtures') {
+            $path = Join-Path $env:RUNNER_TEMP $name
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+          }

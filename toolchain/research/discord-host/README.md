@@ -6,12 +6,16 @@ This separate x64 UWP research package opens the official Discord web app using 
 
 Use Visual Studio 2022 MSBuild on Windows with the UWP C# build tools, .NET Native and Windows SDK 10.0.22621.0. Restore the pinned UWP 6.2.14, Microsoft.UI.Xaml 2.8.6 and Microsoft.Web.WebView2 1.0.2849.39 packages. The host uses the browser runtime supplied by the device. The output requires signing for sideloading. Install matching x64 framework dependencies with the experimental package. [WinUI 2 and WebView2 guidance](https://learn.microsoft.com/en-us/microsoft-edge/webview2/get-started/winui2)
 
-From the repository root in a Developer PowerShell:
+Maintainers deliver standalone test builds directly to the project owner in their private chat. Public Discord functionality ships with a Nexia PC release. The public repository's Browser Lab checks build, sign, activate and test the lab on one disposable Windows runner. The runner discards its package after qualification.
+
+For a private delivery, use an elevated PowerShell 7 session on a disposable Windows builder with the requirements above. Choose a four-part version higher than the owner's installed build and a new private output directory. The signing script temporarily trusts its generated test certificate on this builder, verifies the package and removes the certificate and signing key.
 
 ```powershell
-pwsh -NoProfile -File toolchain/research/discord-host/Test-Policy.ps1
-msbuild toolchain/research/discord-host/Nexia.DiscordResearch.csproj /restore /t:Build /p:Configuration=Release /p:Platform=x64 /p:UapAppxPackageBuildMode=SideloadOnly /p:AppxBundle=Never /p:GenerateAppxPackageOnBuild=true /p:AppxPackageSigningEnabled=false
+./toolchain/research/discord-host/Test-Policy.ps1
+./toolchain/research/discord-build.ps1 -Version $version -Output $privateDirectory -DisposableTestMachine
 ```
+
+Verify the output against `SHA256SUMS.txt` and deliver the signed MSIX and deployment ZIP privately. The ZIP includes installation instructions, the public test certificate and the redistributable dependencies. The instructions link to the pinned WinUI framework hosted by Microsoft.
 
 ## On-device test
 

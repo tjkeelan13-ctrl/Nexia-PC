@@ -1,12 +1,15 @@
-# Build only the standalone research host on a disposable Windows 2022 Actions runner.
+# Build, test-sign and verify the standalone research host on a disposable Windows machine.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidatePattern('^0\.1\.[0-9]+\.[0-9]+$')][string]$Version,
-    [Parameter(Mandatory)][string]$Output
+    [Parameter(Mandatory)][string]$Output,
+    [switch]$DisposableTestMachine
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Signing uses the disposable GitHub-hosted runner trust store.' }
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -and !$DisposableTestMachine) {
+    throw 'Signing temporarily trusts a generated certificate on this machine. Use -DisposableTestMachine on a disposable Windows builder.'
+}
 if (([version]$Version).Build -gt 65535 -or ([version]$Version).Revision -gt 65535) { throw 'MSIX version component exceeds 65535.' }
 $identity = 'NexiaPC.DiscordResearch'
 $publisher = 'CN=NexiaPC.DiscordResearch'
@@ -44,12 +47,12 @@ foreach ($path in @("$sdk\Platforms\UAP\$sdkVersion\Platform.xml", "$toolDir\mak
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required SDK component missing at $path" }
 }
 Write-Host "MSBuild $msbuild, SDK $sdkVersion, target $identity $Version x64"
-$work = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString()))).FullName
+$scratch = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+$work = (New-Item -ItemType Directory -Path (Join-Path $scratch ([guid]::NewGuid().ToString()))).FullName
 $cert = $null
 $trusted = $false
 try {
-    # A per-run research version gives each published attempt an upgradeable identity.
-    # The repository manifest and the production package version remain untouched.
+    # Stamp only the private lab package. Preserve its app identity across console updates.
     $research = New-Item -ItemType Directory -Path "$work\toolchain\research"
     Copy-Item "$PSScriptRoot\discord-host" $research.FullName -Recurse
     Copy-Item "$PSScriptRoot\discord-webview" $research.FullName -Recurse
@@ -198,21 +201,22 @@ try {
         } else {
             Copy-Item -LiteralPath $candidate.File -Destination "$result\$fileName"
             Copy-Item -LiteralPath $candidate.File -Destination "$deploy\Dependencies\$fileName"
-            $from = "Included in Dependencies and as [$fileName](https://github.com/$env:GITHUB_REPOSITORY/releases/download/discord-research-$Version/$fileName)"
+            $from = "Dependencies/$fileName in the deployment ZIP"
         }
         $inventory.Add("| $name | $($candidate.Id.Version) | $from | $hash |")
         foreach ($child in @($candidate.Manifest.Dependencies.PackageDependency)) { if ($child) { $pending.Enqueue($child) } }
     }
     if (!$included.ContainsKey('Microsoft.UI.Xaml.2.8')) { throw 'The reviewed WinUI framework is missing from the built manifest.' }
 
+    $sourceCommit = (git -C $repo rev-parse HEAD).Trim()
     $instructions = @(
         "# Nexia PC Discord Research $Version", '',
         'This standalone x64 UWP test opens the official Discord site and two local browser capability probes. Xbox sign-in, audio, video and screen capture require hardware testing.', '',
         '1. If an earlier Nexia PC Browser Lab is installed, update it in place with this MSIX. The package identity and WinUI framework are the same. The CER is the public test certificate for this build.',
-        "2. For a fresh console, download the [WinUI x64 APPX from Microsoft]($winUiUrl). Download each other APPX listed below from the release, or extract those APPX files from the deployment ZIP.",
+        "2. For a fresh console, download the [WinUI x64 APPX from Microsoft]($winUiUrl). Extract the other APPX files listed below from the Dependencies directory in the private deployment ZIP.",
         '3. Open Xbox Device Portal in Developer Mode. Select the research MSIX in Add, then select the required APPX files as dependencies. Follow the normal test-package trust flow on the console. Launch Nexia PC Browser Lab from Dev Home.', '',
         '| Required framework | Package version | Download | SHA-256 |', '| --- | --- | --- | --- |'
-    ) + $inventory.ToArray() + @('', "Built from https://github.com/$env:GITHUB_REPOSITORY/commit/$env:GITHUB_SHA .", '',
+    ) + $inventory.ToArray() + @('', "Source commit: $sourceCommit", '',
         "The included Microsoft framework packages are unmodified retail redistributables. [Microsoft distribution terms]($redistTerms). WebView2 uses the browser runtime supplied by the operating system.")
     $instructions | Set-Content "$result\INSTALL.md" -Encoding utf8NoBOM
     Copy-Item "$result\INSTALL.md" $deploy

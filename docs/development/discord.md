@@ -29,6 +29,8 @@ Feasibility investigation against Nexia PC 0.1.2.28 on Xbox Series X Developer M
 
 ### Research host and results
 
+Standalone test packages are delivered privately to the project owner. Discord features intended for the public ship with Nexia PC. Browser Lab CI signs and tests ephemeral packages on the runner. [Private build instructions](../../toolchain/research/discord-host/README.md#build)
+
 The [standalone Xbox UWP host](../../toolchain/research/discord-host/) uses a separate package identity so early browser and permission tests can run alongside the installed Nexia build. It opens the official Discord web client or a local capability test selected on its home screen. The browser tests use packaged assets on a private HTTPS virtual host. [Microsoft's reference sample](https://github.com/MicrosoftEdge/WebView2Samples/tree/ded5c257ebcc650c74d753292b7790ee55428898/GettingStartedGuides/WinUI2_GettingStarted/MyUWPGetStartApp) · [Local origin mapping](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/working-with-local-content)
 
 **Series X hardware report for Browser Lab 0.1.3.1.** The player tried all three entries and saw a browser-loading message without reaching a usable page. This blocks the lab on that console. Sign-in, server/DM navigation, headset input, incoming video and screen sharing remained untested. That version recorded no startup stage, platform error or console log for the maintainer.
