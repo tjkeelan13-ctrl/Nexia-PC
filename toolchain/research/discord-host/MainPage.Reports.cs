@@ -101,9 +101,8 @@ namespace Nexia.DiscordResearch
         {
             if (sendingReport) return;
             var body = labJournal.Payload(ReportTime);
-            if (body == null) { Notice.Text = "Run a lab test first, then return here to send its result."; return; }
+            if (body == null) { ReportStatus.Text = "Run a lab test first, then return here to send its result."; return; }
             sendingReport = true;
-            SendReport.IsEnabled = false;
             string id = Guid.NewGuid().ToString("D");
             try
             {
@@ -121,7 +120,7 @@ namespace Nexia.DiscordResearch
                 local[LabSendKey] = pending;
             }
             catch (Exception) { /* Delivery can proceed without a persistent retry ID. */ }
-            Notice.Text = "Sending test results to the private Nexia inbox…";
+            ReportStatus.Text = "Sending test results to the private Nexia inbox…";
             try
             {
                 using (var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }))
@@ -135,17 +134,15 @@ namespace Nexia.DiscordResearch
                         IEnumerable<string> receipts;
                         if (((int)response.StatusCode == 200 || (int)response.StatusCode == 201) &&
                             response.Headers.TryGetValues("X-Nexia-Receipt", out receipts) && receipts.SequenceEqual(new[] { id }))
-                            Notice.Text = "Lab report received by the private Nexia inbox. Receipt " + id + ".";
-                        else Notice.Text = "The inbox did not confirm this report. Your results are saved. Choose Send lab report to retry.";
+                            ReportStatus.Text = "Lab report received by the private Nexia inbox. Receipt " + id + ".";
+                        else ReportStatus.Text = "The inbox did not confirm this report. Your results are saved. Choose Send lab report to retry.";
                     }
                 }
             }
-            catch (Exception) { Notice.Text = "No receipt was received. Your results are saved. Choose Send lab report to retry."; }
+            catch (Exception) { ReportStatus.Text = "No receipt was received. Your results are saved. Choose Send lab report to retry."; }
             finally
             {
                 sendingReport = false;
-                SendReport.IsEnabled = true;
-                if (Hub.Visibility == Visibility.Visible) SendReport.Focus(FocusState.Programmatic);
             }
         }
     }

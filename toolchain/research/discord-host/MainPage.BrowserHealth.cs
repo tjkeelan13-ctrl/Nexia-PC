@@ -58,6 +58,12 @@ namespace Nexia.DiscordResearch
                 return;
             }
 
+            // Give the player a real pointer even if Discord never paints its controls.
+            if (!discordOptionsOpen && microphoneRequest == null)
+            {
+                browser.Focus(FocusState.Programmatic);
+                SetPagePointer(true);
+            }
             var id = args.NavigationId;
             discordBoot.NewDocument();
             RecordLabEvent("discord", "page_document", "completed");
