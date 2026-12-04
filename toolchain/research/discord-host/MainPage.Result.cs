@@ -9,6 +9,7 @@ namespace Nexia.DiscordResearch
 
         partial void ReportBrowserStage(BrowserStage stage, BrowserOutcome outcome, int? hresult)
         {
+            RecordStartupEvent(stage, outcome);
             try
             {
                 var settings = ApplicationData.Current.LocalSettings.Values;

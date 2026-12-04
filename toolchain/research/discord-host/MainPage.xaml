@@ -11,6 +11,8 @@
         <Button x:Name="Headset" Content="Headset check" Click="OpenHeadset" HorizontalAlignment="Stretch" />
         <Button x:Name="Video" Content="Video and screen sharing check" Click="OpenVideo" HorizontalAlignment="Stretch" />
         <Button x:Name="ClearSignIn" Content="Clear Discord sign-in on this console" Click="ConfirmClear" HorizontalAlignment="Stretch" />
+        <Button x:Name="SendReport" Content="Send lab report" Click="SendLabReport" HorizontalAlignment="Stretch" />
+        <TextBlock Text="Shares test stages privately for three days. Audio, images and Discord content stay out of reports." TextWrapping="Wrap" FontSize="15" />
         <Button Content="Exit lab" Click="ExitLab" HorizontalAlignment="Stretch" />
       </StackPanel>
       <Grid x:Name="BrowserPanel" Visibility="Collapsed">

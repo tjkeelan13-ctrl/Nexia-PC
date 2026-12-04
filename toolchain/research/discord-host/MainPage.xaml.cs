@@ -34,6 +34,7 @@ namespace Nexia.DiscordResearch
         public MainPage()
         {
             InitializeComponent();
+            InitializeLabJournal();
             InitializeLabControls();
             Notice.Text = PreviousBrowserAttempt();
             Loaded += (s, e) => Discord.Focus(FocusState.Programmatic);
@@ -260,6 +261,7 @@ namespace Nexia.DiscordResearch
                 core.ProcessFailed += (sender, args) => OnProcessFailed(active, args);
                 if (currentKind != SurfaceKind.Discord)
                 {
+                    RegisterFixtureReports(core, active);
                     var folder = Path.Combine(Package.Current.InstalledLocation.Path, "Assets", "DiscordProbe");
                     core.SetVirtualHostNameToFolderMapping(ResearchPolicy.LocalHost, folder, CoreWebView2HostResourceAccessKind.Deny);
                 }
