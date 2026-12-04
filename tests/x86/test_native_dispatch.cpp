@@ -72,7 +72,7 @@ static bool CheckPackagedCrt(const std::filesystem::path& directory, const std::
     // pointer and stack in the interpreter. The input and code are source-built.
     auto* vcruntime = machine.dll_by_name("vcruntime140.dll");
     assert(vcruntime);
-    const uint32_t stringOffset = runtime.info.image_size, size = stringOffset + 4096;
+    const uint32_t stringOffset = runtime.info.image_size, size = stringOffset + 32768;
     image.resize(size);
     std::memcpy(image.data() + stringOffset, "GoldSrc", 8);
     auto& cpu = machine.cpu;
@@ -83,6 +83,47 @@ static bool CheckPackagedCrt(const std::filesystem::path& directory, const std::
     std::memcpy(image.data() + size - 16, &arg, sizeof arg);
     assert(cpu.call_guest(machine.export_addr(*vcruntime, "strlen", 0), stackTop));
     assert(cpu.run(10000) == ghx86::Status::Halt && cpu.gpr[ghx86::REG_EAX] == 7);
+
+    // Run the shipped wide formatter with guest ABI arguments, including the
+    // va_list of 32-bit pointers. Binding and action labels can be localized
+    // wide strings or long narrow strings from a configuration file.
+    auto* stdio = machine.dll_by_name("api-ms-win-crt-stdio-l1-1-0.dll");
+    assert(stdio);
+    const auto formatter = machine.export_addr(*stdio, "__stdio_common_vswprintf", 0);
+    assert(formatter);
+    const auto base = runtime.base + stringOffset;
+    auto put = [&](uint32_t address, const void* data, size_t bytes) {
+        assert(address >= base && address - base + bytes <= size - stringOffset);
+        std::memcpy(image.data() + address - runtime.base, data, bytes);
+    };
+    const uint32_t format = base, narrow = base + 128, wide = base + 1024;
+    const uint32_t values = base + 1200, destination = base + 1536;
+    const uint32_t frame = runtime.base + size - 64;
+    const std::string label(600, 'K');
+    put(narrow, label.c_str(), label.size() + 1);
+    const wchar_t key[] = L"\u2190";
+    put(wide, key, sizeof key);
+    auto formatted = [&](uint32_t flags, uint32_t capacity, const wchar_t* fmt,
+                         std::initializer_list<uint32_t> items, bool countOnly = false) {
+        put(format, fmt, (wcslen(fmt) + 1) * sizeof(wchar_t));
+        put(values, items.begin(), items.size() * sizeof(uint32_t));
+        const uint32_t arguments[] = { flags, 0, countOnly ? 0u : destination, capacity, format, 0, values };
+        put(frame, arguments, sizeof arguments);
+        assert(cpu.call_guest(formatter, frame));
+        assert(cpu.run(2000000) == ghx86::Status::Halt);
+        return static_cast<int32_t>(cpu.gpr[ghx86::REG_EAX]);
+    };
+    auto* output = reinterpret_cast<wchar_t*>(image.data() + destination - runtime.base);
+    assert(formatted(0, 64, L"%.3s: %ls", {narrow, wide}) == 6 && !wcscmp(output, L"KKK: \u2190"));
+    assert(formatted(4, UINT32_MAX, L"%s: %.3S", {wide, narrow}) == 6 && !wcscmp(output, L"\u2190: KKK"));
+    assert(formatted(2, 0, L"%hs", {narrow}, true) == 600);
+    output[8] = L'!';
+    assert(formatted(2, 8, L"%hs", {narrow}) == 600 && !wcscmp(output, L"KKKKKKK") && output[8] == L'!');
+    assert(formatted(1, 8, L"%hs", {narrow}) == -1 && output[7] == L'K' && output[8] == L'!');
+    assert(formatted(0, 8, L"%hs", {narrow}) < 0 && output[7] == 0 && output[8] == L'!');
+    assert(formatted(0, 601, L"%hs", {narrow}) == 600 && output[599] == L'K' && output[600] == 0);
+    assert(formatted(0, 64, L"%I64u %ls", {42, 0, wide}) == 4 && !wcscmp(output, L"42 \u2190"));
+    std::puts("Packaged x86 CRT binding-label formatting passed.");
     return true;
 }
 

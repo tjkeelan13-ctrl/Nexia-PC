@@ -501,11 +501,23 @@ int __stdio_common_vsprintf(u64 options, char* buf, size_t cap, const char* fmt,
 
 // Wide formatting, written out rather than borrowed: the narrow engine would
 // read a %s argument as a narrow string, and in a wide format it is wide.
-static int wformat(wchar* d, size_t cap, const wchar* f, va_list ap)
+enum { PRINTF_LEGACY_TERMINATION = 1, PRINTF_STANDARD_COUNT = 2, PRINTF_LEGACY_WIDE = 4 };
+
+// An unbounded guest call passes SIZE_MAX. Count UTF-16 units instead of
+// forming an end pointer past the 32-bit address space. NULL,0 sizes a label.
+int __stdio_common_vswprintf(u64 options, wchar* out, size_t cap, const wchar* f, void* loc, va_list ap)
 {
+    (void)loc;
+    if (!f || (!out && cap)) { errno = EINVAL; return -1; }
     size_t n = 0;
-    wchar* end = cap ? d + cap - 1 : d;
-    #define WPUT(c) do { if (d < end) *d++ = (wchar)(c); ++n; } while (0)
+    #define WPUT(c) do { if (n == 2147483647u) return -1; if (n < cap) out[n] = (wchar)(c); ++n; } while (0)
+    #define WPAD(c, k) do { \
+        size_t count = (k); \
+        if (count > 2147483647u - n) return -1; \
+        size_t stop = n + count; \
+        while (n < stop && n < cap) out[n++] = (wchar)(c); \
+        n = stop; \
+    } while (0)
     for (; *f; ++f) {
         if (*f != '%') { WPUT(*f); continue; }
         ++f;
@@ -517,64 +529,98 @@ static int wformat(wchar* d, size_t cap, const wchar* f, va_list ap)
             else if (*f == '+' || *f == ' ' || *f == '#') {}
             else break;
         }
-        if (*f == '*') { width = va_arg(ap, int); ++f; }
-        else for (; isdig(*f); ++f) width = width * 10 + (*f - '0');
+        if (*f == '*') {
+            width = va_arg(ap, int); ++f;
+            if (width < 0) { if (width == (-2147483647 - 1)) return -1; left = 1; width = -width; }
+        } else for (; isdig(*f); ++f) {
+            int digit = *f - '0';
+            if (width > (2147483647 - digit) / 10) return -1;
+            width = width * 10 + digit;
+        }
         if (*f == '.') {
             ++f; prec = 0;
             if (*f == '*') { prec = va_arg(ap, int); ++f; }
-            else for (; isdig(*f); ++f) prec = prec * 10 + (*f - '0');
+            else for (; isdig(*f); ++f) {
+                int digit = *f - '0';
+                if (prec > (2147483647 - digit) / 10) return -1;
+                prec = prec * 10 + digit;
+            }
         }
-        for (;; ++f) {
-            if (*f == 'l' || *f == 'w' || *f == 'I') lng = 1;
-            else if (*f == 'h') shrt = 1;
-            else if (*f == '6' || *f == '4' || *f == '3' || *f == '2') {}
-            else break;
+        if (*f == 'I' && f[1] == '6' && f[2] == '4') { lng = 2; f += 3; }
+        else if (*f == 'I' && f[1] == '3' && f[2] == '2') { lng = 1; f += 3; }
+        else if (*f == 'l' && f[1] == 'l') { lng = 2; f += 2; }
+        else if (*f == 'l' || *f == 'w' || *f == 'I') { lng = 1; ++f; }
+        else if (*f == 'h') { shrt = 1; ++f; if (*f == 'h') ++f; }
+        if (!*f) return -1;
+
+        char number[FMT_FLOAT_BUFFER];
+        const char* bytes = number;
+        const wchar* wide = NULL;
+        size_t len = 0;
+        if (*f == 's' || *f == 'S' || *f == 'c' || *f == 'C') {
+            // Explicit h/l take precedence. Unqualified s/c use narrow
+            // input in ISO mode and wide input when the legacy flag is set.
+            int lower = *f == 's' || *f == 'c';
+            int wide_input = lng || (!shrt && (lower == !!(options & PRINTF_LEGACY_WIDE)));
+            if (*f == 'c' || *f == 'C') {
+                wchar wc = (wchar)va_arg(ap, int);
+                if (!wide_input) wc = (unsigned char)wc;
+                size_t pad = width > 1 ? (size_t)width - 1 : 0;
+                if (!left) WPAD(' ', pad);
+                WPUT(wc);
+                if (left) WPAD(' ', pad);
+                continue;
+            }
+            if (wide_input) {
+                wide = va_arg(ap, const wchar*);
+                if (!wide) wide = (const wchar*)L"(null)";
+            } else {
+                bytes = va_arg(ap, const char*);
+                if (!bytes) bytes = "(null)";
+            }
+            // A precision-limited view need not contain a terminator.
+            while ((prec < 0 || len < (size_t)prec) && (wide ? wide[len] : bytes[len])) ++len;
+            zero = 0;
+        } else {
+            switch (*f) {
+            case 'd': case 'i':
+                if (lng == 2) len = sprintf(number, "%lld", va_arg(ap, i64));
+                else len = sprintf(number, "%d", va_arg(ap, int));
+                break;
+            case 'u': case 'x': case 'X': case 'o': {
+                char fmt[5] = { '%', 'l', 'l', (char)*f, 0 };
+                if (lng == 2) len = sprintf(number, fmt, va_arg(ap, u64));
+                else { fmt[1] = (char)*f; fmt[2] = 0; len = sprintf(number, fmt, va_arg(ap, unsigned)); }
+                break;
+            }
+            case 'p': len = sprintf(number, "%08X", va_arg(ap, unsigned)); break;
+            case 'e': case 'E': case 'f': case 'g': case 'G': {
+                double value = va_arg(ap, double);
+                int negative = value < 0;
+                if (negative) number[0] = '-';
+                // fmt_float returns a length without writing a terminator.
+                len = negative + (size_t)fmt_float(number + negative, negative ? -value : value, prec, *f, 0);
+                break;
+            }
+            default: WPUT('%'); WPUT(*f); continue;
+            }
         }
-        char nb[384];
-        nb[0] = 0;
-        const wchar* ws = NULL;
-        wchar wbuf[2];
-        switch (*f) {
-        case 'd': case 'i': sprintf(nb, "%d", va_arg(ap, int)); break;
-        case 'u':           sprintf(nb, "%u", va_arg(ap, unsigned)); break;
-        case 'x':           sprintf(nb, "%x", va_arg(ap, unsigned)); break;
-        case 'X':           sprintf(nb, "%X", va_arg(ap, unsigned)); break;
-        case 'o':           sprintf(nb, "%o", va_arg(ap, unsigned)); break;
-        case 'p':           sprintf(nb, "%08X", va_arg(ap, unsigned)); break;
-        case 'e': case 'E': case 'f': case 'g': case 'G':
-            fmt_float(nb, va_arg(ap, double), prec < 0 ? 6 : prec, *f, 0);
-            prec = -1;
-            break;
-        case 'c':
-            wbuf[0] = shrt ? (wchar)(unsigned char)va_arg(ap, int) : (wchar)va_arg(ap, int);
-            wbuf[1] = 0;
-            ws = wbuf;
-            break;
-        case 's':
-            if (shrt) { const char* s = va_arg(ap, const char*); sprintf(nb, "%s", s ? s : "(null)"); }
-            else      { ws = va_arg(ap, const wchar*); if (!ws) ws = (const wchar*)L"(null)"; }
-            break;
-        case 'S': { const char* s = va_arg(ap, const char*); sprintf(nb, "%s", s ? s : "(null)"); break; }
-        default:  WPUT('%'); WPUT(*f); continue;
-        }
-        size_t len = ws ? wcslen(ws) : strlen(nb);
-        if (prec >= 0 && (*f == 's' || *f == 'S') && (size_t)prec < len) len = (size_t)prec;
-        if (!left) for (size_t i = len; i < (size_t)width; ++i) WPUT(zero && !ws ? '0' : ' ');
-        for (size_t i = 0; i < len; ++i) WPUT(ws ? ws[i] : (wchar)(unsigned char)nb[i]);
-        if (left) for (size_t i = len; i < (size_t)width; ++i) WPUT(' ');
+        size_t pad = (size_t)width > len ? (size_t)width - len : 0;
+        if (!left && zero && len && !wide && bytes[0] == '-') { WPUT('-'); ++bytes; --len; }
+        if (!left) WPAD(zero ? '0' : ' ', pad);
+        for (size_t i = 0; i < len; ++i) WPUT(wide ? wide[i] : (wchar)(unsigned char)bytes[i]);
+        if (left) WPAD(' ', pad);
     }
     #undef WPUT
-    if (cap) *d = 0;
+    #undef WPAD
+    if (!out) return (int)n;
+    if (options & PRINTF_LEGACY_TERMINATION) {
+        if (n < cap) out[n] = 0;
+        return n > cap ? -1 : (int)n;
+    }
+    if (cap) out[n < cap ? n : cap - 1] = 0;
+    if (!(options & PRINTF_STANDARD_COUNT) && n >= cap) return cap ? -2 : -1;
     return (int)n;
-}
-int __stdio_common_vswprintf(u64 options, wchar* buf, size_t cap, const wchar* fmt, void* loc, va_list ap)
-{
-    (void)loc;
-    if (!fmt) return -1;
-    if (cap == (size_t)-1) return wformat(buf, 0x7FFFFFFF, fmt, ap);
-    int n = wformat(buf, cap, fmt, ap);
-    if (cap && (size_t)n > cap - 1 && !(options & 4)) return -1;
-    return n;
 }
 
 // scanf: the scanner (Src/src_get/scan_num/gh_vscan) and both entry points

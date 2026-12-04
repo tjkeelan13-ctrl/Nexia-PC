@@ -438,6 +438,9 @@ static void gen_digits(double v, int ndig, char* dig, int* exp10)
 }
 static int exp_of(double v) { char d[1]; int e; gen_digits(v, 1, d, &e); return e; }
 
+// Up to 309 integral digits, 300 fractional digits, point and optional sign.
+enum { FMT_FLOAT_BUFFER = 620 };
+
 // One %e/%f/%g conversion of |v| into buf (no sign). Returns the length.
 static int fmt_float(char* buf, double v, int prec, char conv, int flags)
 {
@@ -497,7 +500,7 @@ static int fmt_float(char* buf, double v, int prec, char conv, int flags)
         if (prec || (flags & F_ALT)) buf[n++] = '.';
         for (int i = 0; i < prec; ++i) {
             int pos = nint + i;                       // digit index, negative = leading zero
-            buf[n++] = (pos < 0) ? '0' : dig[pos];
+            buf[n++] = (pos < 0 || pos >= ndig) ? '0' : dig[pos];
         }
     }
     if (strip && prec) { while (buf[n - 1] == '0') --n; if (buf[n - 1] == '.') --n; }
@@ -540,7 +543,7 @@ static int vformat(Out* o, const char* f, va_list ap)
         }
         char conv = *f;
         if (!conv) break;
-        char buf[420]; int n = 0; const char* body = buf;
+        char buf[FMT_FLOAT_BUFFER]; int n = 0; const char* body = buf;
         char sign = 0; const char* prefix = ""; int zeropad_ok = 1;
         switch (conv) {
         case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'p': {
