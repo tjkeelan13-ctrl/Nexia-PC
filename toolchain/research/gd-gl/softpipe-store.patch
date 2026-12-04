@@ -16,3 +16,14 @@
  }
  #endif /* _WIN32 */
  
+--- a/src/gallium/targets/osmesa/meson.build
++++ b/src/gallium/targets/osmesa/meson.build
+@@ -2,7 +2,7 @@
+ # SPDX-License-Identifier: MIT
+ 
+ osmesa_link_with = []
+-osmesa_link_args = []
++osmesa_link_args = ['/APPCONTAINER']
+ osmesa_link_deps = []
+ 
+ if with_shared_glapi

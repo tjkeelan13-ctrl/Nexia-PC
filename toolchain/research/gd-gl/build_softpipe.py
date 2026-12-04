@@ -42,7 +42,7 @@ def build(directory, app):
     # with LLVM disabled. Use its existing generic converter on all proof targets.
     patches = ["softpipe-no-rtasm.patch"]
     if app:
-        patches.append("softpipe-store-dialog.patch")
+        patches.append("softpipe-store.patch")
     for name in patches:
         # The source archive uses LF even when Git checked out our patch with CRLF.
         patch = (ROOT / name).read_text(encoding="utf-8")
