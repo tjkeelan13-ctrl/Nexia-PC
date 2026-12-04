@@ -51,3 +51,10 @@ The next hardware pass can start with the consent buttons in **Headset check**, 
 | In-game overlay | Open and close the panel during gameplay. The controller moves only the focused surface, input returns to the game, and incoming video and game frame times remain usable. Record frame times with sharing both on and off. |
 
 The standalone host can qualify foreground browsing and media. The last two checks require a running guest and an integrated controller guide. A picker showing the standalone host is only a host-window preview.
+
+
+### December 4 Series X follow-up
+
+The player reported that the headset test would no longer start, **Choose screen** showed zero choices, Page options did not respond to the controller, and the official Discord page remained white. The previous public lab, 0.1.7.1, kept a local startup checkpoint and had no report sender. The private Nexia inbox contained no matching reports. Which part of the official page failed on that Xbox is unknown.
+
+The follow-up adds a visible controller pointer, native Page options selection, headset and picker progress, a separate console headset meter and opt-in diagnostic delivery. The receiver uses the existing private Nexia inbox with 72-hour expiry. It accepts only the package version and finite status codes. The signed Windows test and a Series X run qualify different paths. A changing local test pattern, a working input meter and a remotely received game frame are three separate checks. [Controls and report instructions](../../toolchain/research/discord-host/README.md)
