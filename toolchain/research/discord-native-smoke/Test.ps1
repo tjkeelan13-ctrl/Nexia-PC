@@ -132,9 +132,9 @@ try {
         [FixtureCapture]::ClickFixture($handle, [int]($start.X + $start.Width/2), [int]($start.Y + $start.Height/2))
         $deny = Wait-For 'the native microphone consent controls' {
             $found = Find-ByProperty $window $desc $id 'MicrophoneDeny'
-            if ($found) { return $found }
+            if ($found -and !$found.Current.IsOffscreen) { return $found }
             $state = (Get-LocalPage).Text
-            if ($state -match 'No microphone|device not found|device unavailable|not available in this host|could not start|unavailable in this host|permission denied') {
+            if ($state -match 'No microphone|device not found|device unavailable|not available in this host|could not start|unavailable in this host|permission denied|access was denied') {
                 throw 'The clean Windows fixture did not reach the host permission prompt (device, policy or user-gesture path).'
             }
         } 40
@@ -142,7 +142,7 @@ try {
         if (!$allow.Current.IsEnabled -or !$deny.Current.IsEnabled) { throw 'The microphone choices must both be operable.' }
         Invoke-Button $deny
         $null = Wait-For 'the local page to observe the chosen denial' {
-            if ((Get-LocalPage).Text -match 'microphone permission denied') { return $true }
+            if ((Get-LocalPage).Text -match 'microphone (?:permission denied|access was denied)') { return $true }
         } 20
         Write-Host 'PASS: a real local Start action displayed the native Allow once and Deny prompt, and the page observed Deny.'
     }
