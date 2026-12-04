@@ -1,7 +1,7 @@
 <Page x:Class="Nexia.DiscordResearch.MainPage"
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#102337">
-  <Grid Margin="48,28" XYFocusKeyboardNavigation="Enabled">
+  <Grid Margin="48,28" XYFocusKeyboardNavigation="Enabled" PreviewKeyDown="NativeChoiceKeyDown">
     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
     <TextBlock Text="Nexia PC Browser Lab" FontSize="28" FontWeight="SemiBold" />
     <Grid Grid.Row="1">
@@ -23,6 +23,12 @@
           <Button x:Name="SystemBrowser" Content="Open in system browser" Click="OpenDiscordInSystemBrowser" Visibility="Collapsed" />
         </StackPanel>
         <Grid x:Name="Surface" Grid.Row="1" />
+        <Canvas Grid.Row="1" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+          <Grid x:Name="PageCursor" Width="26" Height="26" Visibility="Collapsed">
+            <Ellipse Stroke="Black" StrokeThickness="5" />
+            <Ellipse Stroke="White" StrokeThickness="2" />
+          </Grid>
+        </Canvas>
       </Grid>
       <Grid x:Name="MicrophonePrompt" Visibility="Collapsed" Background="#102337"
             TabFocusNavigation="Cycle" PreviewKeyDown="MicrophoneKeyDown">

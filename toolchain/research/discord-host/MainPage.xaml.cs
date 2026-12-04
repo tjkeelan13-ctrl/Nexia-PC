@@ -34,6 +34,7 @@ namespace Nexia.DiscordResearch
         public MainPage()
         {
             InitializeComponent();
+            InitializeLabControls();
             Notice.Text = PreviousBrowserAttempt();
             Loaded += (s, e) => Discord.Focus(FocusState.Programmatic);
             SystemNavigationManager.GetForCurrentView().BackRequested += SystemBack;
@@ -88,13 +89,12 @@ namespace Nexia.DiscordResearch
             backWasDown = down;
             if (pressed && browser != null)
             {
-                if (HandleMicrophoneBack()) return;
+                if (HandleMicrophoneBack() || HandlePageOptionsBack()) return;
                 backHandledAt = Stopwatch.GetTimestamp();
                 CloseBrowser();
                 return;
             }
-            UpdateMicrophoneCursor();
-            PollDiscordMenu();
+            PollLabControls();
             var active = attempt;
             if (active == null) return;
             if (pendingFailure != null)
@@ -135,7 +135,7 @@ namespace Nexia.DiscordResearch
                 return;
             }
             args.Handled = true;
-            if (!HandleMicrophoneBack()) CloseBrowser();
+            if (!HandleMicrophoneBack() && !HandlePageOptionsBack()) CloseBrowser();
         }
 
         private static string StageName(BrowserStage stage)
@@ -175,6 +175,8 @@ namespace Nexia.DiscordResearch
             attempt = new StartupAttempt();
             currentKind = kind;
             discordOptionsOpen = false;
+            reportedPointer = false;
+            pageOptionsBackAt = -1000;
             discordMenuWasDown = kind == SurfaceKind.Discord && ButtonDown(GamepadButtons.Menu);
             SetDiscordActions(false);
             returnFocus = trigger;
@@ -188,13 +190,9 @@ namespace Nexia.DiscordResearch
                 backPoll.Start();
                 var view = new WebView2();
                 browser = view;
-                if (kind != SurfaceKind.ClearSignIn)
-                {
-                    // Xbox can deliver a real browser click from A when the user
-                    // engages this control. The native hub keeps directional focus.
-                    view.IsFocusEngagementEnabled = true;
-                    view.RequiresPointer = RequiresPointer.WhenEngaged;
-                }
+                // The Page owns the Xbox mouse mode while web content is active.
+                // Keeping engagement off avoids consuming the first real click.
+                view.IsFocusEngagementEnabled = false;
                 var active = attempt;
                 initialized = (sender, args) => OnInitialized(active, args);
                 view.CoreWebView2Initialized += initialized;
@@ -311,7 +309,8 @@ namespace Nexia.DiscordResearch
                 return;
             }
             if (attempt.Stage == BrowserStage.Navigate) Enter(BrowserStage.Ready);
-            Notice.Text = "A to engage the pointer  ·  Left stick to point  ·  A to select  ·  B to return";
+            SetPagePointer(true);
+            Notice.Text = "Left stick to point  ·  A to select  ·  B to return";
             if (microphoneRequest == null) browser.Focus(FocusState.Programmatic);
         }
 
@@ -379,6 +378,7 @@ namespace Nexia.DiscordResearch
             pendingFailure = null;
             pendingHresult = null;
             backPoll.Stop();
+            SetPagePointer(false);
             if (view != null)
             {
                 if (initialized != null) view.CoreWebView2Initialized -= initialized;
