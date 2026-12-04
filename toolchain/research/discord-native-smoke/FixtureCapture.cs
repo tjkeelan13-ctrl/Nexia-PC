@@ -82,6 +82,8 @@ public static class FixtureCapture
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);
     }
 
+    public static IntPtr ForegroundHandle() { return GetForegroundWindow(); }
+
     public static void ScrollLocalFixture(IntPtr window)
     {
         window = GetAncestor(window, 2);

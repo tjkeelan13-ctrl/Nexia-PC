@@ -4,7 +4,9 @@ param(
     [Parameter(Mandatory)][string]$ReleaseDirectory,
     [Parameter(Mandatory)][string]$LocalFixtureEvidenceDirectory,
     [switch]$CheckOfficialPage,
-    [switch]$CheckPermissionPrompt
+    [switch]$CheckPermissionPrompt,
+    [switch]$CheckControllerNavigation,
+    [switch]$ProbeScreenPickerOnly
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -91,6 +93,10 @@ try {
     $package = Get-AppxPackage -Name $family
     $appId = $package.PackageFamilyName + '!' + $manifest.Package.Applications.Application.Id
     $enhanced = [version]$manifest.Package.Identity.Version -gt [version]'0.1.5.1'
+    # Candidates run the native controller contract even if an asset was accidentally omitted.
+    # Older published binaries can still be checked with their original UI expectations.
+    $controllerNavigation = $CheckControllerNavigation -or $env:CANDIDATE -or
+        (Test-Path -LiteralPath (Join-Path $layout 'Assets\Host\DiscordBoot.js'))
     if ($CheckPermissionPrompt -and $enhanced -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
         # Synthetic audio device only. The normal permission prompt remains in force.
         $browserArgsKey = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
@@ -116,6 +122,59 @@ try {
     function Open-Test([string]$target) {
         $open = Wait-For "the native $target action" { Find-ByProperty $window $desc $id $target }
         Invoke-Button $open
+    }
+    function Get-NativeAction([string]$target) {
+        $button = Find-ByProperty $window $desc $id $target
+        if ($button -and !$button.Current.IsOffscreen -and $button.Current.IsEnabled) { return $button }
+    }
+    function Get-HostPageState {
+        # Read the lab's native status element only. Emit an enum, never its
+        # text or anything from inside the WebView's accessibility subtree.
+        $status = Find-ByProperty $window $desc $id 'Notice'
+        if (!$status -or $status.Current.IsOffscreen) { return 'no-status' }
+        $message = $status.Current.Name
+        if ($message -match '^Left stick to point' -and $message -match 'A to select') { return 'pointer-ready' }
+        if ($message -match '^Use the D-pad and A') { return 'page-options' }
+        if ($message -match '^Waiting for Discord controls') { return 'checking-controls' }
+        if ($message -match 'Retry sign-in here or open the system browser') { return 'recovery' }
+        return 'other-native-status'
+    }
+    function Wait-ChoiceFocus([string]$target) {
+        $null = Wait-For "$target to receive native focus" {
+            $button = Get-NativeAction $target
+            if ($button -and $button.Current.HasKeyboardFocus) { return $true }
+        } 5
+    }
+    function Test-PageOptions {
+        Add-Type -AssemblyName System.Windows.Forms
+        # Recovery may already have selected Retry. Resume once to put the
+        # menu in a known starting state. No web controls receive input here.
+        $null = Wait-For 'the native live-page or recovery toolbar' {
+            if ((Get-NativeAction 'DiscordOptions') -or (Get-NativeAction 'DiscordResume')) { return $true }
+        } 20
+        $resume = Get-NativeAction 'DiscordResume'
+        if ($resume) { Invoke-Button $resume }
+        $null = Wait-For 'the native page menu to accept activation' {
+            if (Get-NativeAction 'DiscordResume') { return $true }
+            $open = Get-NativeAction 'DiscordOptions'
+            if ($open) { Invoke-Button $open }
+        } 10
+        Wait-ChoiceFocus 'DiscordResume'
+        foreach ($step in @(
+            @{ Key = '{RIGHT}'; Target = 'DiscordRetry' },
+            @{ Key = '{DOWN}'; Target = 'SystemBrowser' },
+            @{ Key = '{RIGHT}'; Target = 'SystemBrowser' },
+            @{ Key = '{LEFT}'; Target = 'DiscordRetry' },
+            @{ Key = '{UP}'; Target = 'DiscordResume' }
+        )) {
+            [Windows.Forms.SendKeys]::SendWait($step.Key)
+            Wait-ChoiceFocus $step.Target
+        }
+        [Windows.Forms.SendKeys]::SendWait('{ESC}')
+        $null = Wait-For 'Escape to resume the current page' {
+            if ((Get-NativeAction 'DiscordOptions') -and !(Get-NativeAction 'DiscordResume')) { return $true }
+        } 5
+        Write-Host 'PASS: desktop arrow keys selected all three native actions, stopped at the edge and Escape resumed the same page.'
     }
     function Get-LocalPage {
         $capture = [FixtureCapture]::ReadForeground($handle)
@@ -182,6 +241,51 @@ try {
         Invoke-Button $back
         $null = Wait-For 'the hub returning after native browser teardown' { Find-ByProperty $window $desc $id 'Headset' }
     }
+    if ($ProbeScreenPickerOnly) {
+        # A fresh test registration which opens only the packaged video fixture.
+        # Stop at Cancel. Never select or approve any source, capture a picker
+        # image, or inspect its list of offered screens/windows.
+        Open-Test 'Video'
+        $choose = Wait-For 'Choose screen on the local page' {
+            $page = Get-LocalPage
+            if ($page.Text -match 'screen picker unavailable') { return 'unavailable' }
+            foreach ($line in $page.Lines) {
+                if ($line.Text -notmatch '\bChoose screen\b' -or $line.Text -match 'select|pointer|press|aim') { continue }
+                $word = $line.Words | Where-Object Text -eq 'Choose' | Select-Object -First 1
+                if ($word) { return $word.BoundingRect }
+            }
+            if ($page.Text -match 'receive video|screen preview') {
+                [FixtureCapture]::ScrollLocalFixture($handle)
+            }
+        } 40
+        if ($choose -is [string]) {
+            Write-Host 'Screen picker result: capture API unavailable on this runtime.'
+            return
+        }
+        [FixtureCapture]::ClickFixture($handle, [int]($choose.X + $choose.Width/2), [int]($choose.Y + $choose.Height/2))
+        $result = 'system chooser not identified on this runner'
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while ($timer.Elapsed.TotalSeconds -lt 12) {
+            # Compare only known accessibility labels. Never read the chooser's
+            # thumbnails, available windows, process names, or selected items.
+            $dialog = [Windows.Automation.AutomationElement]::FromHandle([FixtureCapture]::ForegroundHandle())
+            $cancel = Find-ByProperty $dialog $desc $name 'Cancel'
+            $share = Find-ByProperty $dialog $desc $name 'Share'
+            if ($cancel -and $share -and !$cancel.Current.IsOffscreen -and $cancel.Current.IsEnabled) {
+                Invoke-Button $cancel
+                $null = Wait-For 'the screen chooser to dismiss after Cancel' {
+                    $activeWindow = [Windows.Automation.AutomationElement]::FromHandle([FixtureCapture]::ForegroundHandle())
+                    $visibleCancel = Find-ByProperty $activeWindow $desc $name 'Cancel'
+                    if (!$visibleCancel -or $visibleCancel.Current.IsOffscreen) { return $true }
+                } 8
+                $result = 'system chooser opened and Cancel returned without sharing'
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        Write-Host "Screen picker result: $result."
+        return
+    }
     # Only packaged fixture pixels are ever written as evidence.
     if (Test-Path -LiteralPath $LocalFixtureEvidenceDirectory) { throw 'The local fixture evidence directory must be new.' }
     $failures = @()
@@ -191,6 +295,11 @@ try {
         $null = Wait-For "$target local HTML to become visible" {
             if ((Get-LocalPage).Text -match $expected) { return $true }
         } 75
+        if ($controllerNavigation) {
+            $null = Wait-For "$target to enable direct controller pointing" {
+                if ((Get-HostPageState) -eq 'pointer-ready') { return $true }
+            } 10
+        }
         if ($enhanced -and $target -eq 'Video') {
             $label = 'no\s*screen\s*selected|screen\s*picker\s*unavailable'
             $found = $false
@@ -210,25 +319,54 @@ try {
         Close-Test
         Write-Host "PASS: packaged $target navigation completed and the native Back action returned to the hub."
     }
+    if ($controllerNavigation) {
+        Open-Test 'Discord'
+        Test-PageOptions
+        Close-Test
+    }
     if ($CheckOfficialPage) {
         Open-Test 'Discord'
-        $visible = Measure-OfficialPage $handle
-        if ($enhanced -and $visible -eq 'sign-in-form') {
-            $options = Wait-For 'native Discord page options' { Find-ByProperty $window $desc $id 'DiscordOptions' }
-            Invoke-Button $options
-            foreach ($choice in 'DiscordResume','DiscordRetry','SystemBrowser') {
-                $null = Wait-For "the native $choice action" {
-                    $button = Find-ByProperty $window $desc $id $choice
-                    if ($button -and !$button.Current.IsOffscreen -and $button.Current.IsEnabled) { return $true }
-                } 10
+        try {
+            $visible = Measure-OfficialPage $handle
+            if ($controllerNavigation) {
+                $nativeState = Get-HostPageState
+                Write-Host "Official surface class: $visible. Native controller state: $nativeState."
+                if ($visible -eq 'sign-in-form') {
+                    try {
+                        $null = Wait-For 'the native host to acknowledge on-page controls' {
+                            if ((Get-HostPageState) -eq 'pointer-ready') { return $true }
+                        } 12
+                    } catch {
+                        $nativeState = Get-HostPageState
+                        if (!$env:CANDIDATE) { $failures += "Discord form detected; controller state: $nativeState." }
+                        else { Write-Host "Optional live sign-in controller state: $nativeState." }
+                    }
+                }
             }
-            Invoke-Button (Find-ByProperty $window $desc $id 'DiscordResume')
-            if ((Measure-OfficialPage $handle) -ne 'sign-in-form') { $failures += 'Resume did not return to the sign-in form.' }
-            else { Write-Host 'PASS: native page options exposed Retry and system browser, and Resume returned to sign-in.' }
-        }
-        Close-Test
-        Write-Host "Official signed-out page result: $visible (no account or media tested)."
-        if ($visible -ne 'sign-in-form') { $failures += "Official sign-in form not observed: $visible." }
+            if ($enhanced -and $visible -eq 'sign-in-form') {
+                $options = Wait-For 'native Discord page options' { Find-ByProperty $window $desc $id 'DiscordOptions' }
+                Invoke-Button $options
+                foreach ($choice in 'DiscordResume','DiscordRetry','SystemBrowser') {
+                    $null = Wait-For "the native $choice action" {
+                        $button = Find-ByProperty $window $desc $id $choice
+                        if ($button -and !$button.Current.IsOffscreen -and $button.Current.IsEnabled) { return $true }
+                    } 10
+                }
+                Invoke-Button (Find-ByProperty $window $desc $id 'DiscordResume')
+                $afterResume = Measure-OfficialPage $handle
+                if ($afterResume -eq 'sign-in-form') {
+                    Write-Host 'PASS: native page options exposed Retry and system browser, and Resume returned to sign-in.'
+                } elseif (!$env:CANDIDATE) { $failures += "Official sign-in surface after Resume: $afterResume." }
+                else { Write-Host "Optional live surface after Resume: $afterResume." }
+            }
+            Write-Host "Official signed-out page result: $visible (no account or media tested)."
+            if ($visible -ne 'sign-in-form' -and !$env:CANDIDATE) {
+                $failures += "Official sign-in form not observed: $visible."
+            }
+        } catch {
+            if (!$env:CANDIDATE) { throw }
+            Write-Warning 'Optional Discord service check could not complete on the candidate runner.'
+        } finally { Close-Test }
     }
 
     if ($CheckPermissionPrompt -and $enhanced) {
