@@ -2,9 +2,16 @@ name: Geometry Dash graphics research
 on:
   push:
     branches: [nexia/research-gd-gl]
+    paths:
+      - '.github/workflows/nexia-gd-gl-proof.yml'
+      - 'toolchain/research/gd-gl/probe.cpp'
+      - 'toolchain/research/gd-gl/triplets/**'
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: gd-gl-proof-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   mesa-desktop-gl:
     runs-on: ubuntu-24.04
@@ -19,6 +26,7 @@ jobs:
           sudo apt-get install -y libegl-dev libgles-dev libopengl-dev libgl1-mesa-dri
           c++ -std=c++17 -O2 -Wall -Wextra -Werror toolchain/research/gd-gl/probe.cpp -lEGL -lOpenGL -o "$RUNNER_TEMP/mesa-gl-probe"
           LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless "$RUNNER_TEMP/mesa-gl-probe" mesa-gl
+          LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless "$RUNNER_TEMP/mesa-gl-probe" mesa-es
   uwp-angle:
     runs-on: windows-2025
     timeout-minutes: 45

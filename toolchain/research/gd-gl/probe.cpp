@@ -3,7 +3,6 @@
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 
-#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -80,17 +79,18 @@ void draw(bool desktopGL) {
 }
 
 int run(const char* mode) {
-    const bool mesa = std::strcmp(mode, "mesa-gl") == 0;
+    const bool desktopGL = std::strcmp(mode, "mesa-gl") == 0;
+    const bool mesa = desktopGL || std::strcmp(mode, "mesa-es") == 0;
     const bool warp = std::strcmp(mode, "angle-warp") == 0;
-    require(mesa || warp || std::strcmp(mode, "angle-vulkan") == 0, "unknown probe backend");
+    require(mesa || warp, "unknown probe backend");
     EGLDisplay display;
     if (mesa) {
         display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     } else {
         // Public EGL_ANGLE_platform_angle enum values. No renderer is installed by the probe.
-        constexpr EGLint platformANGLE = 0x3202, type = 0x3203, d3d11 = 0x3208, vulkan = 0x3450;
+        constexpr EGLint platformANGLE = 0x3202, type = 0x3203, d3d11 = 0x3208;
         constexpr EGLint deviceType = 0x3209, warpDevice = 0x320B;
-        EGLint args[] = {type, warp ? d3d11 : vulkan, warp ? deviceType : EGL_NONE, warpDevice, EGL_NONE};
+        EGLint args[] = {type, d3d11, deviceType, warpDevice, EGL_NONE};
         auto platform = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
         require(platform != nullptr, "EGL_ANGLE_platform_angle");
         display = platform(platformANGLE, EGL_DEFAULT_DISPLAY, args);
@@ -101,20 +101,33 @@ int run(const char* mode) {
         std::printf("Desktop EGL API selection on ANGLE: %s\n", desktop ? "accepted" : "unavailable");
         (void)eglGetError();
     }
-    require(eglBindAPI(mesa ? EGL_OPENGL_API : EGL_OPENGL_ES_API), "bind EGL API");
+    require(eglBindAPI(desktopGL ? EGL_OPENGL_API : EGL_OPENGL_ES_API), "bind EGL API");
     EGLint configAttrs[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
-        mesa ? EGL_OPENGL_BIT : EGL_OPENGL_ES2_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8,
+        desktopGL ? EGL_OPENGL_BIT : EGL_OPENGL_ES2_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8,
         EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
     EGLConfig cfg;
     EGLint count = 0;
     require(eglChooseConfig(display, configAttrs, &cfg, 1, &count) && count == 1, "choose pbuffer config");
-    EGLint ctxAttrs[] = {mesa ? EGL_NONE : EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+    EGLint ctxAttrs[] = {desktopGL ? EGL_NONE : EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
     EGLContext context = eglCreateContext(display, cfg, EGL_NO_CONTEXT, ctxAttrs);
     EGLint surfaceAttrs[] = {EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE};
     EGLSurface surface = eglCreatePbufferSurface(display, cfg, surfaceAttrs);
     require(context != EGL_NO_CONTEXT && surface != EGL_NO_SURFACE &&
             eglMakeCurrent(display, surface, surface, context), "make context current");
-    draw(mesa);
+    const auto version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    require(version != nullptr && (std::strncmp(version, "OpenGL ES ", 10) != 0) == desktopGL, "client API type");
+    if (!desktopGL) {
+        GLuint sample = glCreateShader(GL_VERTEX_SHADER);
+        require(sample != 0, "create desktop shader compatibility check");
+        const char* desktopSource = "#version 110\nattribute vec2 pos; void main(){gl_Position=vec4(pos,0.,1.);}";
+        glShaderSource(sample, 1, &desktopSource, nullptr);
+        glCompileShader(sample);
+        GLint accepted = GL_FALSE;
+        glGetShaderiv(sample, GL_COMPILE_STATUS, &accepted);
+        glDeleteShader(sample);
+        std::printf("GLSL 1.10 vertex shader on ES context: %s\n", accepted ? "accepted" : "rejected");
+    }
+    draw(desktopGL);
     require(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT), "release current context");
     require(eglDestroyContext(display, context) && eglDestroySurface(display, surface) && eglTerminate(display), "release EGL resources");
     std::printf("PASS %s: shader triangle, 240 exact RGBA pixels on 16x16 pbuffer.\n", mode);
@@ -124,7 +137,7 @@ int run(const char* mode) {
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 2, "expected mesa-gl, angle-warp or angle-vulkan");
+        require(argc == 2, "expected mesa-gl, mesa-es or angle-warp");
         return run(argv[1]);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAIL %s (EGL 0x%04x)\n", e.what(), eglGetError());
