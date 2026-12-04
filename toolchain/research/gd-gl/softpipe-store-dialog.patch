@@ -1,0 +1,18 @@
+--- a/src/util/u_debug.c
++++ b/src/util/u_debug.c
+@@ -84,6 +84,7 @@
+     * typically the case when running tests in an automated fashion) we disable
+     * CRT message boxes too.
+     */
++#if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
+    UINT uMode = SetErrorMode(0);
+    SetErrorMode(uMode);
+ #ifndef _GAMING_XBOX
+@@ -100,6 +101,7 @@
+ #endif
+    }
+ #endif /* _GAMING_XBOX */
++#endif /* WINAPI_PARTITION_DESKTOP */
+ }
+ #endif /* _WIN32 */
+ 

@@ -39,18 +39,22 @@ def build(directory, app):
              "-Dxmlconfig=disabled", "-Dshader-cache=disabled", "-Dzstd=disabled", "-Dzlib=disabled",
              "-Dlibunwind=disabled", "-Dbuild-tests=false"]
     if app:
+        # UWP has no process-wide desktop error dialogs to disable.
+        run("git", "apply", ROOT/"softpipe-store-dialog.patch", cwd=src)
         flags.extend(["-Dc_args=/DWINAPI_FAMILY=WINAPI_FAMILY_APP",
                       "-Dcpp_args=/DWINAPI_FAMILY=WINAPI_FAMILY_APP",
                       "-Dc_link_args=windowsapp.lib", "-Dcpp_link_args=windowsapp.lib"])
     run("meson", "setup", out, src, "--wrap-mode=nodownload", "--buildtype=release", *flags)
-    run("meson", "compile", "-C", out, "-j", "4", "osmesa" if os.name == "nt" else "OSMesa")
+    # Collect independent source compatibility errors in one Store qualification.
+    keep_going = ["--ninja-args=-k0"] if app else []
+    run("meson", "compile", "-C", out, "-j", "4", *keep_going, "osmesa" if os.name == "nt" else "OSMesa")
     target = out / "src/gallium/targets/osmesa"
     if os.name == "nt":
         lib = next(target.glob("*.lib"))
         appdir = directory / "app"
         appdir.mkdir()
         shutil.copy2(next(target.glob("*.dll")), appdir)
-        flags = ["/nologo", "/std:c++17", "/EHsc", f"/I{src/'include'}", "/MD", ROOT/"osmesa_probe.cpp", lib]
+        flags = ["/nologo", "/std:c++20", "/EHsc", f"/I{src/'include'}", "/MD", ROOT/"osmesa_probe.cpp", lib]
         if app:
             run("cl", *flags, "/DWINAPI_FAMILY=WINAPI_FAMILY_APP", "/DNEXIA_UWP_GL_PROBE",
                 ROOT/"softpipe_app.cpp", f"/Fe:{appdir/'probe.exe'}", "/link", "/APPCONTAINER",

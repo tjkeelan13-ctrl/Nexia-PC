@@ -1,9 +1,9 @@
 // Only the isolated Windows test runner registers this app. It stores one
 // fixed diagnostic result in its own local data, then exits.
-#include <winrt/Windows.ApplicationModel.Activation.h>
-#include <winrt/Windows.ApplicationModel.Core.h>
-#include <winrt/Windows.Storage.h>
-#include <winrt/Windows.UI.Core.h>
+#include <winrt/windows.applicationmodel.activation.h>
+#include <winrt/windows.applicationmodel.core.h>
+#include <winrt/windows.storage.h>
+#include <winrt/windows.ui.core.h>
 #include <windows.h>
 #include <cstdio>
 #include <string>
@@ -12,7 +12,7 @@ const char* softwareFrame();
 
 namespace app = winrt::Windows::ApplicationModel::Core;
 namespace ui = winrt::Windows::UI::Core;
-struct View : winrt::implements<View, app::IFrameworkView, app::IFrameworkViewSource> {
+struct View : winrt::implements<View, app::IFrameworkViewSource, app::IFrameworkView> {
     app::IFrameworkView CreateView() { return *this; }
     void Initialize(app::CoreApplicationView const& view) {
         view.Activated([](auto const&, auto const&) { ui::CoreWindow::GetForCurrentThread().Activate(); });
