@@ -40,9 +40,9 @@ jobs:
           $winUI = "$dir\Microsoft.UI.Xaml.2.8.x64.appx"
           Invoke-WebRequest 'https://github.com/microsoft/microsoft-ui-xaml/releases/download/v2.8.6/Microsoft.UI.Xaml.2.8.x64.appx' -OutFile $winUI
           if ((Get-FileHash $winUI -Algorithm SHA256).Hash -ne '249d2afb41cc009494841372bd6dd2df46f87386d535ddf8d9f32c97226d2e46') { throw 'Unexpected WinUI dependency.' }
-      - name: Exercise native navigation, capture local fixtures, then check official navigation
+      - name: Verify packaged screens, Discord sign-in controls and the local microphone prompt
         shell: powershell
-        run: .\toolchain\research\discord-native-smoke\Test.ps1 -ReleaseDirectory "$env:RUNNER_TEMP\research-input" -LocalFixtureEvidenceDirectory "$env:RUNNER_TEMP\research-local-fixtures" -CheckOfficialPage
+        run: .\toolchain\research\discord-native-smoke\Test.ps1 -ReleaseDirectory "$env:RUNNER_TEMP\research-input" -LocalFixtureEvidenceDirectory "$env:RUNNER_TEMP\research-local-fixtures" -CheckOfficialPage -CheckPermissionPrompt
       - name: Save local fixture evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

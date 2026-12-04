@@ -45,6 +45,6 @@ function Measure-OfficialPage([IntPtr]$handle) {
             $last = if ([FixtureCapture]::LooksWhite($image)) { 'white-surface' } else { 'unrecognized-surface' }
         } finally { $image.Dispose() }
         Start-Sleep -Seconds 2
-    } while ($timer.ElapsedMilliseconds -lt 25000)
+    } while ($timer.ElapsedMilliseconds -lt 70000)
     $last
 }

@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$ReleaseDirectory,
     [Parameter(Mandatory)][string]$LocalFixtureEvidenceDirectory,
-    [switch]$CheckOfficialPage
+    [switch]$CheckOfficialPage,
+    [switch]$CheckPermissionPrompt
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -89,6 +90,17 @@ try {
     $installed = $true
     $package = Get-AppxPackage -Name $family
     $appId = $package.PackageFamilyName + '!' + $manifest.Package.Applications.Application.Id
+    $enhanced = [version]$manifest.Package.Identity.Version -gt [version]'0.1.5.1'
+    if ($CheckPermissionPrompt -and $enhanced -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+        # Synthetic audio device only. The normal permission prompt remains in force.
+        $browserArgsKey = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+        New-Item -Path $browserArgsKey -Force | Out-Null
+        $argumentName = $manifest.Package.Applications.Application.Executable
+        $previousArgs = (Get-Item $browserArgsKey).GetValue($argumentName)
+        if ($null -ne $previousArgs) { throw 'A browser test policy for this disposable app already exists.' }
+        New-ItemProperty -Path $browserArgsKey -Name $argumentName -PropertyType String -Value '--use-fake-device-for-media-stream' | Out-Null
+        $installedAudioPolicy = $true
+    }
     $hostPid = [NativeBrowserActivation]::Launch($appId)
     Write-Host "Native research host activated (PID $hostPid)."
 
@@ -98,19 +110,41 @@ try {
     $children = [Windows.Automation.TreeScope]::Children
     $desc = [Windows.Automation.TreeScope]::Descendants
     $window = Wait-For 'the Browser Lab window' { Find-ByProperty $root $children $name 'Nexia PC Browser Lab' }
-    function Open-Test([string]$target, [string]$successPattern) {
+    $handle = [IntPtr]$window.Current.NativeWindowHandle
+    function Open-Test([string]$target) {
         $open = Wait-For "the native $target action" { Find-ByProperty $window $desc $id $target }
         Invoke-Button $open
-        $null = Wait-For "$target navigation to complete" {
-            $notice = Find-ByProperty $window $desc $id 'Notice'
-            if ($notice) {
-                $status = $notice.Current.Name
-                if ($status -like $successPattern) { return $true }
-                if ($status -like '*select a test to retry*' -or $status -like 'Page load failed*') {
-                    throw "$target failed navigation. Native status: $status"
-                }
+    }
+    function Get-LocalPage {
+        $capture = [FixtureCapture]::ReadForeground($handle)
+        try { Read-WindowText $capture } finally { $capture.Dispose() }
+    }
+    function Test-MicrophonePrompt {
+        $start = Wait-For 'the local microphone Start button' {
+            $page = Get-LocalPage
+            foreach ($line in $page.Lines) {
+                # Exclude "Select Start, then speak ..." and other instructions.
+                if ($line.Text -notmatch '^Start(?:\s+Stop)?$') { continue }
+                $word = $line.Words | Where-Object Text -eq 'Start' | Select-Object -First 1
+                if ($word) { return $word.BoundingRect }
             }
-        } 90
+        } 20
+        [FixtureCapture]::ClickFixture($handle, [int]($start.X + $start.Width/2), [int]($start.Y + $start.Height/2))
+        $deny = Wait-For 'the native microphone consent controls' {
+            $found = Find-ByProperty $window $desc $id 'MicrophoneDeny'
+            if ($found) { return $found }
+            $state = (Get-LocalPage).Text
+            if ($state -match 'No microphone|device not found|device unavailable|not available in this host|could not start|unavailable in this host|permission denied') {
+                throw 'The clean Windows fixture did not reach the host permission prompt (device, policy or user-gesture path).'
+            }
+        } 40
+        $allow = Wait-For 'the separate allow-once choice' { Find-ByProperty $window $desc $id 'MicrophoneAllow' }
+        if (!$allow.Current.IsEnabled -or !$deny.Current.IsEnabled) { throw 'The microphone choices must both be operable.' }
+        Invoke-Button $deny
+        $null = Wait-For 'the local page to observe the chosen denial' {
+            if ((Get-LocalPage).Text -match 'microphone permission denied') { return $true }
+        } 20
+        Write-Host 'PASS: a real local Start action displayed the native Allow once and Deny prompt, and the page observed Deny.'
     }
     function Close-Test {
         $back = Wait-For 'the native return action' { Find-ByProperty $window $desc $id 'Back' }
@@ -120,21 +154,39 @@ try {
     # Only packaged fixture pixels are ever written as evidence.
     if (Test-Path -LiteralPath $LocalFixtureEvidenceDirectory) { throw 'The local fixture evidence directory must be new.' }
     foreach ($target in 'Headset','Video') {
-        Open-Test $target 'Press B to return to tests and close this session.'
-        Start-Sleep -Seconds 2
-        [FixtureCapture]::Save([IntPtr]$window.Current.NativeWindowHandle, $LocalFixtureEvidenceDirectory, $target)
+        Open-Test $target
+        $expected = if ($target -eq 'Headset') { 'microphone level|browser capabilities' } else { 'receive video|screen preview' }
+        $null = Wait-For "$target local HTML to become visible" {
+            if ((Get-LocalPage).Text -match $expected) { return $true }
+        } 75
+        [FixtureCapture]::Save($handle, $LocalFixtureEvidenceDirectory, $target)
+        if ($enhanced -and $target -eq 'Video') {
+            $null = Wait-For 'the screen preview selection or availability message' {
+                if ((Get-LocalPage).Text -match 'no screen selected|screen picker unavailable') { return $true }
+            } 20
+            Write-Host 'PASS: a visible screen preview message identifies the idle or unavailable picker.'
+        }
         Close-Test
         Write-Host "PASS: packaged $target navigation completed and the native Back action returned to the hub."
     }
+    $failures = @()
     if ($CheckOfficialPage) {
-        Open-Test 'Discord' 'A to engage the page*'
-        $visible = Measure-OfficialPage ([IntPtr]$window.Current.NativeWindowHandle)
+        Open-Test 'Discord'
+        $visible = Measure-OfficialPage $handle
         Close-Test
         Write-Host "Official signed-out page result: $visible (no account or media tested)."
-        if ($visible -ne 'sign-in-form') { throw "Official sign-in form not observed: $visible." }
+        if ($visible -ne 'sign-in-form') { $failures += "Official sign-in form not observed: $visible." }
     }
 
+    if ($CheckPermissionPrompt -and $enhanced) {
+        Open-Test 'Headset'
+        try { Test-MicrophonePrompt }
+        catch { $failures += $_.Exception.Message }
+    }
+    if ($failures.Count -gt 0) { throw ($failures -join ' ') }
+
 } finally {
+    if ($installedAudioPolicy) { Remove-ItemProperty -Path $browserArgsKey -Name $argumentName }
     if ($installed) { Get-AppxPackage -Name $family | Remove-AppxPackage }
     if (Test-Path -LiteralPath $layout) { Remove-Item -LiteralPath $layout -Recurse -Force }
 }
