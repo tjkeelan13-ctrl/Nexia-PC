@@ -63,9 +63,17 @@ def run():
             # Test-only observers retain synthetic tracks to verify their real state.
             page.evaluate("""() => {
                 window.tracks = []; window.mics = 0; window.outputs = 0; window.hold = false;
+                // Observe ordering at the actual DOM entry point. A platform
+                // dialog can be open long after the original gesture expires.
+                window.activationPath = [];
+                const resumeAudio = AudioContext.prototype.resume;
+                AudioContext.prototype.resume = function() {
+                    activationPath.push(navigator.userActivation.isActive ? 'resume-active' : 'resume-inactive');
+                    return resumeAudio.call(this);
+                };
                 const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
                 navigator.mediaDevices.getUserMedia = async options => {
-                    mics++; const stream = await get(options); tracks.push(...stream.getTracks());
+                    activationPath.push('request'); mics++; const stream = await get(options); tracks.push(...stream.getTracks());
                     if (hold) await new Promise(resolve => window.releaseMic = resolve);
                     return stream;
                 };
@@ -94,6 +102,7 @@ def run():
             page.keyboard.press("Enter")
             expect(page.locator("#status")).to_contain_text("Listening")
             wait_for("document.getElementById('level').value > 0")
+            assert page.evaluate("activationPath.join(',') === 'resume-active,request'")
             if os.environ.get("PROBE_SCREENSHOT"):
                 page.screenshot(path=os.environ["PROBE_SCREENSHOT"], animations="disabled")
             page.keyboard.press("Escape")

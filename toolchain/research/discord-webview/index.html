@@ -90,6 +90,11 @@ async function start(event) {
       stop('The browser returned no microphone within 30 seconds. Dismiss any open prompt and try again, or select Test headset on console.', 'timeout');
   }, 30000);
   try {
+    // A permission sheet can outlive transient user activation. Start the
+    // empty Web Audio graph from the original button press. It has no input
+    // until Windows approves the request and the stream is still current.
+    current.audio = new Audio();
+    const graphReady = current.audio.resume().then(() => true, () => false);
     const stream = await navigator.mediaDevices.getUserMedia({audio: true, video: false});
     if (current !== session) { stream.getTracks().forEach(t => t.stop()); return; }
     clearTimeout(current.deadline);
@@ -98,7 +103,6 @@ async function start(event) {
     const track = stream.getAudioTracks()[0];
     if (!track || track.readyState === 'ended') { stop('Microphone disconnected.', 'no_device'); return; }
     track.addEventListener('ended', () => { if (current === session) stop('Microphone disconnected.', 'no_device'); }, {once: true});
-    current.audio = new Audio();
     current.source = current.audio.createMediaStreamSource(stream);
     current.analyser = current.audio.createAnalyser();
     current.analyser.fftSize = 1024;
@@ -109,9 +113,9 @@ async function start(event) {
       if (current === session)
         stop('Microphone access was granted, but the audio meter did not start within 8 seconds. Try Test headset on console.', 'resume_timeout');
     }, 8000);
-    await current.audio.resume();
+    const resumed = await graphReady;
     if (current === session) {
-      if (current.audio.state !== 'running') { stop('The audio meter stayed suspended.', 'resume_timeout'); return; }
+      if (!resumed || current.audio.state !== 'running') { stop('The audio meter stayed suspended.', 'resume_timeout'); return; }
       clearTimeout(current.deadline);
       show('listening', 'Listening to the default microphone.');
     }
