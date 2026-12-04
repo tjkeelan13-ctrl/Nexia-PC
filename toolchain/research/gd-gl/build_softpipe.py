@@ -74,6 +74,7 @@ def build(directory, app):
             run("cl", "/nologo", "/std:c++20", "/EHsc", ROOT/"d3d11_upload_probe.cpp",
                 f"/Fe:{upload}", "/link", "d3d11.lib", cwd=directory)
             run(upload, frame, cwd=appdir)
+            run(sys.executable, ROOT/'wgl/test_core_exports.py', src, appdir)
     else:
         run("c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{src/'include'}",
             ROOT/"osmesa_probe.cpp", f"-L{target}", "-lOSMesa", f"-Wl,-rpath,{target}", "-o", directory/"probe")
