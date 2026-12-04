@@ -43,7 +43,10 @@ static std::vector<unsigned> rawDown;
 static void KM_Push(UINT msg,WPARAM vk,LPARAM) { events.push_back({msg,UINT(vk)}); }
 static void PushRawKeyboard(USHORT vk,USHORT,bool down,bool) { if (down) rawDown.push_back(vk); }
 static int mouse=0,wheel=0,lookX=0;
-static void ApplyMouseSample(unsigned buttons,short dx,short,short scroll) { mouse=buttons; wheel+=scroll; lookX+=dx; }
+static bool wrapMenuX=false;
+static void ApplyMouseSample(unsigned buttons,short dx,short,short scroll,bool wrap=false) {
+    wrapMenuX=wrap; mouse=buttons; wheel+=scroll; lookX+=dx;
+}
 #include "gh_input.h"
 
 static void launch(GhTitle& title) {
@@ -85,6 +88,17 @@ int wmain(int argc,wchar_t** argv)
     tick(); tick(0,255);
     assert(g_vkDown['K'] && !g_vkDown['J']); tick();
 
+    // A manual pointer in a reported Half-Life menu can route around Keyboard;
+    // neither native arrow selection nor the returning gameplay camera wraps.
+    g_guestCursorReported=true;
+    tick(); tick(XINPUT_GAMEPAD_DPAD_LEFT); assert(g_vkDown[VK_LEFT]);
+    tick(); tick(XINPUT_GAMEPAD_DPAD_RIGHT); assert(g_vkDown[VK_RIGHT]);
+    tick(); tick(XINPUT_GAMEPAD_RIGHT_THUMB); tick(0,0,0,24000);
+    assert(wrapMenuX && g_kmPadPointer);
+    g_guestCursorCount=-1;
+    tick(0,0,0,24000); assert(!wrapMenuX);
+    lookX=0;
+
     launch(gmod); tick(); wheel=0;
     tick(XINPUT_GAMEPAD_LEFT_SHOULDER); tick(XINPUT_GAMEPAD_LEFT_SHOULDER); assert(wheel==120);
     tick(); tick(XINPUT_GAMEPAD_RIGHT_SHOULDER); assert(wheel==0); tick();
@@ -103,7 +117,7 @@ int wmain(int argc,wchar_t** argv)
     assert(events.size()==2 && events[0].vk==VK_SHIFT && events[1].vk==VK_TAB);
     tick(); assert(!g_vkDown[VK_SHIFT] && !g_vkDown[VK_TAB]);
     tick(XINPUT_GAMEPAD_RIGHT_THUMB); assert(!g_vkDown[VK_CONTROL] && g_kmPadPointer);
-    tick(); tick(XINPUT_GAMEPAD_A); assert(mouse==1 && !g_vkDown[VK_RETURN]);
+    tick(); tick(XINPUT_GAMEPAD_A); assert(mouse==1 && !g_vkDown[VK_RETURN] && !wrapMenuX);
     tick(XINPUT_GAMEPAD_DPAD_LEFT); assert(!mouse && !g_kmPadPointer && g_vkDown[VK_LEFT]);
     tick(); g_guestCursorNull=true; tick(); assert(!g_inputMenuFocus.active);
     // Movement and camera sweeps in opposite directions must stay independent.
@@ -135,6 +149,10 @@ int wmain(int argc,wchar_t** argv)
     launch(hl); assert(!g_kmRemapOn && g_inputPlayer==1);
     assert(first.Store("title-default",true));
     launch(hl); assert(g_kmRemapOn && !strcmp(g_ghProf.id,"builtin-goldsrc"));
+    // The guide tunes the active player's look speed without touching valve/config.cfg.
+    GhInputSetSens(150);
+    assert(g_ghProf.sens==150 && !GhInputIsBuiltinId(g_ghProf.id));
+    launch(hl); assert(g_ghProf.sens==150 && g_ghProf.bind[GH_SRC_RT].kind==GH_TGT_GAME_JUMP);
     launch(hl2); assert(!GhInputFilterMerged()); assert(!strcmp(g_ghProf.id,"builtin-wasd") && g_ghProf.lookDead==-1);
     puts("Windows title preset, profile precedence, live config refresh, raw keys, controller masks and wheel integration passed");
 }

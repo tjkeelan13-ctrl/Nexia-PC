@@ -157,6 +157,18 @@ constexpr int16_t WheelDelta(int16_t ticks)
     return int16_t(std::clamp(int(ticks)*WheelStep,-32768,32767));
 }
 
+// A menu pointer can cross a screen edge in one move. Keep the guest's
+// previous clamped coordinates for normal input and for slider drags.
+inline int PointerX(int origin, int dx, int width, bool wrap)
+{
+    if (width <= 0) return 0;
+    if (!wrap) return int(std::clamp<int64_t>(int64_t(origin) + dx, 0, width));
+    // Legacy clamping permits x == width. Start within the last visible pixel.
+    const int64_t next = int64_t(std::clamp(origin, 0, width - 1)) + dx;
+    const int x = int(next % width);
+    return x < 0 ? x + width : x;
+}
+
 struct Delta { int x{}, y{}; };
 class StickPointer {
 public:

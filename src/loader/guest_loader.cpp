@@ -38872,18 +38872,19 @@ static unsigned             g_kmNetEvents = 0;
 // (magic 0x5A packet: buttons bit0 L / bit1 R / bit2 M, int16 dx/dy/wheel).
 // NetMouseThread and the controller remap both call this; do not fork a
 // second injection path.
-static void ApplyMouseSample(unsigned buttons, short dx, short dy, short wheel)
+static void ApplyMouseSample(unsigned buttons, short dx, short dy, short wheel, bool wrapMenuX = false)
 {
     bool L = (buttons & 1) != 0, R = (buttons & 2) != 0, M = (buttons & 4) != 0;
     int btn = (L?1:0)|(R?2:0)|(M?4:0), prev; LONG x, y;
     {
         std::lock_guard<std::mutex> lk(g_kmMutex);
-        g_kmCurX += dx; g_kmCurY += dy;
-        if (g_kmCurX < 0) g_kmCurX = 0; if (g_kmCurX > (LONG)g_winW) g_kmCurX = (LONG)g_winW;
+        prev = g_kmPrevButtons;
+        g_kmCurX = ghcontrols::PointerX(g_kmCurX, dx, (int)g_winW, wrapMenuX && !btn && !prev);
+        g_kmCurY += dy;
         if (g_kmCurY < 0) g_kmCurY = 0; if (g_kmCurY > (LONG)g_winH) g_kmCurY = (LONG)g_winH;
         x = g_kmCurX; y = g_kmCurY;
         g_vkDown[VK_LBUTTON] = L; g_vkDown[VK_RBUTTON] = R; g_vkDown[VK_MBUTTON] = M;
-        prev = g_kmPrevButtons; g_kmPrevButtons = btn;
+        g_kmPrevButtons = btn;
         g_kmActive = true; ++g_kmNetEvents;
     }
     WPARAM mk = (L?MK_LBUTTON:0)|(R?MK_RBUTTON:0)|(M?MK_MBUTTON:0);

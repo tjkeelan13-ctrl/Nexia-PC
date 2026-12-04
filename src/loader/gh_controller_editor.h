@@ -193,7 +193,7 @@ static bool LuiTuneController(LuiBindingContext& context, GhInputProfile& profil
     for (;;) {
         const int percent = (profile.dead*100+16383)/32767;
         chosen = LuiBindingChoice(context,L"Stick and menu settings",L"Use the D-pad or left stick in menus. Click the right stick for the pointer.",{
-            {L"Pointer sensitivity",std::to_wstring(profile.sens)+L"%"},
+            {L"Look / pointer speed",std::to_wstring(profile.sens)+L"%"},
             {L"Movement deadzone",std::to_wstring(percent)+L"%"},
             {L"Invert vertical pointer",profile.invertY ? L"On" : L"Off"},
             {L"Controller menu focus",profile.menuNavigation ? L"On" : L"Off"},
@@ -209,7 +209,7 @@ static bool LuiTuneController(LuiBindingContext& context, GhInputProfile& profil
             std::vector<LuiBindingRow> values;
             if (chosen==5) values.push_back({L"Same as movement",L""});
             for (int i=start;i<=end;i+=step) values.push_back({std::to_wstring(i)+L"%",L""});
-            const int i = LuiBindingChoice(context,chosen==0 ? L"Pointer sensitivity" : chosen==5 ? L"Right-stick look deadzone" : L"Movement deadzone",
+            const int i = LuiBindingChoice(context,chosen==0 ? L"Look / pointer speed" : chosen==5 ? L"Right-stick look deadzone" : L"Movement deadzone",
                 chosen==0 ? L"100% is the default speed." : L"Lower values respond to smaller movements.",values,
                 chosen==5 ? (profile.lookDead<0 ? 0 : 1+(profile.lookDead*100/32767+step/2)/step) :
                 ((chosen==0 ? profile.sens : percent)-start+step/2)/step);

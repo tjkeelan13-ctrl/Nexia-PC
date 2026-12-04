@@ -7917,7 +7917,7 @@ static void OverlayRefreshLayRows()
 static void OverlayRefreshOptRows()
 {
     wchar_t a[80], b[80], c[80];
-    swprintf(a, 80, L"Mouse speed          %d", g_ghProf.sens);
+    swprintf(a, 80, L"Look / pointer speed   %d%%", g_ghProf.sens);
     swprintf(b, 80, L"Invert look Y        %s", g_ghProf.invertY ? L"ON" : L"OFF");
     swprintf(c, 80, L"Stick deadzone       %d", g_ghProf.dead);
     const wchar_t* labs[3] = { a, b, c };

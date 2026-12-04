@@ -109,19 +109,26 @@ static void TestProfileScopes()
 
 static void TestPointer()
 {
+    // Menu wrapping lands directly at the opposite edge, retaining overshoot.
+    assert(PointerX(1, -2, 640, true)==639);
+    assert(PointerX(637, 5, 640, true)==2);
+    assert(PointerX(640, -1, 640, true)==638);
+    assert(PointerX(1, -2, 640, false)==0 && PointerX(639, 5, 640, false)==640);
+    assert(PointerX(3, -2000, 5, true)==3 && PointerX(0, 10, 0, true)==0);
     StickPointer pointer;
     assert(pointer.Poll(3000,3000,4500,100,16).x==0);
     int near=0;
     for (int i=0;i<100;++i) near+=pointer.Poll(5000,0,4500,100,10).x;
     assert(near>=5 && near<=7);
-    auto distance=[](unsigned period) {
+    auto distance=[](unsigned period, int sensitivity=100) {
         StickPointer p;
         int sum=0;
-        for (unsigned t=0;t<1000;t+=period) sum+=p.Poll(32767,0,4500,100,period).x;
+        for (unsigned t=0;t<1000;t+=period) sum+=p.Poll(32767,0,4500,sensitivity,period).x;
         return sum;
     };
     assert(distance(5)==distance(10));
     assert(distance(10)==distance(20) && distance(20)==1400);
+    assert(distance(10,150)==2100 && distance(10,50)==700);
     pointer.Reset();
     auto slow=pointer.Poll(-32768,-32768,4500,200,10000);
     assert(slow.x==slow.y && slow.x<0 && slow.x>=-90);

@@ -142,7 +142,7 @@ inline void GhUiGuideInputHub(int selected, bool showRoster)
     constexpr float rowH = 72.f;
     GhUiGuideRow(148.f, rowH, selected == 0, L"Profiles");
     GhUiGuideRow(228.f, rowH, selected == 1, L"Layout");
-    GhUiGuideRow(308.f, rowH, selected == 2, L"Options");
+    GhUiGuideRow(308.f, rowH, selected == 2, L"Sensitivity & options");
     if (showRoster) {
         const wchar_t* text = GhUiGuideNexia() ? L"Hold Menu. D-pad left assigns P1, right assigns P2."
             : L"Hold Menu and press D-pad left for Player 1 or right for Player 2.";

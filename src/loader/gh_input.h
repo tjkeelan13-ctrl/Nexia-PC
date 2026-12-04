@@ -949,8 +949,13 @@ static void GhInputApply()
         else if (g_synVk[vk]) GhInputSetSynKey(vk, false);
     }
 
-    if (wantMouse || g_synMouse || mouse || dx || dy || wheel)
-        ApplyMouseSample(mouse, dx, dy, wheel);
+    if (wantMouse || g_synMouse || mouse || dx || dy || wheel) {
+        // Only the Half-Life menu's explicit R3 pointer wraps. Its controller
+        // look, normal focus navigation and physical mouse keep their routes.
+        const bool wrapMenuX = g_inputMenuFocus.visible && !menuFocus && g_classicTitleActive &&
+            g_title && g_title->steamAppId == 70;
+        ApplyMouseSample(mouse, dx, dy, wheel, wrapMenuX);
+    }
     g_synMouse = mouse;
 }
 
