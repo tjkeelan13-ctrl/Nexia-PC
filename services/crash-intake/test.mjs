@@ -112,6 +112,33 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
     for (const sample of [{...moduleFault,reason:'access_read'}, {...moduleFault,events:[{launcherSite:0}]},
       {...moduleFault,events:[{launcherSite:'file-name'}]}, {...moduleFault,events:[{launcherSite:42,path:'unknown'}]},
       {...moduleFault,events:[{launcherSite:5},{launcherSite:23}]}]) assert.equal(validReport(sample),false);
+    const unresolved = {...r, title:'garrys-mod', architecture:'x64', outcome:'error_exit',
+      reason:'none', phase:'frame_presented', exitCode:1, exceptionCode:null, missingApi:true,
+      events:['entry_called', {sdkImport:65535}, 'guest_exit']};
+    assert.equal(await call('v1/crashes','POST',unresolved),201);
+    assert.deepEqual(run([['SELECT events FROM reports',[]]])[0].rows, [[JSON.stringify(unresolved.events)]]);
+    run([['DELETE FROM reports',[]]]);
+    assert.equal(validReport({...unresolved, phase:'guest_execution', events:[{sdkImport:1}]}),true);
+    assert.equal(validReport({...unresolved, events:Array(15).fill('guest_read').concat({sdkImport:1})}),true);
+    for (const events of [[{sdkImport:1},{launcherSite:42}], [{launcherSite:42},{sdkImport:1}]]) {
+      assert.equal(validReport({...moduleFault,missingApi:true,events}),true);
+      assert.equal(validReport({...unresolved,events}),false);
+    }
+    for (const events of [[{sdkImport:1},{sdkImport:2}], [{sdkImport:1,path:'local'}], [{symbol:'private'}],
+        [{sdkImport:1,launcherSite:2}], [{sdkImport:'private.dll!name'}], [{sdkImport:'1'}],
+        [{sdkImport:0}], [{sdkImport:-1}], [{sdkImport:65536}], [{sdkImport:1.5}], [null],
+        Array(16).fill('guest_read').concat({sdkImport:1})]) {
+      assert.equal(validReport({...unresolved,events}),false);
+    }
+    for (const overrides of [{architecture:'x86_native'}, {phase:'mapping_image'}, {phase:'starting'},
+        {missingApi:false}, {missingApi:1}]) assert.equal(validReport({...unresolved,...overrides}),false);
+    const aborted = {...r, title:'half-life', architecture:'x86_native', outcome:'error_exit', reason:'none',
+      exitCode:3, exceptionCode:null, events:['x86_begin','x86_crt_abort','x86_returned']};
+    assert.equal(validReport(aborted),true);
+    assert.equal(validReport({...aborted,phase:'frame_presented'}),true);
+    for (const override of [{phase:'mapping_image'}, {architecture:'x64'}, {architecture:'x86_interpreter'},
+        {outcome:'crash'}, {exitCode:1}, {exceptionCode:0xc0000005}, {missingApi:true},
+        {events:['x86_crt_abort','x86_crt_abort']}]) assert.equal(validReport({...aborted,...override}),false);
     const first = await send(logged);
     assert.equal(first.status,201);
     assert.equal(first.headers.get('X-Nexia-Receipt'),id);

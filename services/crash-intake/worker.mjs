@@ -53,20 +53,35 @@ function validVersion(value) {
 function validEvents(events, report) {
   if (!Array.isArray(events) || !events.length || events.length > 16) return false;
   let hasSite = false;
+  let hasSdkImport = false;
+  const afterEntry = report.phase === 'guest_execution' || report.phase === 'frame_presented';
   for (const event of events) {
     if (logEvents.has(event)) continue;
-    if (event === 'window_class_registered' || event === 'window_handle_returned') {
-      if (events.indexOf(event) !== events.lastIndexOf(event) ||
-          report.title !== 'geometry-dash' || report.architecture !== 'x64' ||
-          (report.phase !== 'guest_execution' && report.phase !== 'frame_presented')) return false;
+    if (event === 'x86_crt_abort') {
+      if (events.indexOf(event) !== events.lastIndexOf(event) || report.architecture !== 'x86_native' ||
+          !afterEntry || report.outcome !== 'error_exit' || report.exitCode !== 3 ||
+          report.exceptionCode !== null || report.missingApi !== false) return false;
       continue;
     }
-    if (hasSite || !event || typeof event !== 'object' || Array.isArray(event) ||
-        Object.keys(event).length !== 1 || !Object.hasOwn(event, 'launcherSite') ||
-        !Number.isInteger(event.launcherSite) || event.launcherSite < 1 || event.launcherSite > 65535 ||
-        report.architecture !== 'x64' || report.outcome !== 'crash' || typeof report.reason !== 'string' ||
-        !report.reason.startsWith('read_launcher')) return false;
-    hasSite = true;
+    if (event === 'window_class_registered' || event === 'window_handle_returned') {
+      if (events.indexOf(event) !== events.lastIndexOf(event) ||
+          report.title !== 'geometry-dash' || report.architecture !== 'x64' || !afterEntry) return false;
+      continue;
+    }
+    if (!event || typeof event !== 'object' || Array.isArray(event) || report.architecture !== 'x64') return false;
+    const keys = Object.keys(event);
+    if (keys.length !== 1) return false;
+    const key = keys[0];
+    const id = event[key];
+    if (!Number.isInteger(id) || id < 1 || id > 65535) return false;
+    if (key === 'sdkImport') {
+      if (hasSdkImport || report.missingApi !== true || !afterEntry) return false;
+      hasSdkImport = true;
+    } else if (key === 'launcherSite') {
+      if (hasSite || report.outcome !== 'crash' || typeof report.reason !== 'string' ||
+          !report.reason.startsWith('read_launcher')) return false;
+      hasSite = true;
+    } else return false;
   }
   return true;
 }
