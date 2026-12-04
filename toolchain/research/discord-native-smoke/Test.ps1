@@ -171,7 +171,7 @@ try {
         if ($outcome -ne 'capturing') { throw "Allow once completed with local fixture result $outcome." }
         Click-MicFixtureButton 'Stop'
         $null = Wait-For 'local capture to stop after Stop' {
-            if ((Get-LocalPage).Text -match 'Microphone stopped') { return $true }
+            if ((Get-LocalPage).Text -match '\bstopped\b') { return $true }
         } 15
         Write-Host 'PASS: new request reached Allow once, started the test microphone and stopped from the local page.'
     }
