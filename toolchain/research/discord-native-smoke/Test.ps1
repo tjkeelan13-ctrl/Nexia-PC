@@ -110,6 +110,8 @@ try {
     $children = [Windows.Automation.TreeScope]::Children
     $desc = [Windows.Automation.TreeScope]::Descendants
     $window = Wait-For 'the Browser Lab window' { Find-ByProperty $root $children $name 'Nexia PC Browser Lab' }
+    $windowState = $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
+    if ($windowState.Current.CanMaximize) { $windowState.SetWindowVisualState([Windows.Automation.WindowVisualState]::Maximized) }
     $handle = [IntPtr]$window.Current.NativeWindowHandle
     function Open-Test([string]$target) {
         $open = Wait-For "the native $target action" { Find-ByProperty $window $desc $id $target }
@@ -182,23 +184,32 @@ try {
     }
     # Only packaged fixture pixels are ever written as evidence.
     if (Test-Path -LiteralPath $LocalFixtureEvidenceDirectory) { throw 'The local fixture evidence directory must be new.' }
+    $failures = @()
     foreach ($target in 'Headset','Video') {
         Open-Test $target
         $expected = if ($target -eq 'Headset') { 'microphone level|browser capabilities' } else { 'receive video|screen preview' }
         $null = Wait-For "$target local HTML to become visible" {
             if ((Get-LocalPage).Text -match $expected) { return $true }
         } 75
-        [FixtureCapture]::Save($handle, $LocalFixtureEvidenceDirectory, $target)
         if ($enhanced -and $target -eq 'Video') {
-            $null = Wait-For 'the screen preview selection or availability message' {
-                if ((Get-LocalPage).Text -match 'no screen selected|screen picker unavailable') { return $true }
-            } 20
-            Write-Host 'PASS: a visible screen preview message identifies the idle or unavailable picker.'
+            $label = 'no\s*screen\s*selected|screen\s*picker\s*unavailable'
+            $found = $false
+            for ($pass = 0; $pass -lt 4; $pass++) {
+                $page = Get-LocalPage
+                if ($page.Text -match $label) { $found = $true; break }
+                if ($pass -lt 3) { [FixtureCapture]::ScrollLocalFixture($handle); Start-Sleep -Milliseconds 400 }
+            }
+            if ($found) { Write-Host "PASS: the screen preview message is visible ($pass scrolls)." }
+            else {
+                $keys = @('screen preview','choose screen','receive video','browser capabilities') | Where-Object { $page.Text -match $_ }
+                Write-Host "Fixture-specific markers visible: $($keys -join ', ')."
+                $failures += 'The expected screen preview message was absent after scrolling the local page.'
+            }
         }
+        [FixtureCapture]::Save($handle, $LocalFixtureEvidenceDirectory, $target)
         Close-Test
         Write-Host "PASS: packaged $target navigation completed and the native Back action returned to the hub."
     }
-    $failures = @()
     if ($CheckOfficialPage) {
         Open-Test 'Discord'
         $visible = Measure-OfficialPage $handle
