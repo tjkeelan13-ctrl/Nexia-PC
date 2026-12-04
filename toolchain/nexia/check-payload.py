@@ -10,6 +10,7 @@ import struct
 import xml.etree.ElementTree as ET
 
 import product_brand
+import sdk_imports
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -98,12 +99,16 @@ def verify(stage, version, unpacked, profile):
         *(f"guest/x86/{name}" for name in x86),
     }
     if profile == "steam-library":
-        expected.update(("launcher-sites.txt", "addons/steam/addon.dll", "addons/steam/steam_api64.dll", "addons/steam/LICENSE-zlib.txt"))
+        expected.update(("launcher-sites.txt", "sdk-imports.txt", "addons/steam/addon.dll", "addons/steam/steam_api64.dll", "addons/steam/LICENSE-zlib.txt"))
     if unpacked:
         expected.add("resources.pri")
     staged = files(stage)
     check_inventory(staged, expected)
     if profile == "steam-library":
+        index = staged["sdk-imports.txt"]
+        if index.stat().st_size > sdk_imports.MAX_BYTES:
+            raise ValueError("oversized SDK import index")
+        sdk_imports.verify(index.read_bytes())
         license_hash = hashlib.sha256(staged["addons/steam/LICENSE-zlib.txt"].read_bytes()).hexdigest()
         if license_hash != "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243":
             raise ValueError("Steam add-on licence differs from the pinned zlib release")

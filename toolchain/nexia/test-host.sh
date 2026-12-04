@@ -6,6 +6,7 @@ trap 'rm -rf "$work"' EXIT
 
 python3 toolchain/ghcompat.py check --manifest /dev/null
 python3 toolchain/nexia/test-steam-title-routes.py
+python3 toolchain/nexia/test-sdk-imports.py
 for test in mods zip inflate web; do
   "toolchain/test_gh_$test.sh"
 done

@@ -154,6 +154,7 @@ clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link "${PATHMAP[@]}" \
 ls -l "$OUT/p0_spike_host.$NEW.map" 2>/dev/null || echo "WARN: no link map emitted"
 if [[ ${GH_STAGE_PROFILE:-baseline} == steam-library ]]; then
   python3 "$GH/toolchain/nexia/launcher-sites.py" "$OUT/p0_spike_host.$NEW.map" "$STAGE/launcher-sites.txt"
+  python3 "$GH/toolchain/nexia/sdk_imports.py" "$SDK/sdk/lib/um/x86_64" "$STAGE/sdk-imports.txt"
 fi
 
 # Bump from what the manifest ACTUALLY says, not from $OLD. $OLD is the version
