@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Build the x64 main-window regression against the launcher's actual USER32 beds."""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[2]
+LOADER = ROOT / "src/loader"
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--profile", type=Path, default=ROOT / "corpus/titles/geometrydash.ghtitle.json")
+parser.add_argument("--emit", type=Path, help="directory for generated includes when cross compiling")
+args = parser.parse_args()
+
+profile = json.loads(args.profile.read_text(encoding="utf-8"))
+if (profile["match"]["steamAppId"] != 322170 or
+        profile["match"]["exe"].lower() != "geometrydash.exe" or
+        profile["knobs"].get("gh_window_creation") != 1):
+    raise SystemExit("Geometry Dash is missing its x64 window-creation profile")
+
+loader = (LOADER / "guest_loader.cpp").read_text(encoding="utf-8")
+for name in ("RegisterClassW", "CreateWindowExW", "DestroyWindow", "SetWindowLongPtrW",
+             "GetWindowLongPtrW", "DefWindowProcW", "PeekMessageW", "DispatchMessageW"):
+    if not re.search(r'\{"' + name + r'",\s*\(void\*\)&Bed_' + name + r"\}", loader):
+        raise SystemExit(f"Missing USER32 route for {name}")
+
+# Only substitute platform facilities outside the synthetic main window. The
+# creation, class state, focus queue, dispatch and extra-byte beds compile verbatim.
+def section(start, end):
+    at = loader.index(start)
+    return loader[at:loader.index(end, at)]
+
+sections = (
+    ("static unsigned GhCfgNumZ(const wchar_t* file, const char* envName, unsigned dflt)\n{",
+     "// Copy a package seed tree"),
+    ("struct GhWndClass {", "// Real USB keyboard & mouse"),
+    ("static ATOM   WINAPI Bed_RegisterClassExW", "// The requested rect"),
+    ('#include "gh_window_properties.h"', "static BOOL   WINAPI Bed_ShowWindow"),
+    ("static LRESULT WINAPI Bed_DefWindowProcW", "static BOOL   WINAPI Bed_PeekMessageA"),
+    ("static LRESULT WINAPI Bed_DispatchMessageW", "// Unity also pumps via the ANSI"),
+    ("static LONG_PTR GhFakeWndLong", "static LRESULT  WINAPI Bed_DefWindowProcA"),
+)
+beds = "\n".join(section(start, end) for start, end in sections)
+def emit(directory):
+    (directory / "gh_test_window_beds.inc").write_text(beds, encoding="utf-8")
+    knob = profile["knobs"]["gh_window_creation"]
+    (directory / "gh_test_window_profile.inc").write_text(
+        f"constexpr unsigned kProfileWindowCreation = {knob};\n", encoding="utf-8")
+
+
+if args.emit:
+    emit(args.emit)
+else:
+    with TemporaryDirectory() as scratch:
+        temp = Path(scratch)
+        emit(temp)
+        subprocess.run(["cl.exe", "/nologo", "/std:c++20", "/EHsc", "/MT", "/O1", "/utf-8",
+                        f"/I{LOADER}", f"/I{temp}", str(ROOT / "toolchain/test_gh_window_startup.cpp"),
+                        "/Fe:window.exe", "/link", "user32.lib"], cwd=temp, check=True)
+        subprocess.run([str(temp / "window.exe")], cwd=temp, check=True, timeout=30)
