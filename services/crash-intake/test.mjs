@@ -27,7 +27,7 @@ function openTestDatabase(dir) {
     assert.equal(p.status, 0, p.stderr);
     return JSON.parse(p.stdout);
   }
-  for (const migration of ['0000_reports', '0001_inbox_receipts', '0002_memory_experiments']) {
+  for (const migration of ['0000_reports', '0001_inbox_receipts', '0002_memory_experiments', '0003_discord_lab_reports']) {
     const sql = readFileSync(new URL('./drizzle/' + migration + '.sql', import.meta.url), 'utf8');
     run(sql.split('--> statement-breakpoint').map(s => [s.trim(), []]));
   }
@@ -203,6 +203,62 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
     assert.equal((await send(logged)).status,200); // repeated ACK even at capacity
     assert.equal(count(),2048);
   } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('Discord lab accepts bounded typed observations, protects reads, acknowledges retries and expires reports', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'nexia-lab-inbox-'));
+  t.after(() => rmSync(dir, {recursive:true,force:true}));
+  const {DB,run} = openTestDatabase(dir);
+  const url = 'https://example.invalid/v1/discord-lab';
+  const id = '16988bda-007d-4bf8-92fa-49432d604525';
+  const event = {surface:'discord',stage:'page_paint',outcome:'empty'};
+  const body = {schema:'nexia.discord-lab/1',packageVersion:'0.1.8.1',
+    events:[event,{surface:'headset',stage:'native_headset',outcome:'completed'}]};
+  const rows = (sql,args=[]) => run([[sql,args]])[0].rows;
+  const count = () => rows('SELECT count(*) FROM discord_lab_reports')[0][0];
+  const post = (value, receipt=id, env={DB}) => {
+    const headers = {'Content-Type':'application/json'};
+    if (receipt !== null) headers['X-Nexia-Report-ID'] = receipt;
+    return worker.fetch(new Request(url,{method:'POST',headers,body:JSON.stringify(value)}),env);
+  };
+  assert.equal((await worker.fetch(new Request(url),{DB})).status,405);
+  assert.equal((await worker.fetch(new Request(url+'/'+id),{DB})).status,404);
+  assert.equal((await post(body,id,{DB,NEXIA_DISCORD_LAB_INTAKE:'0'})).status,404);
+  for (const receipt of [null, 'account', id.toUpperCase()]) assert.equal((await post(body,receipt)).status,400);
+  for (const invalid of [{...body,url:'sensitive'}, {...body,schema:'nexia.session-outcome/1'},
+      {...body,packageVersion:'0.01.2.3'}, {...body,events:[]}, {...body,events:Array(13).fill(event)},
+      {...body,events:[null]}, {...body,events:[[event]]}, {...body,events:['session']},
+      {...body,events:[{...event,hresult:0}]}, {...body,events:[{...event,url:'private'}]},
+      {...body,events:[{...event,stage:'dom_content'}]}, {...body,events:[{...event,outcome:72}]},
+      {...body,events:[{...event,surface:'https://example.invalid/'}]}, {...body,events:[{stage:'ready',outcome:'completed'}]}]) {
+    assert.equal((await post(invalid)).status,400);
+  }
+  assert.equal(count(),0);
+  const created = await post(body);
+  assert.equal(created.status,201);
+  assert.equal(created.headers.get('X-Nexia-Receipt'),id);
+  const [stored] = rows('SELECT received_at,package_version,events FROM discord_lab_reports');
+  assert.deepEqual(stored.slice(1),[body.packageVersion,JSON.stringify(body.events)]);
+  const cutoff = Math.floor(Date.now()/1000)-72*3600;
+  rows('UPDATE discord_lab_reports SET received_at=?',[cutoff+60]);
+  const retry = await post({...body, events:[{outcome:'empty',stage:'page_paint',surface:'discord'},body.events[1]]});
+  assert.equal(retry.status,200);
+  assert.equal(retry.headers.get('X-Nexia-Receipt'),id);
+  assert.equal((await post({...body,events:[...body.events].reverse()})).status,409);
+  assert.equal(rows('SELECT received_at FROM discord_lab_reports')[0][0],cutoff+60);
+  const long = {...body,events:Array(11).fill({surface:'unknown',stage:'discord_recovery',outcome:'unsupported'})
+    .concat({surface:'video',stage:'capture_support',outcome:'unsupported'})};
+  assert.equal((await post(long,'794ff5e7-43a2-4afc-b750-e0e2a1b96e7e')).status,201);
+  rows(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2046)
+    INSERT INTO discord_lab_reports SELECT 'fixture-'||i, unixepoch(), '0.0.0.0','[]','fixture' FROM n`);
+  assert.equal((await post(body,'6fd7d7b3-f46f-433b-b83b-3e21284e47a3')).status,429);
+  assert.equal((await post(body)).status,200);
+  assert.equal(count(),2048);
+  rows('UPDATE discord_lab_reports SET received_at=?',[cutoff]);
+  const cleanup = await worker.fetch(new Request('https://example.invalid/v1/expire',{method:'POST'}),
+    {DB,NEXIA_DISCORD_LAB_INTAKE:'0'});
+  assert.equal(cleanup.status,204);
+  assert.equal(count(),0);
 });
 
 test('temporary experiment switch, strict numeric envelope, private receipts and expiry', async t => {
