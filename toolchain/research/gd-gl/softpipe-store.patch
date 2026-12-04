@@ -27,3 +27,34 @@
  osmesa_link_deps = []
  
  if with_shared_glapi
+--- a/src/util/u_debug_symbol.c
++++ b/src/util/u_debug_symbol.c
+@@ -43,6 +43,13 @@
+ 
+ 
+ #if DETECT_OS_WINDOWS
++#include <winapifamily.h>
++#if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
++#define HAVE_DESKTOP_DBGHELP 1
++#endif
++#endif
++
++#ifdef HAVE_DESKTOP_DBGHELP
+ 
+ #include <windows.h>
+ #include <stddef.h>
+@@ -233,12 +240,12 @@
+ #endif /* _GAMING_XBOX */
+ }
+ 
+-#endif /* DETECT_OS_WINDOWS */
++#endif /* HAVE_DESKTOP_DBGHELP */
+ 
+ void
+ debug_symbol_name(const void *addr, char* buf, unsigned size)
+ {
+-#if DETECT_OS_WINDOWS
++#ifdef HAVE_DESKTOP_DBGHELP
+    if (debug_symbol_name_dbghelp(addr, buf, size)) {
+       return;
+    }
