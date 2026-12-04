@@ -59,6 +59,14 @@ jobs:
           Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           $prefix = (Resolve-Path vcpkg/installed/x64-uwp-release).Path
-          $env:Path = "$prefix/bin;$env:Path"
+          $vc = Get-AppxPackage -Name Microsoft.VCLibs.140.00 | Where-Object { $_.Architecture -eq 'X64' } | Sort-Object Version -Descending | Select-Object -First 1
+          if (!$vc) {
+            $sdk = "${env:ProgramFiles(x86)}/Microsoft SDKs/Windows Kits/10/ExtensionSDKs/Microsoft.VCLibs/14.0/AppX/Retail/x64/Microsoft.VCLibs.x64.14.00.appx"
+            Add-AppxPackage -Path $sdk
+            $vc = Get-AppxPackage -Name Microsoft.VCLibs.140.00 | Where-Object { $_.Architecture -eq 'X64' } | Sort-Object Version -Descending | Select-Object -First 1
+          }
+          # A desktop test process does not automatically inherit the UWP package dependency graph.
+          $env:Path = "$prefix/bin;$($vc.InstallLocation);$env:Path"
+          Get-ChildItem "$prefix/bin/*.dll" | ForEach-Object { dumpbin /NOLOGO /DEPENDENTS $_.FullName }
           cl /nologo /EHsc /std:c++17 /O2 "/I$prefix/include" toolchain/research/gd-gl/probe.cpp "/Fe:$env:RUNNER_TEMP/angle-probe.exe" /link "/LIBPATH:$prefix/lib" libEGL.lib libGLESv2.lib
           & "$env:RUNNER_TEMP/angle-probe.exe" angle-warp
