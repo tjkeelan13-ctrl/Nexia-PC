@@ -51,6 +51,11 @@ def run():
 
             requests = []
             page.on("request", lambda r: requests.append(r.url))
+            page.add_init_script("""
+                window.reported = [];
+                window.chrome = window.chrome || {};
+                window.chrome.webview = {postMessage: state => reported.push(state)};
+            """)
             page.goto(origin + "/")
             expect(page.locator("#rtc")).to_have_text("Available")
             expect(page.locator("#opus")).to_have_text("Advertised")
@@ -105,7 +110,7 @@ def run():
             pad(0)
             page.evaluate("document.querySelector('#start').click()")
             page.dispatch_event("#start", "keydown", {"key": "GamepadA"})
-            assert page.evaluate("mics === 1")
+            assert page.evaluate("mics === 1 && reported.at(-1) === 'headset_input'")
             page.locator("#start").click()
             expect(page.locator("#status")).to_contain_text("Listening")
             assert page.evaluate("mics === 2")
@@ -129,6 +134,25 @@ def run():
             page.evaluate("releaseMic(); hold = false")
             wait_for("tracks.every(t => t.readyState === 'ended')")
             assert page.evaluate("outputs === 0")
+
+            # Bound both permission and Web Audio startup independently. A late
+            # permission grant must release its track without opening the meter.
+            page.evaluate("""window.schedule = window.setTimeout.bind(window);
+                window.setTimeout = (fn, ms, ...rest) => schedule(fn, ms === 30000 || ms === 8000 ? 500 : ms, ...rest);
+                hold = true; delete window.releaseMic;""")
+            page.locator("#start").click()
+            wait_for("typeof releaseMic === 'function'")
+            expect(page.locator("html")).to_have_attribute("data-lab-media", "headset_timeout")
+            page.evaluate("releaseMic(); hold = false")
+            wait_for("tracks.every(t => t.readyState === 'ended')")
+            page.evaluate("""() => { window.originalResume = AudioContext.prototype.resume;
+                AudioContext.prototype.resume = () => new Promise(() => {}); }""")
+            page.locator("#start").click()
+            expect(page.locator("html")).to_have_attribute("data-lab-media", "headset_resume_timeout")
+            wait_for("tracks.every(t => t.readyState === 'ended')")
+            assert page.evaluate("""reported.includes('headset_permission') && reported.includes('headset_opening_meter') &&
+                reported.includes('headset_timeout') && reported.includes('headset_resume_timeout')""")
+            page.evaluate("() => { AudioContext.prototype.resume = originalResume; window.setTimeout = schedule; }")
 
             # A permission sheet may temporarily hide and then restore the page.
             # Hold a real stream until after the simulated cover. A late stream
@@ -185,6 +209,11 @@ def run():
             expect(restricted.locator("#opus")).to_have_text("Unreported")
             restricted.locator("#start").click()
             expect(restricted.locator("#status")).to_contain_text("Microphone access was denied")
+            for reason, expected in [("NotFoundError", "no_device"), ("NotReadableError", "device_error"), ("NotSupportedError", "unsupported")]:
+                restricted.evaluate("""(name) => { navigator.mediaDevices.getUserMedia =
+                    async () => { throw new DOMException('', name) }; }""", reason)
+                restricted.locator("#start").click()
+                expect(restricted.locator("html")).to_have_attribute("data-lab-media", "headset_" + expected)
             browser.close()
     finally:
         server.shutdown()

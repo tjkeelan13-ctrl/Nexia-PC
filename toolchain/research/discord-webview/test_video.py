@@ -28,6 +28,11 @@ class Fixture(BaseHTTPRequestHandler):
 # The observers keep track objects in test memory. They do not enumerate devices,
 # record frames, or inspect candidates, session descriptions, names or identifiers.
 OBSERVE = """
+    window.reported = [];
+    window.chrome = window.chrome || {};
+    const host = new EventTarget();
+    host.postMessage = code => reported.push(code);
+    window.chrome.webview = host;
     window.probe = {peers:[], tracks:new Set(), display:new Set(), sent:[], constraints:[],
                     userMedia:0, picker:'normal', pad:-1};
     window.RTCPeerConnection = new Proxy(RTCPeerConnection, {
@@ -56,6 +61,8 @@ OBSERVE = """
     const select = media.getDisplayMedia.bind(media);
     media.getDisplayMedia = async options => {
         probe.constraints.push([!!options.video, options.audio === false]);
+        if (probe.picker === 'missing') throw new DOMException('', 'NotFoundError');
+        if (probe.picker === 'no-track') return new MediaStream();
         if (probe.picker === 'denied') throw new DOMException('', 'NotAllowedError');
         let stream;
         if (probe.picker === 'dark' || probe.picker === 'empty') {
@@ -142,6 +149,9 @@ def exercise(browser, url):
     state = page.locator("#display-state")
     expect(state).to_be_visible()
     expect(state).to_have_text("No screen selected")
+    for code, text in [("unsupported", "unsupported on this device"), ("completed", "reports capture support"), ("failed", "could not confirm")]:
+        page.evaluate("(code) => chrome.webview.dispatchEvent(new MessageEvent('message', {data:'capture_support_' + code}))", code)
+        expect(page.locator("#platform-capture")).to_contain_text(text)
     expect(page.locator("#preview")).to_be_hidden()
     # Native header/footer chrome reduces the WebView below full console size.
     # Both panels and their first actions must be discoverable on first entry.
@@ -164,7 +174,14 @@ def exercise(browser, url):
     page.evaluate("probe.pad = 0")
     page.wait_for_timeout(220)
     page.evaluate("probe.pad = -1")
-    assert page.evaluate("!probe.constraints.length && !probe.peers.length && !probe.tracks.size")
+    assert page.evaluate("!probe.constraints.length && !probe.peers.length && !probe.tracks.size && reported.at(-1) === 'screen_input'")
+    for mode in ["missing", "no-track"]:
+        page.evaluate("mode => probe.picker = mode", mode)
+        choose.click()
+        expect(state).to_have_text("No screen source")
+        assert page.evaluate("reported.at(-2) === 'screen_picker' && reported.at(-1) === 'screen_no_source'")
+        assert page.evaluate("probe.released()")
+    page.evaluate("probe.picker = 'normal'; probe.constraints.length = 0")
     start.click()
     eventually(page, "probe.decoded()", "no decoded inbound video frames")
     frame = page.evaluate("probe.frame()")
@@ -214,6 +231,7 @@ def exercise(browser, url):
     choose.click()
     eventually(page, "typeof probe.release === 'function'", "timed picker never opened")
     expect(page.locator("#display-status")).to_contain_text("within 45 seconds")
+    assert page.evaluate("reported.at(-1) === 'screen_timeout'")
     page.evaluate("probe.release()")
     eventually(page, "probe.released()", "timed out picker grant kept a track alive")
 

@@ -26,7 +26,7 @@
   <div class="controls">
     <button id="start" autofocus>Start</button><button id="stop" aria-disabled="true">Stop</button>
   </div>
-  <p class="secondary">On Xbox, press A to engage the pointer. Aim at Start with the left stick and press A. You can also focus a button and press Enter.</p>
+  <p class="secondary">On Xbox, point at Start with the left stick and press A. You can also focus a button and press Enter.</p>
   <h2><label for="level">Microphone level</label></h2>
   <meter id="level" min="0" max="100" value="0"></meter>
   <p id="status" role="status">Ready.</p>
@@ -41,6 +41,17 @@ const Audio = window.AudioContext || window.webkitAudioContext;
 const micIssue = !window.isSecureContext ? 'Microphone access needs a secure origin such as localhost or a trusted HTTPS host.' :
   !navigator.mediaDevices?.getUserMedia || !Audio ? 'Microphone capture or Web Audio is unavailable in this host.' : '';
 let session = null, timer = 0, previousPads = new Map();
+function show(code, detail) {
+  const state = 'headset_' + code;
+  if (document.documentElement.dataset.labMedia !== state) {
+    document.documentElement.dataset.labMedia = state;
+    try { window.chrome?.webview?.postMessage(state); } catch { /* Browser may be closing. */ }
+  }
+  status.textContent = detail;
+}
+function requestTrustedStart() {
+  show('input', 'Controller input received. Focus Start and press A to activate it. If the browser cannot start audio, return to tests and select Test headset on console.');
+}
 
 el('rtc').textContent = typeof window.RTCPeerConnection === 'function' ? 'Available' : 'Unavailable';
 let codecs;
@@ -52,43 +63,65 @@ function buttons() {
   startButton.setAttribute('aria-disabled', String(Boolean(session || micIssue)));
   stopButton.setAttribute('aria-disabled', String(!session));
 }
-function stop(msg = 'Stopped.') {
+function stop(msg = 'Stopped.', code = 'stopped') {
   const old = session;
   if (!old) return;
   session = null;
+  clearTimeout(old.deadline);
   old.stream?.getTracks().forEach(t => t.stop());
   old.source?.disconnect();
   if (old.audio && old.audio.state !== 'closed') old.audio.close().catch(() => {});
   level.value = 0;
-  status.textContent = msg;
+  show(code, msg);
   buttons();
 }
 async function start(event) {
   // WebView2's microphone permission request needs a user action. A timer's
   // synthetic click can race the real controller click and get denied first.
-  if (!event.isTrusted || session || micIssue) return;
+  if (session || micIssue) return;
+  if (!event.isTrusted || (navigator.userActivation && !navigator.userActivation.isActive)) {
+    requestTrustedStart(); return;
+  }
   const current = session = {};
   buttons();
-  status.textContent = 'Waiting for microphone access…';
+  show('permission', 'Start received. Waiting for microphone access…');
+  current.deadline = setTimeout(() => {
+    if (current === session)
+      stop('The browser returned no microphone within 30 seconds. Dismiss any open prompt and try again, or select Test headset on console.', 'timeout');
+  }, 30000);
   try {
     const stream = await navigator.mediaDevices.getUserMedia({audio: true, video: false});
     if (current !== session) { stream.getTracks().forEach(t => t.stop()); return; }
+    clearTimeout(current.deadline);
     current.stream = stream;
     if (document.hidden) { stop('Microphone stopped while the page was hidden.'); return; }
     const track = stream.getAudioTracks()[0];
-    if (!track || track.readyState === 'ended') { stop('Microphone disconnected.'); return; }
-    track.addEventListener('ended', () => { if (current === session) stop('Microphone disconnected.'); }, {once: true});
+    if (!track || track.readyState === 'ended') { stop('Microphone disconnected.', 'no_device'); return; }
+    track.addEventListener('ended', () => { if (current === session) stop('Microphone disconnected.', 'no_device'); }, {once: true});
     current.audio = new Audio();
     current.source = current.audio.createMediaStreamSource(stream);
     current.analyser = current.audio.createAnalyser();
     current.analyser.fftSize = 1024;
     current.samples = new Uint8Array(current.analyser.fftSize);
     current.source.connect(current.analyser);
+    show('opening_meter', 'Microphone granted. Starting the audio meter…');
+    current.deadline = setTimeout(() => {
+      if (current === session)
+        stop('Microphone access was granted, but the audio meter did not start within 8 seconds. Try Test headset on console.', 'resume_timeout');
+    }, 8000);
     await current.audio.resume();
-    if (current === session) status.textContent = 'Listening to the default microphone.';
+    if (current === session) {
+      if (current.audio.state !== 'running') { stop('The audio meter stayed suspended.', 'resume_timeout'); return; }
+      clearTimeout(current.deadline);
+      show('listening', 'Listening to the default microphone.');
+    }
   } catch (e) {
-    if (current === session) stop(e?.name === 'NotAllowedError' ? 'Microphone access was denied. If you chose Allow, check microphone privacy on the console.' :
-      e?.name === 'NotFoundError' ? 'No microphone available.' : 'Audio capture could not start.');
+    if (current !== session) return;
+    if (e?.name === 'NotAllowedError') stop('Microphone access was denied. If you chose Allow, check microphone privacy on the console.', 'denied');
+    else if (e?.name === 'NotFoundError') stop('No microphone available.', 'no_device');
+    else if (e?.name === 'NotSupportedError') stop('The browser does not support this microphone path. Try Test headset on console.', 'unsupported');
+    else if (e?.name === 'NotReadableError') stop('The microphone could not open. Check the headset connection and try again.', 'device_error');
+    else stop('Audio capture could not start. Try Test headset on console.', 'device_error');
   }
 }
 
@@ -108,7 +141,7 @@ function tick() {
     const pad = pads[slot];
     if (!pad?.connected || pad.mapping !== 'standard') continue;
     const before = previousPads.get(slot), down = new Set();
-    for (const i of [1, 14, 15]) {
+    for (const i of [0, 1, 14, 15]) {
       if (!pad.buttons[i]?.pressed) continue;
       down.add(i);
       if (before && !before.has(i)) pressed.add(i);
@@ -121,6 +154,7 @@ function tick() {
   if (pressed.has(14)) startButton.focus();
   if (pressed.has(15)) stopButton.focus();
   if (pressed.has(1)) stop();
+  if (pressed.has(0) && !session && !micIssue && document.activeElement === startButton) requestTrustedStart();
 }
 startButton.onclick = start;
 stopButton.onclick = () => stop();
@@ -150,7 +184,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('pagehide', () => { stopPolling(); stop(); });
 window.addEventListener('pageshow', wake);
-if (micIssue) status.textContent = micIssue;
+show(micIssue ? 'unsupported' : 'ready', micIssue || 'Ready.');
 buttons();
 wake();
 </script>
