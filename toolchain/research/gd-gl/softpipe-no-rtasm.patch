@@ -1,0 +1,40 @@
+--- a/src/gallium/auxiliary/meson.build
++++ b/src/gallium/auxiliary/meson.build
+@@ -136,10 +136,6 @@
+   'postprocess/pp_private.h',
+   'postprocess/pp_program.c',
+   'postprocess/pp_run.c',
+-  'rtasm/rtasm_execmem.c',
+-  'rtasm/rtasm_execmem.h',
+-  'rtasm/rtasm_x86sse.c',
+-  'rtasm/rtasm_x86sse.h',
+   'tgsi/tgsi_aa_point.c',
+   'tgsi/tgsi_aa_point.h',
+   'tgsi/tgsi_build.c',
+@@ -185,7 +181,6 @@
+   'translate/translate_cache.c',
+   'translate/translate_cache.h',
+   'translate/translate_generic.c',
+-  'translate/translate_sse.c',
+   'util/u_async_debug.h',
+   'util/u_async_debug.c',
+   'util/u_bitcast.h',
+--- a/src/gallium/auxiliary/translate/translate.c
++++ b/src/gallium/auxiliary/translate/translate.c
+@@ -36,16 +36,6 @@
+ 
+ struct translate *translate_create( const struct translate_key *key )
+ {
+-   struct translate *translate = NULL;
+-
+-#if DETECT_ARCH_X86 || DETECT_ARCH_X86_64
+-   translate = translate_sse2_create( key );
+-   if (translate)
+-      return translate;
+-#else
+-   (void)translate;
+-#endif
+-
+    return translate_generic_create( key );
+ }
+ 

@@ -38,11 +38,16 @@ def build(directory, app):
              "-Dgallium-d3d10umd=false", "-Dgallium-va=disabled", "-Dgallium-vdpau=disabled",
              "-Dxmlconfig=disabled", "-Dshader-cache=disabled", "-Dzstd=disabled", "-Dzlib=disabled",
              "-Dlibunwind=disabled", "-Dbuild-tests=false"]
+    # Gallium has a separate runtime assembler for vertex-format conversion even
+    # with LLVM disabled. Use its existing generic converter on all proof targets.
+    patches = ["softpipe-no-rtasm.patch"]
     if app:
-        # UWP has no process-wide desktop error dialogs to disable.
+        patches.append("softpipe-store-dialog.patch")
+    for name in patches:
         # The source archive uses LF even when Git checked out our patch with CRLF.
-        patch = (ROOT / "softpipe-store-dialog.patch").read_text(encoding="utf-8")
+        patch = (ROOT / name).read_text(encoding="utf-8")
         run("git", "apply", "-", cwd=src, input=patch.encode("utf-8"))
+    if app:
         flags.extend(["-Dc_args=/DWINAPI_FAMILY=WINAPI_FAMILY_APP",
                       "-Dcpp_args=/DWINAPI_FAMILY=WINAPI_FAMILY_APP",
                       "-Dc_link_args=windowsapp.lib", "-Dcpp_link_args=windowsapp.lib"])
