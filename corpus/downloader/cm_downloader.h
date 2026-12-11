@@ -34,6 +34,7 @@
 #include <memory>
 #include <unordered_map>
 #include "cm_cdn_transport.h"
+#include "cm_directory.h"
 #include "cm_chunk_pipeline.h"
 #include "cm_transfer_metrics.h"
 #include "cm_saved_login.h"
