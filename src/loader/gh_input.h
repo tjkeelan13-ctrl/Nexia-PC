@@ -10,6 +10,7 @@
 
 #include "gh_universal_input.h"
 #include "gh_pro_controls.h"
+#include "gh_guest_menu.h"
 #include "gh_repo.h"
 #include "gh_classic_controls.h"
 #include "gh_classic_config_win.h"
@@ -92,7 +93,14 @@ static ghclassic::Keys g_inputLastGameKeys=ghclassic::DefaultKeys;
 static ghcontrols::StickPointer g_inputPointer[2];
 static ULONGLONG g_inputTick = 0;
 static ghcontrols::MenuFocus g_inputMenuFocus{};
-static ghinput::MenuController g_inputMenuDirections;
+static ghguestmenu::Router g_guestMenuRouter;
+static ghcontrols::Chords g_autoMenuButtons;
+static std::atomic<ghguestmenu::Mode> g_guestMenuChoice{ghguestmenu::Mode::Gameplay};
+static std::atomic<uint32_t> g_guestMenuCaptureMask{};
+static ghcontrols::StickPointer g_guestMenuPointer;
+static ghguestmenu::Mode GhGetGuestMenuMode() { return g_guestMenuChoice.load(); }
+static uint32_t GhGuestMenuCapture() { return g_guestMenuCaptureMask.load(); }
+static bool GhGuestForcedPointer() { return GhGetGuestMenuMode() == ghguestmenu::Mode::Pointer; }
 static bool g_inputFastAim = false;
 static uint16_t g_inputPublishedCombos{};
 static bool g_inputIsSteam = false;
@@ -669,14 +677,17 @@ static void GhInputReleaseAll()
     for (auto& pointer : g_inputPointer) pointer.Reset();
     g_inputTick = 0;
     g_inputFastAim = false;
-    g_inputMenuDirections.Reset();
-    const bool transient = g_inputMenuFocus.active || g_inputMenuFocus.blockedButtons || g_inputPublishedCombos;
+    g_autoMenuButtons.Reset();
+    g_guestMenuRouter = {};
+    g_guestMenuPointer.Reset();
+    const bool transient = GhGuestMenuCapture() || g_inputMenuFocus.visible || g_inputMenuFocus.active || g_inputMenuFocus.blockedButtons || g_inputPublishedCombos;
     g_inputMenuFocus = {};
     if (transient) GhPublishInputMask();
     if (g_synMouse) {
         ApplyMouseSample(0, 0, 0, 0);
         g_synMouse = 0;
     }
+    GhInputSetSynKey(VK_TAB,false);
     for (int vk = 1; vk < 256; ++vk) {
         if (!g_synVk[vk]) continue;
         GhInputSetSynKey(vk,false);
@@ -759,13 +770,51 @@ static short GhInputClampS(int v)
     return (short)v;
 }
 
+static ghguestmenu::Sample GhGuestMenuSample(const XINPUT_GAMEPAD& g)
+{
+    return {g.wButtons,g.sThumbLX,g.sThumbLY,g.sThumbRX,g.sThumbRY,g.bLeftTrigger,g.bRightTrigger};
+}
+
+static void GhInputResumeFromGuide()
+{
+    if (!g_guestInputReady.load()) return;
+    XINPUT_GAMEPAD g;
+    { std::lock_guard<std::mutex> lock(g_padMutex); g = g_padState; }
+    GhInputReleaseAll();
+    g_guestMenuRouter.Resume(GhGetGuestMenuMode(),GhGuestMenuSample(g));
+    GhPublishInputMask();
+}
+
+static void GhSetGuestMenuMode(ghguestmenu::Mode mode)
+{
+    if (!g_guestInputReady.load()) return;
+    if (mode == ghguestmenu::Mode::Pointer) {
+        std::lock_guard<std::mutex> lock(g_kmMutex);
+        if (!g_kmActive) { g_kmCurX = LONG(g_winW)/2; g_kmCurY = LONG(g_winH)/2; }
+        g_kmActive = true;
+    }
+    g_guestMenuChoice.store(mode);
+    GhInputResumeFromGuide();
+}
+
+static void GhStripCaptured(XINPUT_GAMEPAD& g, uint32_t mask)
+{
+    g.wButtons &= ~WORD(mask);
+    if (mask & ghguestmenu::LeftStick) g.sThumbLX = g.sThumbLY = 0;
+    if (mask & ghguestmenu::RightStick) g.sThumbRX = g.sThumbRY = 0;
+    if (mask & ghguestmenu::LeftTrigger) g.bLeftTrigger = 0;
+    if (mask & ghguestmenu::RightTrigger) g.bRightTrigger = 0;
+}
+
 static void GhInputApply()
 {
     if (!g_guestInputReady.load()) return;
-    if (!g_guestRunning || !g_kmRemapOn || g_overlayOpen) {
+    if (!g_guestRunning || g_overlayOpen) {
         GhInputReleaseAll();
         return;
     }
+    const auto choice = GhGetGuestMenuMode();
+    if (!g_kmRemapOn && choice == ghguestmenu::Mode::Gameplay && !GhGuestMenuCapture()) return;
     XINPUT_GAMEPAD g{};
     bool connected;
     {
@@ -817,51 +866,75 @@ static void GhInputApply()
         std::chrono::steady_clock::now().time_since_epoch()).count());
     const unsigned elapsed = g_inputTick ? unsigned((std::min)(sampleMs-g_inputTick,uint64_t{45})) : 16;
     g_inputTick = sampleMs;
-    uint16_t held = 0;
-    for (int s=0; s<GH_SRC_LS; ++s) if (down(s)) held |= ghcontrols::Bit(s);
-    if (chord) held |= ghcontrols::Bit(GH_SRC_START) | ghcontrols::Bit(GH_SRC_BACK);
+    auto physicalSources = [&] {
+        uint16_t held = 0;
+        for (int s=0; s<GH_SRC_LS; ++s) if (down(s)) held |= ghcontrols::Bit(s);
+        if (chord) held |= ghcontrols::Bit(GH_SRC_START) | ghcontrols::Bit(GH_SRC_BACK);
+        return held;
+    };
     const auto gameKeys=g_inputFollowsGame ? GhClassicGameKeys(now) : ghclassic::DefaultKeys;
     if (gameKeys!=g_inputLastGameKeys) {
-        // A change committed by the game's keyboard menu must not turn a held
-        // trigger or tilted stick into a fresh down event for a different key.
         GhInputReleaseAll();
         g_inputLastGameKeys=gameKeys;
     }
-    const auto sources = g_inputChords.Poll(held,g_ghProf.modifiers);
+    const auto raw = g_autoMenuButtons.Poll(physicalSources(),{});
     const bool menuVisible = g_guestCursorCount.load() >= 0 && !g_guestCursorNull.load();
-    const bool wasFocused = g_inputMenuFocus.active;
     const bool wasVisible = g_inputMenuFocus.visible;
     const auto blocked = g_inputMenuFocus.blockedButtons;
+    const bool reported = g_guestCursorReported.load();
+    // Older Half-Life and GMod builds use D-pad to opt into their initial
+    // menu before the first ShowCursor/SetCursor. Other presets wait for a
+    // real visibility signal, leaving gameplay D-pad actions intact.
+    const bool classicStartup = g_classicTitleActive &&
+        (!strcmp(g_ghProf.id,"builtin-goldsrc") || !strcmp(g_ghProf.id,"builtin-gmod"));
+    g_inputMenuFocus.Update(g_kmRemapOn && choice == ghguestmenu::Mode::Gameplay &&
+                            g_ghProf.menuNavigation && menuVisible && (reported || classicStartup),reported,
+                            raw.single,raw.newSingle);
+    const auto mode = g_inputMenuFocus.active ? ghguestmenu::Mode::Focus : choice;
+    const bool changedMode = mode != g_guestMenuRouter.Current();
+    const auto command = g_guestMenuRouter.Poll(mode,GhGuestMenuSample(g),DWORD(now));
+    if (changedMode) {
+        g_inputChords.Reset();
+        for (auto& stick : g_gameMovement) stick={};
+        for (auto& pointer : g_inputPointer) pointer.Reset();
+        g_guestMenuPointer.Reset();
+    }
+    auto menuCapture = g_guestMenuRouter.Capture();
+    if (g_inputMenuFocus.visible || (g_inputMenuFocus.blockedButtons & ghcontrols::Bit(GH_SRC_R3)))
+        menuCapture |= XINPUT_GAMEPAD_RIGHT_THUMB;
+    GhStripCaptured(g,menuCapture);
+    const auto sources = g_inputChords.Poll(physicalSources(),g_ghProf.modifiers);
+    if (sources.combo!=g_inputPublishedCombos || changedMode || wasVisible!=g_inputMenuFocus.visible ||
+        blocked!=g_inputMenuFocus.blockedButtons || menuCapture!=GhGuestMenuCapture()) GhPublishInputMask(sources.combo);
+
+    const bool focus = mode == ghguestmenu::Mode::Focus;
+    if (command.actions & ghinput::Back) wantKey[VK_ESCAPE]=true;
+    if (focus) {
+        if (command.actions & ghinput::Open) wantKey[VK_RETURN]=true;
+        if (command.actions & ghinput::Up) wantKey[VK_UP]=true;
+        if (command.actions & ghinput::Down) wantKey[VK_DOWN]=true;
+        if (command.actions & ghinput::Left) wantKey[VK_LEFT]=true;
+        if (command.actions & ghinput::Right) wantKey[VK_RIGHT]=true;
+        const bool previous = command.actions & ghinput::PreviousTab;
+        const bool next = command.actions & ghinput::NextTab;
+        if (previous || next) {
+            if (g_kmRemapOn && g_ghProf.menuArrowTabs)
+                wantKey[previous ? VK_LEFT : VK_RIGHT]=true;
+            else {
+                wantKey[VK_CONTROL]=wantKey[VK_TAB]=true;
+                if (previous) wantKey[VK_SHIFT]=true;
+            }
+        }
+    } else if (mode == ghguestmenu::Mode::Pointer) {
+        auto delta = g_guestMenuPointer.Poll(command.pointerX,command.pointerY,3000,100,elapsed);
+        dx = GhInputClampS(delta.x); dy = GhInputClampS(-delta.y);
+        if (command.click) mouse |= 1;
+        wheel = short(command.wheel * ghcontrols::WheelStep);
+        wantMouse = true;
+    }
     const int lookDead=g_ghProf.lookDead>=0 ? g_ghProf.lookDead : g_ghProf.dead;
     const double magnitude=std::hypot(double(g.sThumbRX),double(g.sThumbRY));
-    g_inputMenuFocus.Update(g_ghProf.menuNavigation && menuVisible,g_guestCursorReported.load(),
-                            sources.single,sources.newSingle);
-    if (sources.combo!=g_inputPublishedCombos || wasFocused!=g_inputMenuFocus.active || wasVisible!=g_inputMenuFocus.visible ||
-        blocked!=g_inputMenuFocus.blockedButtons) GhPublishInputMask(sources.combo);
-    const bool menuFocus = g_inputMenuFocus.active;
-    const bool steerWithLeft = g_ghProf.bind[GH_SRC_LS].kind==GH_TGT_GAME_MOVE ||
-        g_ghProf.bind[GH_SRC_LS].kind==GH_TGT_WASD || g_ghProf.bind[GH_SRC_LS].kind==GH_TGT_ARROWS;
-    const uint16_t arrows = ((sources.single & ~g_inputMenuFocus.blockedButtons) >> GH_SRC_DU) & 15;
-    const uint16_t stickArrow = steerWithLeft ? ghcontrols::MenuStickDirection(g.sThumbLX,g.sThumbLY) >> GH_SRC_DU : 0;
-    // On a focus change a stick held from gameplay must return to neutral
-    // before moving a menu. D-pad takes precedence over the analog stick.
-    if (wasFocused != menuFocus) {
-        g_inputMenuDirections.Reset();
-        const uint16_t carried = (arrows & ~(sources.newSingle >> GH_SRC_DU)) | stickArrow;
-        g_inputMenuDirections.Poll({carried,0,0,true},{},DWORD(now));
-        for (auto& stick:g_gameMovement) stick={};
-        for (auto& pointer:g_inputPointer) pointer.Reset();
-    }
-    if (menuFocus) {
-        const auto pulse=g_inputMenuDirections.Poll({arrows ? arrows : stickArrow,0,0,true},{},DWORD(now));
-        if (pulse & ghinput::Up) wantKey[VK_UP]=true;
-        if (pulse & ghinput::Down) wantKey[VK_DOWN]=true;
-        if (pulse & ghinput::Left) wantKey[VK_LEFT]=true;
-        if (pulse & ghinput::Right) wantKey[VK_RIGHT]=true;
-    }
-    // These presets integrate displacement over elapsed time. Service an active
-    // camera more frequently without changing its total turn distance.
-    g_inputFastAim = !menuVisible && g_ghProf.lookDead>=0 &&
+    g_inputFastAim = g_kmRemapOn && mode == ghguestmenu::Mode::Gameplay && !menuVisible && g_ghProf.lookDead>=0 &&
         g_ghProf.bind[GH_SRC_RS].kind==GH_TGT_MOUSE && magnitude>lookDead;
     auto gameAction=[&](ghclassic::Action role,bool edge) {
         const auto key=gameKeys[role];
@@ -887,25 +960,10 @@ static void GhInputApply()
         }
     };
 
-    bool reverseTab=false;
-    for (int s=0; s<GH_SRC_LS; ++s) {
+    for (int s=0; g_kmRemapOn && s<GH_SRC_LS; ++s) {
         const auto bit = ghcontrols::Bit(s);
-        auto binding = g_ghProf.bind[s];
-        if (g_inputMenuFocus.active && ((s==GH_SRC_A && binding.kind==GH_TGT_MOUSE_LEFT) ||
-                                        (s==GH_SRC_B && binding.kind==GH_TGT_MOUSE_RIGHT)))
-            binding = {GH_TGT_KEY,s==GH_SRC_A ? VK_RETURN : VK_ESCAPE};
-        if (!(g_inputMenuFocus.blockedButtons & bit)) {
-            const bool focusTab=menuFocus && (s==GH_SRC_LB || s==GH_SRC_RB) &&
-                (binding.kind==GH_TGT_WHEEL_DOWN || binding.kind==GH_TGT_WHEEL_UP);
-            if (focusTab) {
-                if (sources.newSingle & bit) {
-                    wantKey[VK_TAB]=true;
-                    if (s==GH_SRC_LB) reverseTab=true;
-                }
-            } else if (!(menuFocus && s>=GH_SRC_DU && s<=GH_SRC_DR)) {
-                applyTgt(binding, sources.single & bit, sources.newSingle & bit);
-            }
-        }
+        if (!(g_inputMenuFocus.blockedButtons & bit))
+            applyTgt(g_ghProf.bind[s], sources.single & bit, sources.newSingle & bit);
         applyTgt(g_ghProf.combo[s], sources.combo & bit, sources.newCombo & bit);
     }
 
@@ -947,15 +1005,17 @@ static void GhInputApply()
             applyTgt(b, ax || ay, false); // digital-on-deflect, unused in templates
         }
     };
-    if (!(menuFocus && steerWithLeft)) applyStick(GH_SRC_LS, g.sThumbLX, g.sThumbLY);
-    if (!(menuFocus && g_ghProf.bind[GH_SRC_RS].kind==GH_TGT_MOUSE))
-        applyStick(GH_SRC_RS, g.sThumbRX, g.sThumbRY);
-
-    if (reverseTab) {
-        // The game must see Shift down before it handles Tab.
-        wantKey[VK_SHIFT]=true;
-        GhInputSetSynKey(VK_SHIFT,true);
+    if (g_kmRemapOn) {
+        if (!(menuCapture & ghguestmenu::LeftStick)) applyStick(GH_SRC_LS, g.sThumbLX, g.sThumbLY);
+        if (!(menuCapture & ghguestmenu::RightStick)) applyStick(GH_SRC_RS, g.sThumbRX, g.sThumbRY);
     }
+
+    // Dispatch a complete keyboard chord in the order a physical keyboard
+    // would, including a fresh Tab when opposite bumpers alternate each tick.
+    if (!wantKey[VK_TAB] || g_synVk[VK_CONTROL]!=wantKey[VK_CONTROL] || g_synVk[VK_SHIFT]!=wantKey[VK_SHIFT])
+        GhInputSetSynKey(VK_TAB,false);
+    GhInputSetSynKey(VK_CONTROL,wantKey[VK_CONTROL]);
+    GhInputSetSynKey(VK_SHIFT,wantKey[VK_SHIFT]);
     for (int vk = 1; vk < 256; ++vk) {
         if (wantKey[vk]) GhInputSetSynKey(vk, true);
         else if (g_synVk[vk]) GhInputSetSynKey(vk, false);
@@ -964,7 +1024,7 @@ static void GhInputApply()
     if (wantMouse || g_synMouse || mouse || dx || dy || wheel) {
         // Only the Half-Life menu's explicit R3 pointer wraps. Its controller
         // look, normal focus navigation and physical mouse keep their routes.
-        const bool wrapMenuX = g_inputMenuFocus.visible && !menuFocus && g_classicTitleActive &&
+        const bool wrapMenuX = g_inputMenuFocus.visible && !focus && g_classicTitleActive &&
             g_title && g_title->steamAppId == 70;
         ApplyMouseSample(mouse, dx, dy, wheel, wrapMenuX);
     }
@@ -976,9 +1036,6 @@ static GhPadSwallow GhInputBuildSwallow(uint16_t combos)
     GhPadSwallow s{};
     if (!g_kmRemapOn) return s;
     auto bound = [combos](int src) {
-        if (src < GH_SRC_LS && (g_inputMenuFocus.blockedButtons & ghcontrols::Bit(src))) return true;
-        if (g_inputMenuFocus.visible && src==GH_SRC_R3) return true;
-        if (g_inputMenuFocus.active && src>=GH_SRC_DU && src<=GH_SRC_DR) return true;
         if (g_ghProf.bind[src].kind != GH_TGT_NONE) return true;
         return src < GH_SRC_LS && ((combos & ghcontrols::Bit(src)) ||
             std::find(g_ghProf.modifiers.begin(),g_ghProf.modifiers.end(),src+1) != g_ghProf.modifiers.end());
@@ -1011,8 +1068,13 @@ static void GhPublishInputMask(uint16_t combos)
                        std::any_of(std::begin(g_ghProf.combo),std::end(g_ghProf.combo),follows);
     g_inputPublishedCombos = combos;
     auto s = GhInputBuildSwallow(combos);
-    g_kmPadPointer.store(g_kmRemapOn && !g_inputMenuFocus.active && (g_ghProf.bind[GH_SRC_LS].kind==GH_TGT_MOUSE ||
-                                          g_ghProf.bind[GH_SRC_RS].kind==GH_TGT_MOUSE));
+    uint32_t capture = g_guestMenuRouter.Capture();
+    if (GhGetGuestMenuMode()!=ghguestmenu::Mode::Gameplay) capture |= ghguestmenu::MenuInputs;
+    if (g_inputMenuFocus.visible || (g_inputMenuFocus.blockedButtons & ghcontrols::Bit(GH_SRC_R3)))
+        capture |= XINPUT_GAMEPAD_RIGHT_THUMB;
+    g_guestMenuCaptureMask.store(capture);
+    g_kmPadPointer.store(GhGuestForcedPointer() || (g_kmRemapOn && g_guestMenuRouter.Current()==ghguestmenu::Mode::Gameplay &&
+        (g_ghProf.bind[GH_SRC_LS].kind==GH_TGT_MOUSE || g_ghProf.bind[GH_SRC_RS].kind==GH_TGT_MOUSE)));
     g_inputSwallowMask.store(s.buttons | (unsigned(s.ls)<<16) | (unsigned(s.rs)<<17) |
                              (unsigned(s.lt)<<18) | (unsigned(s.rt)<<19) |
                              (unsigned(g_classicTitleActive && g_kmRemapOn)<<20));
@@ -1020,16 +1082,16 @@ static void GhPublishInputMask(uint16_t combos)
 
 static bool GhInputFilterMerged() { return (g_inputSwallowMask.load() & (1u<<20))!=0; }
 
-static GhPadSwallow GhInputSwallow()
+static GhPadSwallow GhInputSwallow(bool includeMenu)
 {
-    auto bits = g_inputSwallowMask.load();
+    auto bits = g_inputSwallowMask.load() | (includeMenu ? GhGuestMenuCapture() : 0);
     return {WORD(bits),bool(bits&(1u<<16)),bool(bits&(1u<<17)),bool(bits&(1u<<18)),bool(bits&(1u<<19))};
 }
 
 static void GhInputMaskXInput(XINPUT_GAMEPAD* g)
 {
-    if (!g || !g_kmRemapOn) return;
-    GhPadSwallow s = GhInputSwallow();
+    if (!g) return;
+    GhPadSwallow s = GhInputSwallow(true);
     g->wButtons = (WORD)(g->wButtons & ~s.buttons);
     if (s.ls) { g->sThumbLX = 0; g->sThumbLY = 0; }
     if (s.rs) { g->sThumbRX = 0; g->sThumbRY = 0; }
@@ -1037,10 +1099,10 @@ static void GhInputMaskXInput(XINPUT_GAMEPAD* g)
     if (s.rt) g->bRightTrigger = 0;
 }
 
-static void GhInputMaskWgi(GhWgiPadReading* out)
+static void GhInputMaskWgi(GhWgiPadReading* out, bool includeMenu)
 {
-    if (!out || !g_kmRemapOn) return;
-    GhPadSwallow s = GhInputSwallow();
+    if (!out) return;
+    GhPadSwallow s = GhInputSwallow(includeMenu);
     if (s.buttons & XINPUT_GAMEPAD_START)           out->Buttons &= ~0x1u;
     if (s.buttons & XINPUT_GAMEPAD_BACK)            out->Buttons &= ~0x2u;
     if (s.buttons & XINPUT_GAMEPAD_A)               out->Buttons &= ~0x4u;
@@ -1060,6 +1122,8 @@ static void GhInputMaskWgi(GhWgiPadReading* out)
     if (s.ls) { out->LeftThumbstickX = 0; out->LeftThumbstickY = 0; }
     if (s.rs) { out->RightThumbstickX = 0; out->RightThumbstickY = 0; }
 }
+
+static void GhInputMaskWgi(GhWgiPadReading* out) { GhInputMaskWgi(out,true); }
 
 static void GhInputBoot()
 {
@@ -1099,6 +1163,8 @@ static bool GhInputSelectId(const char* id, bool persist)
 static void GhInputOnGuestStart(uint32_t app, const wchar_t* guestDir, const std::wstring& guest)
 {
     GhInputBoot();
+    g_guestMenuChoice.store(ghguestmenu::Mode::Gameplay);
+    GhInputReleaseAll();
     g_guestCursorReported.store(false);
     g_guestCursorCount.store(0);
     g_guestCursorNull.store(false);

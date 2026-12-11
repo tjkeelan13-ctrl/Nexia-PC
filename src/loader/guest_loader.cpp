@@ -35812,6 +35812,9 @@ static std::atomic<bool> g_guestInputReady{false};
 static volatile bool     g_guestRunning = false;
 static void GhInputApply();
 static bool GhInputFilterMerged();
+static uint32_t GhGuestMenuCapture();
+static bool GhGuestForcedPointer();
+static void GhInputResumeFromGuide();
 static void GhInputReleaseAll();
 static void GhInputOnGuestStart(uint32_t app, const wchar_t* guestDir, const std::wstring& guest);
 static std::atomic<bool> g_guestUserQuit{false};  // skip SESSION ENDED splash
@@ -36028,8 +36031,8 @@ static void DrawCursorOverlay(ID3D11Resource* dst)
     // alone left the cursor stamped after remap was turned off (SetRemap(true)
     // sets g_kmActive and never cleared it).
     if (g_guestRunning && !g_kmPadPointer.load()) return;
-    if (g_guestRunning && (g_guestCursorCount.load() < 0 || g_guestCursorNull.load())) return;
-    if (!active && g_kmRemapOn) { active = true; }
+    if (g_guestRunning && !GhGuestForcedPointer() && (g_guestCursorCount.load() < 0 || g_guestCursorNull.load())) return;
+    if (!active && g_kmPadPointer.load()) { active = true; }
 #endif
     if (!active) return;
     const int w = int(g_gfx.rtW), h = int(g_gfx.rtH);
@@ -36468,7 +36471,7 @@ static bool FillInjectedMsg(LPMSG m, HWND h = nullptr, UINT mn = 0, UINT mx = 0,
     const bool remove = (flags & PM_REMOVE) != 0;
     bool scan = (mn || mx) && g_nexiaFilteredPump.load(std::memory_order_relaxed);
 #ifdef GH_LAUNCHER
-    scan = scan || ((mn || mx) && GhInputFilterMerged());
+    scan = scan || ((mn || mx) && (GhInputFilterMerged() || GhGuestMenuCapture()));
 #endif
     const ghinjected::Filter filter{ reinterpret_cast<uintptr_t>(h), reinterpret_cast<uintptr_t>(kFakeHwnd), mn, mx };
     // #199 bit 16. Activation is Unity's, and cell B measured what it costs
@@ -38790,8 +38793,7 @@ static DWORD WINAPI Bed_XInputGetState(DWORD idx, XINPUT_STATE* state)
     } else {
         if ((g.wButtons & XINPUT_GAMEPAD_START) && (g.wButtons & XINPUT_GAMEPAD_BACK))
             g.wButtons = (WORD)(g.wButtons & ~(XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_BACK));
-        if (g_kmRemapOn)
-            GhInputMaskXInput(&g);
+        GhInputMaskXInput(&g);
     }
 #endif
     state->Gamepad = g;
@@ -38956,6 +38958,7 @@ static void OverlayPollChord()
     bool was = (prev & chord) == chord;
     prev = b;
     if (now && !was) {
+        if (g_overlayOpen) GhInputResumeFromGuide();
         g_overlayOpen = !g_overlayOpen;
         if (!g_overlayOpen) {
             g_overlayDrawn = false;

@@ -113,9 +113,10 @@ int wmain(int argc,wchar_t** argv)
     tick();
     tick(0,0,24000,-26000); assert(g_vkDown[VK_RIGHT] && !g_vkDown['D'] && !g_kmPadPointer && !lookX);
     tick(); events.clear();
-    tick(XINPUT_GAMEPAD_LEFT_SHOULDER); assert(g_vkDown[VK_SHIFT] && g_vkDown[VK_TAB] && !wheel);
-    assert(events.size()==2 && events[0].vk==VK_SHIFT && events[1].vk==VK_TAB);
-    tick(); assert(!g_vkDown[VK_SHIFT] && !g_vkDown[VK_TAB]);
+    tick(XINPUT_GAMEPAD_LEFT_SHOULDER); assert(g_vkDown[VK_LEFT] && !g_vkDown[VK_TAB] && !wheel);
+    assert(events.size()==1 && events[0].vk==VK_LEFT);
+    tick(XINPUT_GAMEPAD_RIGHT_SHOULDER); assert(g_vkDown[VK_RIGHT] && !g_vkDown[VK_LEFT] && !wheel);
+    tick(); assert(!g_vkDown[VK_RIGHT]);
     tick(XINPUT_GAMEPAD_RIGHT_THUMB); assert(!g_vkDown[VK_CONTROL] && g_kmPadPointer);
     tick(); tick(XINPUT_GAMEPAD_A); assert(mouse==1 && !g_vkDown[VK_RETURN] && !wrapMenuX);
     tick(XINPUT_GAMEPAD_DPAD_LEFT); assert(!mouse && !g_kmPadPointer && g_vkDown[VK_LEFT]);
@@ -154,5 +155,55 @@ int wmain(int argc,wchar_t** argv)
     assert(g_ghProf.sens==150 && !GhInputIsBuiltinId(g_ghProf.id));
     launch(hl); assert(g_ghProf.sens==150 && g_ghProf.bind[GH_SRC_RT].kind==GH_TGT_GAME_JUMP);
     launch(hl2); assert(!GhInputFilterMerged()); assert(!strcmp(g_ghProf.id,"builtin-wasd") && g_ghProf.lookDead==-1);
-    puts("Windows title preset, profile precedence, live config refresh, raw keys, controller masks and wheel integration passed");
+    GhTitle native{123,"builtin-off"};
+    launch(native); tick(XINPUT_GAMEPAD_A,0,27000);
+    // Picking focus with A and a tilted stick cannot operate the guest.
+    GhSetGuestMenuMode(ghguestmenu::Mode::Focus);
+    tick(XINPUT_GAMEPAD_A,0,27000);
+    assert(!g_vkDown[VK_RETURN] && !g_vkDown[VK_RIGHT] && GhGuestMenuCapture());
+    xi=g_padState; xi.wButtons|=XINPUT_GAMEPAD_X; GhInputMaskXInput(&xi);
+    assert(xi.wButtons==XINPUT_GAMEPAD_X && !xi.sThumbLX && !g_kmRemapOn);
+    wgi={}; wgi.Buttons=4; wgi.LeftThumbstickX=1.;
+    GhInputMaskWgi(&wgi,false); assert(wgi.Buttons==4 && wgi.LeftThumbstickX==1.);
+    GhInputMaskWgi(&wgi,true); assert(!wgi.Buttons && wgi.LeftThumbstickX==0.);
+    tick(); tick(XINPUT_GAMEPAD_A); assert(g_vkDown[VK_RETURN] && !mouse);
+    tick(); tick(XINPUT_GAMEPAD_B); assert(g_vkDown[VK_ESCAPE]);
+    tick(); tick(0,0,-26000); assert(g_vkDown[VK_LEFT]); tick();
+    events.clear();
+    tick(XINPUT_GAMEPAD_LEFT_SHOULDER);
+    assert(events.size()==3 && events[0].vk==VK_CONTROL && events[1].vk==VK_SHIFT && events[2].vk==VK_TAB);
+    tick(XINPUT_GAMEPAD_RIGHT_SHOULDER);
+    assert(events.size()==6 && events[3].msg==WM_KEYUP && events[3].vk==VK_TAB &&
+           events[4].msg==WM_KEYUP && events[4].vk==VK_SHIFT && events[5].msg==WM_KEYDOWN && events[5].vk==VK_TAB);
+    tick(); assert(events[6].vk==VK_TAB && events[7].vk==VK_CONTROL && !g_vkDown[VK_CONTROL]);
+    tick(XINPUT_GAMEPAD_A,255,24000);
+    GhSetGuestMenuMode(ghguestmenu::Mode::Gameplay);
+    xi=g_padState; GhInputMaskXInput(&xi);
+    assert(!xi.wButtons && !xi.sThumbLX && !xi.bRightTrigger && !g_vkDown[VK_RETURN]);
+    tick(XINPUT_GAMEPAD_A,255,24000); xi=g_padState; GhInputMaskXInput(&xi); assert(!xi.wButtons && !xi.sThumbLX);
+    tick(); tick(XINPUT_GAMEPAD_A,255,24000); xi=g_padState; GhInputMaskXInput(&xi);
+    assert(xi.wButtons==XINPUT_GAMEPAD_A && xi.sThumbLX==24000 && xi.bRightTrigger==255);
+    tick(); GhSetGuestMenuMode(ghguestmenu::Mode::Pointer); tick();
+    tick(XINPUT_GAMEPAD_A,0,0,24000); assert(mouse==1 && g_kmPadPointer && !g_vkDown[VK_RETURN]); tick();
+    tick(XINPUT_GAMEPAD_B); assert(!mouse && g_vkDown[VK_ESCAPE]); tick();
+    wheel=0; tick(XINPUT_GAMEPAD_LEFT_SHOULDER); assert(wheel==120); tick();
+    g_padConnected=false; tick(); g_padConnected=true; tick(XINPUT_GAMEPAD_A); assert(!mouse);
+    tick(); tick(XINPUT_GAMEPAD_A); assert(mouse==1);
+    launch(native); tick(); assert(!mouse && !GhGuestMenuCapture() && GhGetGuestMenuMode()==ghguestmenu::Mode::Gameplay);
+
+    // A WASD game waits for a cursor report; Q/F are tab keys only inside its menus.
+    GhTitle portal{400,"builtin-wasd-vgui"};
+    launch(portal); tick(); tick(XINPUT_GAMEPAD_DPAD_LEFT);
+    assert(!g_inputMenuFocus.active); tick();
+    g_guestCursorReported=true; tick();
+    tick(XINPUT_GAMEPAD_LEFT_SHOULDER); assert(g_vkDown[VK_LEFT] && !g_vkDown['Q']); tick();
+    g_guestCursorNull=true; tick(); tick(XINPUT_GAMEPAD_LEFT_SHOULDER); assert(g_vkDown['Q'] && !g_vkDown[VK_LEFT]); tick();
+    // A/B and both shoulders are reserved even if the user's remap puts a
+    // modifier or another gameplay command on these physical controls.
+    g_ghProf.bind[GH_SRC_A]={GH_TGT_KEY,'V'}; g_ghProf.bind[GH_SRC_B]={GH_TGT_KEY,'F'};
+    g_ghProf.modifiers[GH_SRC_X]=GH_SRC_A+1;
+    GhSetGuestMenuMode(ghguestmenu::Mode::Focus); tick();
+    tick(XINPUT_GAMEPAD_A); assert(g_vkDown[VK_RETURN] && !g_vkDown['V']); tick();
+    tick(XINPUT_GAMEPAD_B); assert(g_vkDown[VK_ESCAPE] && !g_vkDown['F']); tick();
+    puts("Windows title profiles, guest focus and pointer, tab chords, controller masks and gameplay restoration passed");
 }
