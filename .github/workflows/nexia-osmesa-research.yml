@@ -8,6 +8,10 @@ on:
       - 'toolchain/research/gd-gl/osmesa_probe.cpp'
       - 'toolchain/research/gd-gl/provider/**'
       - 'toolchain/research/gd-gl/wgl/**'
+      - 'toolchain/research/gd-gl/presentation/**'
+      - 'toolchain/research/gd-gl/routing/**'
+      - 'toolchain/research/gd-gl/hardware/**'
+      - 'toolchain/research/gd-gl/d3d11_upload_probe.cpp'
       - 'toolchain/research/gd-gl/pack-test.ps1'
   workflow_call:
   workflow_dispatch:
