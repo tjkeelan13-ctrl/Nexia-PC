@@ -30,7 +30,7 @@ It is plain HTTP. There is no TLS because a console on a home network has no nam
 
 ## Turning it on
 
-RB on the wall opens "From a PC" (`LauncherFromPc`). In a build with `GH_REMOTE_RELAY` the same action is labelled "PC & phone" and the page also offers Y for [Manage from anywhere](remote-manage.md); a default build has neither. A toggles the server (`LuiWebStart` / `LuiWebStop`); the choice persists as `LocalState\gh_web_on.txt`. The page shows the address as text and as a QR code. X forgets all paired browsers.
+System → Manage (or Menu → Manage on the legacy wall) opens "From a PC" (`LauncherFromPc`). In a build with `GH_REMOTE_RELAY` the same action is labelled "PC & phone" and the page also offers Y for [Manage from anywhere](remote-manage.md); a default build has neither. A toggles the server (`LuiWebStart` / `LuiWebStop`); the choice persists as `LocalState\gh_web_on.txt`. The page shows the address as text and as a QR code. X forgets all paired browsers.
 
 The address shown is the console's private IPv4 address, found by `LuiWebLanAddr` (it asks the network stack which interface it would use to reach the internet, without sending anything). If the console has no RFC 1918 address the page says so.
 

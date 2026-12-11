@@ -5282,9 +5282,9 @@ static bool LuiShaderBakeGate(const std::wstring& guest)
 {
     if (g_bake.phase != 1 || guest.find(kBakeApp) == std::wstring::npos) return true;
     Diag("SHBAKE launch waits for the bake (baked=" + std::to_string(g_bake.baked.load()) + ")");
-    WORD prev = 0xFFFF;
+    ghinput::MenuController nav;
     while (g_bake.phase == 1) {
-        if (LuiPadPressed(prev) & XINPUT_GAMEPAD_B) { Diag("SHBAKE wait left (B)"); return false; }
+        if (LuiMenuPressed(nav) & XINPUT_GAMEPAD_B) { Diag("SHBAKE wait left (B)"); return false; }
         const uint64_t tot = g_bake.scanTotal.load(), got = g_bake.scanBytes.load();
         g_dlProg.head = L"Preparing shaders for this console (once per game update)";
         g_dlProg.phase = g_bake.pending.load() == 0 ? std::wstring(L"Checking this install  ·  B to go back")

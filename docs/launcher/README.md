@@ -44,27 +44,29 @@ Three headers that sound related but are not launcher code:
 
 ## Pages and navigation
 
+In Nexia menus, **A** selects the highlighted item and **B** cancels or goes back one level. Use the **D-pad** or **left stick** to move focus. **LB** selects the previous tab or section and **RB** selects the next one on tabbed pages. Holding a direction scrolls after a short delay. Select and Back require a fresh press. A controller that reconnects with a button held waits for release. Games keep their own bindings.
+
 | Page | Function | Reached by |
 |---|---|---|
 | First run | `LuiOnboardIfFirstRun` | Automatically, once |
 | Sign-in (QR) | `LuiAddonSignInScreen` / `LuiDrawLogin` | When an add-on asks to sign in; B skips |
 | Library wall | `LauncherPickGuest` / `LuiDrawMenu` | Start of every session |
 | Title screen | `LuiDrawTitlePage` | A on a wall item |
-| Settings | `LauncherSettings` | LB on the wall or Settings on Home |
-| From a PC (Manage from a browser) | `LauncherFromPc` | RB on the wall. Labelled "PC & phone" in a `GH_REMOTE_RELAY` build |
+| Settings | `LauncherSettings` | System → Settings, or Menu → Settings on the legacy wall |
+| From a PC (Manage from a browser) | `LauncherFromPc` | System → Manage, or Menu → Manage on the legacy wall. Labelled "PC & phone" in a `GH_REMOTE_RELAY` build |
 | Manage from anywhere | `LauncherRemote` | Y on PC & phone. Only in a build with `GH_REMOTE_RELAY` |
 | Updates | `LauncherPackages` | START (Menu) on the wall |
-| Mods / Workshop | `LauncherMods` / `LauncherWorkshop` | RB on a title screen |
+| Mods / Workshop | `LauncherMods` / `LauncherWorkshop` | Game options on the title screen |
 | Crash screen | `LauncherShowCrash` | After a guest ends badly |
 | In-game overlay | `OverlayTick` / `OverlayBlit` | Menu + View together, while a game runs |
 
-Wall controls: d-pad or left stick moves, A opens, Y searches, B backs out (search, title screen, drawers, query, in that order). X on a managed library tile opens an uninstall confirmation. On a title screen A plays or installs, X also opens the uninstall confirmation, VIEW verifies files, RB opens Mods or Workshop.
+Wall controls: d-pad or left stick moves, A opens, Y searches, B backs out (search, title screen, drawers, query, in that order). X on a managed library tile opens an uninstall confirmation. On a title screen, select Play or Install, or move right to Game options for supported Workshop, Mods, Verify and Uninstall actions. LB and RB move between library filters or game-page sections.
 
 The wall also runs maintenance jobs dropped as a text file, `LocalState\gh_cmd.txt` (ops: `list`, `install <appid>`, `resume`, `verify`, `uninstall <appid> --confirm <appid>`, `theme [id]`, `help`). The result is written to `gh_cmd_out.txt`. This is how the launcher is scripted without a controller; see [../deploying.md](../deploying.md).
 
 ## Nexia PC home
 
-Home contains the game library, installed games, search, owned games ready to install, and the last played title when available. System contains Manage, Updates, Settings and available Diagnostics. Move right past Home’s tiles to enter System, or left past System’s tiles to return to Home. The D-pad and left stick enter on the same row. RB opens System, and LB returns to Home, restoring the last selected tile. A opens the selected tile. A pointer can select a tile, choose a heading or click the neighboring hub’s preview on the corresponding edge. B returns to Home from System and opens the library from Home.
+Home contains the game library, installed games, search, owned games ready to install, and the last played title when available. System contains Manage, Updates, Settings and available Diagnostics. Move right past Home’s tiles to enter System, or left past System’s tiles to return to Home. The D-pad and left stick enter on the same row. RB opens System, and LB returns to Home, restoring the last selected tile. A opens the selected tile. A pointer can select a tile, choose a heading or click the neighboring hub’s preview on the corresponding edge. B returns from the tab headings to the tiles, then from System to Home. At the Home root it keeps the current selection.
 
 My games opens the owned and local library. Search opens its search field. Installed and Ready to install open the corresponding library drawers. Last played opens the newest playable local game's title page and uses its cached artwork and owned Steam store description when available. A description that exceeds the tile ends in an ellipsis. Home shows Ready to install in the second feature tile until there is an eligible play record. Manage opens the existing console management page. Updates lists signed add-ons and available versions. Its tile shows “No updates” after a successful check that finds none. The install action is available for new packages and newer versions. Settings groups Appearance, Controls and Diagnostics. Switch tabs with LB/RB or left/right. Select Theme or Text size to open its dropdown. Controls opens game and player bindings. Diagnostics offers available reports and experiments. The Crash reports page supports local ZIP export and private report delivery. [Crash report controls](crash-report.md)
 

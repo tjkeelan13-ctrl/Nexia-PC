@@ -2,7 +2,6 @@
 // external source refreshes. Keep the executable as well as the Steam app ID:
 // a single game may expose several launch targets.
 #pragma once
-#include "gh_universal_input.h"
 #include <algorithm>
 #include <cstdint>
 #include <cwctype>
@@ -67,27 +66,4 @@ struct PageOrigin {
     }
 };
 
-// Consume only the controls held during a page transition. Other controls,
-// including a stick moved in the opposite direction, remain immediately usable.
-class ReleaseHeld {
-    uint16_t buttons = 0;
-    int stickX = 0, stickY = 0;
-    static int Direction(int16_t v) { return (v > 16000) - (v < -16000); }
-public:
-    void Capture(ghinput::PadSample pad) {
-        buttons = pad.buttons;
-        stickX = Direction(pad.leftX);
-        stickY = Direction(pad.leftY);
-    }
-    ghinput::PadSample Read(ghinput::PadSample pad) {
-        if (!pad.connected) { Capture({}); return {}; }
-        buttons &= pad.buttons;
-        pad.buttons &= ~buttons;
-        if (stickX && Direction(pad.leftX)==stickX) pad.leftX = 0;
-        else stickX = 0;
-        if (stickY && Direction(pad.leftY)==stickY) pad.leftY = 0;
-        else stickY = 0;
-        return pad;
-    }
-};
-}
+} // namespace ghlibrary

@@ -2,6 +2,9 @@
 
 ## Experimental integration builds
 
+- Nexia menus share one controller layout. A selects, B goes back, and the D-pad and left stick move the highlight. LB/RB switch tabs in Settings, library filters and the in-game controller guide, and jump between sections on game pages.
+- Game options, Workshop, Updates, crash recovery and the memory test now support selecting the displayed action with A. Reconnecting a controller or returning from a child menu suppresses inputs held during the transition.
+
 - Half-Life’s 32-bit C runtime now formats mixed narrow and UTF-16 UI labels and handles long labels. In the game menu, the precision pointer wraps at either horizontal edge. The in-game guide exposes **Look / pointer speed** without opening Half-Life’s Keyboard tab.
 - Geometry Dash now receives its window creation data before its first focus event, and can retrieve the pointer stored by its window class. Garry’s Mod’s public executable now finds libraries in its engine directory and beside the importing module.
 - An authorized x64 failure report can identify the most recently called unresolved Windows SDK import on the traced guest entry thread. The report stores a numeric catalog ID. [Hardware observations and verification](COMPATIBILITY.md#december-4-series-x-retest-on-01236)

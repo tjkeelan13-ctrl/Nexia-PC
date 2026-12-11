@@ -97,8 +97,8 @@ There is no single settings page. Settings live where they apply:
 
 | Setting | Where | Stored in |
 |---|---|---|
-| Theme, text size, screen-edge inset | Themes page (LB) | `LocalState\gh_theme\active.txt`, `settings.txt` |
-| Manage from a browser on/off, forget browsers | From a PC (RB) | `LocalState\gh_web_on.txt`, `gh_web_sessions.json` |
+| Theme, text size, screen-edge inset | System → Settings → Appearance | `LocalState\gh_theme\active.txt`, `settings.txt` |
+| Manage from a browser on/off, forget browsers | System → Manage | `LocalState\gh_web_on.txt`, `gh_web_sessions.json` |
 | Manage from anywhere on/off, phones (only with `GH_REMOTE_RELAY`) | PC & phone, then Y | `LocalState\gh_remote_on.txt`, `LocalState\gh_remote\` |
 | Controller remap and profiles | In-game overlay | `LocalState\gh_input\` |
 | Per-title options | Title packages, not UI | See [../packages.md](../packages.md) |

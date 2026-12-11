@@ -85,16 +85,13 @@ int main()
     // B / A / direction held across the title boundary cannot move the wall,
     // reopen a game or cancel another page. Fresh input on other axes works.
     using namespace ghinput;
-    ghlibrary::ReleaseHeld gate;
-    gate.Capture({uint16_t(A|B|DpadDown),0,-20000,true});
-    auto masked=gate.Read({uint16_t(A|B|DpadDown|X),20000,-21000,true});
-    assert(masked.buttons==X && masked.leftX==20000 && masked.leftY==0);
-    masked=gate.Read({B,0,20000,true});
-    assert(masked.buttons==0 && masked.leftY==20000);
-    masked=gate.Read({A,0,-22000,true});
-    assert(masked.buttons==A && masked.leftY==-22000);
-    gate.Capture({B,18000,0,true});
-    assert(!gate.Read({0,0,0,false}).connected);
-    masked=gate.Read({B,18000,0,true});
-    assert(masked.connected && masked.buttons==B && masked.leftX==18000);
+    MenuController gate;
+    assert(!gate.PollButtons({uint16_t(A | B | DpadDown),0,-20000,true}, {}, 10));
+    assert(gate.PollButtons({uint16_t(A | B | DpadDown | X),0,-21000,true}, {}, 26) == X);
+    assert(!gate.PollButtons({0,0,0,true}, {}, 42));
+    assert(gate.PollButtons({A,0,22000,true}, {}, 58) == (A | DpadUp));
+    assert(!gate.PollButtons({0,0,0,false}, {}, 74));
+    assert(!gate.PollButtons({B,18000,0,true}, {}, 90));
+    assert(!gate.PollButtons({0,0,0,true}, {}, 106));
+    assert(gate.PollButtons({B,0,0,true}, {}, 122) == B);
 }
