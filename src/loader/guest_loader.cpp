@@ -55316,6 +55316,7 @@ static const char* GhConsoleModelName() { return "UNKNOWN"; }   // launcher_ui.h
 #endif
 #ifdef GH_LAUNCHER
 #include "gh_input.h"
+#include "gh_dialog_focus.h"
 #include "launcher_ui.h"
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
 #include "gh_launch_capture_io.h"
@@ -55333,32 +55334,38 @@ static const char* GhConsoleModelName() { return "UNKNOWN"; }   // launcher_ui.h
 static bool LuiPrepareLaunchCapture() noexcept
 {
     if (!LuiBeginLaunchCapture() || !g_lui.dc) return true;
-    WORD previous = 0xffff;
+    ghinput::MenuController menuInput;
+    ghdialog::Focus focus;
     ULONGLONG waiting = GetTickCount64(), confirmedAt = 0;
     for (;;) {
-        const WORD pressed = LuiPadPressed(previous);
-        if (pressed & XINPUT_GAMEPAD_B) { LuiFinishLaunchCapture(true); return false; }
-        if (pressed & XINPUT_GAMEPAD_A) return true;
+        const WORD pressed = LuiMenuPressed(menuInput);
         const auto now = GetTickCount64();
         const auto status = LuiLaunchCaptureStatus();
         const bool confirmed = status == ghcapture::Status::Confirmed;
         const bool retry = !confirmed && (status == ghcapture::Status::Failed || now - waiting >= 5000);
+        const bool retryAvailable = retry && LuiCaptureCanRetry();
+        const auto command = focus.Apply(ghinput::MenuController::Actions(pressed), retryAvailable ? 2 : 1);
+        if (command == ghdialog::Command::Back) { LuiFinishLaunchCapture(true); return false; }
+        if (command == ghdialog::Command::Select && focus.Row() == 0) return true;
         if (confirmed) {
             if (!confirmedAt) confirmedAt = now;
             if (now - confirmedAt >= 650) return true;
-        } else if (retry && (pressed & XINPUT_GAMEPAD_X) && LuiRetryCapture()) {
+        } else if (retryAvailable && (command == ghdialog::Command::Select || (pressed & XINPUT_GAMEPAD_X)) && LuiRetryCapture()) {
             waiting = now;
         }
-        GhUiMessageVM vm;
+        GhUiModalVM vm;
+        vm.overPage = false;
         vm.chrome.title.set(L"Nexia PC");
         vm.heading.set(confirmed ? L"Launch checkpoint received" : retry ? L"Checkpoint not confirmed" : L"Sending launch checkpoint");
         vm.body.set(confirmed ? L"The private inbox received the start of this launch. Opening your game."
-                    : retry ? L"You can continue without confirmation, or go back to Diagnostics."
+                    : retry ? L"You can open your game now or return to the launcher."
                     : L"Nexia is sending the starting stage before opening the game.");
-        vm.chrome.addHint(GH_GLYPH_A, L"Open game");
-        vm.chrome.addHint(GH_GLYPH_B, L"Back");
-        if (retry && LuiCaptureCanRetry()) vm.chrome.addHint(GH_GLYPH_X, L"Retry");
-        g_lui.dc->BeginDraw(); GhUiPageMessage(vm); g_lui.dc->EndDraw(); LuiPresent();
+        vm.addChoice(L"Open game");
+        if (retryAvailable) vm.addChoice(L"Retry checkpoint");
+        vm.sel = focus.Row();
+        vm.addHint(GH_GLYPH_A, L"Select");
+        vm.addHint(GH_GLYPH_B, L"Back");
+        g_lui.dc->BeginDraw(); GhUiPageModal(vm); g_lui.dc->EndDraw(); LuiPresent();
         Sleep(16);
     }
 }
@@ -55374,17 +55381,14 @@ static void GhReturnToFreshLauncher(ghsession::Outcome outcome, bool offerReport
     bool automatic = guestStillRunning || ghsession::NormalReturn(outcome) || !g_lui.dc;
     bool restartTried = false;
     ULONGLONG started = 0;
-    WORD previous = 0xffff;
+    ghinput::MenuController menuInput;
+    ghdialog::Focus focus;
     for (;;) {
         // A retained guest may still own pad or graphics locks. This path
         // only needs the system dispatcher for the platform restart request.
-        const WORD pressed = guestStillRunning ? 0 : LuiPadPressed(previous);
+        const WORD pressed = guestStillRunning ? 0 : LuiMenuPressed(menuInput);
         if (guestStillRunning && g_dispatcher)
             g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-        if (!guestStillRunning && (pressed & XINPUT_GAMEPAD_B)) {
-            CoreApplication::Exit();
-            return;
-        }
         if (restart) {
             try {
                 if (restart.Status() != AsyncStatus::Started) {
@@ -55400,13 +55404,29 @@ static void GhReturnToFreshLauncher(ghsession::Outcome outcome, bool offerReport
         const bool canRender = !guestStillRunning && static_cast<bool>(g_lui.dc);
         const bool transferring = g_luiTransfer.Active();
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-        if (canRender && !restart && offerReport && (pressed & XINPUT_GAMEPAD_Y)) {
+        const bool reportAvailable = offerReport;
+#else
+        const bool reportAvailable = false;
+#endif
+        const int choices = 2 + int(reportAvailable);
+        const auto command = canRender && !restart
+            ? focus.Apply(ghinput::MenuController::Actions(pressed), choices) : ghdialog::Command::None;
+        const bool selected = command == ghdialog::Command::Select;
+        if (selected && focus.Row() == choices - 1) {
+            CoreApplication::Exit();
+            return;
+        }
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+        if (canRender && !restart && reportAvailable && command != ghdialog::Command::Back &&
+            ((pressed & XINPUT_GAMEPAD_Y) || (selected && focus.Row() == 1))) {
             LuiShowPrivateReport();
-            previous = 0xffff;
+            menuInput.Reset();
             continue;
         }
 #endif
-        if (!restart && ((canRender && (pressed & XINPUT_GAMEPAD_A)) || (automatic && (guestStillRunning || !transferring)))) {
+        // B returns to the saved launcher location via the required clean process.
+        const bool returnToLauncher = command == ghdialog::Command::Back || (selected && focus.Row() == 0);
+        if (!restart && (returnToLauncher || (automatic && (guestStillRunning || !transferring)))) {
             automatic = false;
             restartTried = true;
             started = GetTickCount64();
@@ -55418,7 +55438,8 @@ static void GhReturnToFreshLauncher(ghsession::Outcome outcome, bool offerReport
             CoreApplication::Exit();   // Restart declined and the dashboard renderer is unavailable.
             return;
         }
-        GhUiMessageVM vm;
+        GhUiModalVM vm;
+        vm.overPage = false;
         vm.chrome.title.set(L"Nexia PC");
         vm.heading.set(ghsession::NormalReturn(outcome) ? L"Restart to return to Nexia PC" : GhSessionTitle(outcome));
         if (restart)
@@ -55433,13 +55454,16 @@ static void GhReturnToFreshLauncher(ghsession::Outcome outcome, bool offerReport
             vm.body.set(L"Current installs can finish here before Nexia PC restarts. Restart now to resume them later.");
         else
             vm.body.set(L"Xbox could not finish the restart. Retry, or close Nexia PC and open it again.");
-        if (!restart) vm.chrome.addHint(GH_GLYPH_A, restartTried ? L"Retry restart" : L"Restart now");
-#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-        if (!restart && offerReport) vm.chrome.addHint(GH_GLYPH_Y, L"Crash report");
-#endif
-        vm.chrome.addHint(GH_GLYPH_B, L"Close Nexia PC");
+        if (!restart) {
+            vm.addChoice(restartTried ? L"Retry restart" : L"Return to launcher");
+            if (reportAvailable) vm.addChoice(L"Crash report");
+            vm.addChoice(L"Close Nexia PC");
+            vm.sel = focus.Row();
+            vm.addHint(GH_GLYPH_A, L"Select");
+            vm.addHint(GH_GLYPH_B, L"Back");
+        }
         g_lui.dc->BeginDraw();
-        GhUiPageMessage(vm);
+        GhUiPageModal(vm);
         g_lui.dc->EndDraw();
         LuiPresent();
         Sleep(32);

@@ -1,4 +1,5 @@
 #include "gh_json.h"
+#include "gh_dialog_focus.h"
 #include "gh_read_fault.h"
 #include "x86/gh_x86_import_evidence.h"
 
@@ -15,6 +16,32 @@ static std::span<const uint8_t> Bytes(std::string_view text)
 
 int main()
 {
+    // Restart / report / close rows, and the checkpoint's optional retry row.
+    // Exercise the same controller and directional actions used by the modal.
+    {
+        using enum ghdialog::Command;
+        ghdialog::Focus focus;
+        ghinput::MenuController pad;
+        auto tick = [&](uint16_t buttons, int16_t x, int16_t y, int rows) {
+            static uint32_t now = 0;
+            return focus.Apply(pad.Poll({buttons, x, y, true}, {}, ++now), rows);
+        };
+        assert(tick(ghinput::A, 0, 0, 3) == None);  // held on entry
+        assert(tick(0, 0, 0, 3) == None);
+        assert(tick(ghinput::DpadDown, 0, 0, 3) == None && focus.Row() == 1);
+        assert(tick(ghinput::A, 0, 0, 3) == Select && focus.Row() == 1);
+        assert(tick(0, -25000, 0, 3) == None && focus.Row() == 0);
+        assert(tick(0, 25000, 0, 3) == None && focus.Row() == 1);
+        assert(tick(0, 0, -25000, 3) == None && focus.Row() == 2);
+        assert(tick(ghinput::A | ghinput::B, 0, 0, 3) == Back);  // B never selects Close
+        assert(tick(0, 0, 0, 3) == None);
+        assert(tick(ghinput::A, 0, 0, 1) == None && focus.Row() == 0);  // row vanished
+        assert(tick(0, 0, 25000, 1) == None && focus.Row() == 0);
+        assert(tick(ghinput::A, 0, 0, 1) == Select);
+        assert(focus.Apply(ghinput::Down | ghinput::Open, 3) == None && focus.Row() == 1);
+        assert(focus.Apply(ghinput::Up, 3) == None && focus.Row() == 0);
+        assert(focus.Apply(ghinput::Open, 0) == None);
+    }
     // Both x86 backends and x64 publish into the same final UI decision.
     for (const auto arch : {Architecture::X86Native, Architecture::X86Interpreter, Architecture::X64}) {
         Result active{};
