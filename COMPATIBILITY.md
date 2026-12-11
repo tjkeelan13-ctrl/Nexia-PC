@@ -87,6 +87,12 @@ A separate private 0.1.2.21 summary reached a presented frame and ended without 
 
 A private report from Nexia PC 0.1.2.28 reached a frame and then recorded an interrupted session. It includes no exit code or menu action. The player also reported vibration or judder when moving and looking simultaneously in FPS games. Record the title, active profile, direction of each stick, and whether the game was showing a menu when checking this again.
 
+### Moving and looking at the same time
+
+The December 11 Series X report names Half-Life as the reference for how aiming should feel. In other games, the player described uneven camera motion, particularly when moving in the opposite direction to the camera turn. The report did not identify the affected game or its active player profile.
+
+For a console comparison, start in gameplay facing a fixed landmark. Hold the right stick at a steady, shallow angle. Move the left stick left, release it, then move it right while keeping the right stick steady. Repeat with the right stick pointing the other way. Watch for a change in turn direction, pauses or jumps when the strafe changes. Record the game and layout if it happens. Each game can set its own sensitivity and field of view.
+
 ## Hardware baseline test #003
 
 | Field | Reported result |

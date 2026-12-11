@@ -181,7 +181,7 @@ navigation. This does not provide a console-native control experience.
 - Confirm that cursor visibility changes correctly between menus and gameplay.
 - Verify that two player profiles can use separate mappings without shared state.
 
-The player also observed jitter when strafing and looking with the right stick at the same time. Test aligned and opposing stick directions separately, with menus closed and with a menu focused. Record which game and profile exhibit it.
+The player reported uneven camera motion when strafing and turning in some games, especially when the sticks point in opposite directions. Half-Life is the player’s reference for smooth aiming. This remains open for comparison in another title on Series X. [Controller retest](COMPATIBILITY.md#moving-and-looking-at-the-same-time)
 
 ## HL-002 — Crash on opening keyboard settings
 
