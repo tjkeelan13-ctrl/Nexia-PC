@@ -39,6 +39,8 @@ public:
         if (drainEvent) CloseHandle(drainEvent);
     }
 
+    ID3D12Device* Device() const { return device12.Get(); }
+    ID3D12CommandQueue* Queue() const { return queue.Get(); }
     HRESULT LastStatus() const { return last; }
     const char* AdapterType() const { return adapterType; }
     const char* ShaderModel() const { return shaderModel; }

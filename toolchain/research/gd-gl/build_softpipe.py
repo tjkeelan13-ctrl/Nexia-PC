@@ -64,7 +64,11 @@ def build(directory, app):
         run(sys.executable, ROOT/"provider/build_provider.py", src, target, appdir, *(["--app"] if app else []))
         flags = ["/nologo", "/std:c++20", "/EHsc", f"/I{src/'include'}", "/MD", ROOT/"osmesa_probe.cpp", lib]
         if app:
-            run("cl", *flags, "/DWINAPI_FAMILY=WINAPI_FAMILY_APP", "/DNEXIA_UWP_GL_PROBE",
+            # Ship only bytecode compiled from our one-word compute test.
+            dxc = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10/bin/10.0.26100.0/x64/dxc.exe"
+            run(dxc, "-T", "cs_6_0", "-E", "main", "-force-rootsig-ver", "rootsig_1_0",
+                "-Fh", directory/"dxil_marker_bytes.h", "-Vn", "nexiaDxilMarker", ROOT/"presentation/dxil_marker.hlsl")
+            run("cl", *flags, f"/I{directory}", "/DWINAPI_FAMILY=WINAPI_FAMILY_APP", "/DNEXIA_UWP_GL_PROBE",
                 ROOT/"softpipe_app.cpp", ROOT/"provider/store_client.cpp", f"/Fe:{appdir/'probe.exe'}", "/link", "/APPCONTAINER",
                 "/SUBSYSTEM:WINDOWS", "windowsapp.lib", "d3d11.lib", "d3d12.lib", "dxgi.lib", cwd=directory)
         else:

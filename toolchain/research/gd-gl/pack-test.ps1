@@ -32,6 +32,7 @@ try {
         if ($status -notmatch '^[a-z0-9-]{1,48}$') { throw 'Unexpected probe result.' }
         throw "UWP desktop OpenGL probe failed at $status."
     }
+    & "$PSScriptRoot/hardware/check-dxil.ps1" -LocalState (Split-Path $result)
     Write-Host 'PASS: Windows UWP rendered 240 checked desktop shader pixels and two changing 703-pixel frames through the packaged WGL DLL to a CoreWindow swapchain.'
 } finally {
     Remove-AppxPackage $package.PackageFullName

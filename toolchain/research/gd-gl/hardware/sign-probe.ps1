@@ -82,6 +82,7 @@ try {
     if (!(Test-Path -LiteralPath $receipt)) { throw 'Signed package did not return a receipt.' }
     $status = Get-Content -LiteralPath $receipt -Raw
     if ($status -cne 'passed') { throw 'The installed signed package failed its renderer test.' }
+    & "$PSScriptRoot/check-dxil.ps1" -LocalState (Split-Path $receipt)
     # Microsoft lists this Retail UWP framework for distribution with sideloaded apps.
     # Keep the original signed file outside our MSIX for Device Portal's dependency picker.
     $framework = Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs/Windows Kits/10/ExtensionSDKs/Microsoft.VCLibs/14.0/AppX/Retail/x64/Microsoft.VCLibs.x64.14.00.appx'
