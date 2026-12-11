@@ -398,14 +398,18 @@ inline void Modal(const GhUiModalVM& vm)
                       GH_ROLE_TEXT_DIM, DWRITE_TEXT_ALIGNMENT_CENTER);
 
     if (vm.choiceCount > 0) {
-        std::wstring line;
+        const float gap = 10.f * s;
+        const float width = (GhUiW(in) - gap * (vm.choiceCount - 1)) / vm.choiceCount;
         for (int i = 0; i < vm.choiceCount; ++i) {
-            if (i) line += L"            ";
-            line += vm.choices[i].c_str();
+            const float x = in.left + i * (width + gap);
+            const auto choice = D2D1::RectF(x, in.bottom - choiceH + 6.f*s, x + width, in.bottom);
+            const bool selected = i == vm.sel;
+            GhUiFocusPaint motion(ghuimotion::Part::Choice, i, choice, selected);
+            GhUiFill(choice, selected ? GH_ROLE_SELECTION : GH_ROLE_PANEL_ALT, GhThemeCurrent().radius);
+            if (selected) GhUiStroke(choice, GH_ROLE_ACCENT, GhThemeCurrent().radius, 2.f * s);
+            GhUiTextDraw(vm.choices[i].c_str(), GH_TYPE_SMALL, GhUiInset(choice, 8.f*s, 0.f),
+                         selected ? GH_ROLE_TEXT_ON_SEL : GH_ROLE_TEXT, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
-        GhUiTextDraw(line.c_str(), GH_TYPE_SMALL,
-                     D2D1::RectF(in.left, in.bottom - choiceH, in.right, in.bottom),
-                     GH_ROLE_TEXT, DWRITE_TEXT_ALIGNMENT_CENTER);
     } else if (vm.hintCount > 0) {
         GhUiHintBar(vm.hints, vm.hintCount,
                     D2D1::RectF(in.left, in.bottom - choiceH, in.right, in.bottom),
