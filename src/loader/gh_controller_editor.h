@@ -192,11 +192,13 @@ static bool LuiTuneController(LuiBindingContext& context, GhInputProfile& profil
             {L"Controller menu focus",profile.menuNavigation ? L"On" : L"Off"},
             {L"Precision menu pointer",profile.precisionPointer ? L"On" : L"Off"},
             {L"Right-stick look deadzone",profile.lookDead<0 ? L"Same as movement" :
-                std::to_wstring((profile.lookDead*100+16383)/32767)+L"%"}},chosen);
+                std::to_wstring((profile.lookDead*100+16383)/32767)+L"%"},
+            {L"Previous / next tab keys",profile.menuArrowTabs ? L"Left / Right" : L"Ctrl + Tab"}},chosen);
         if (chosen<0) return changed;
         if (chosen==2) profile.invertY = !profile.invertY;
         else if (chosen==3) profile.menuNavigation = !profile.menuNavigation;
         else if (chosen==4) profile.precisionPointer = !profile.precisionPointer;
+        else if (chosen==6) profile.menuArrowTabs = !profile.menuArrowTabs;
         else {
             const int step = chosen==0 ? 5 : 2, start = chosen==0 ? 25 : 0, end = chosen==0 ? 200 : 90;
             std::vector<LuiBindingRow> values;
@@ -249,10 +251,10 @@ static void LuiEditPlayerBindings(LuiBindingContext& context, const LauncherItem
             {L"Save without switching players",L""}},choice);
         if (choice<0) return;
         if (choice==0) {
-            const char* presets[] = {"title-default","builtin-off","builtin-source","builtin-equipment","builtin-wasd","builtin-mouse"};
+            const char* presets[] = {"title-default","builtin-off","builtin-source","builtin-equipment","builtin-wasd","builtin-mouse","builtin-wasd-vgui"};
             const int p=LuiBindingChoice(context,L"Controller preset",L"Choose Recommended to follow this game's title profile.",{
                 {L"Recommended for this game",L""},{L"Native game controls",L""},{L"Classic FPS + menus",L""},
-                {L"Native + bumper wheel",L""},{L"WASD + mouse",L""},{L"Pointer",L""}});
+                {L"Native + bumper wheel",L""},{L"WASD + mouse",L""},{L"Pointer",L""},{L"WASD + Source menus",L""}});
             if (p>=0) {
                 recommended=p==0;
                 if (recommended) loadRecommended();

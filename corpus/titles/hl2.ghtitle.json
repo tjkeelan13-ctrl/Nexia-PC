@@ -19,7 +19,7 @@
     ]
   },
   "args": "-game hl2 -condebug -novid",
-  "input": "builtin-wasd",
+  "input": "builtin-wasd-vgui",
   "knobs": {
     "gh_dsound": 1,
     "gh_x86_native": 1

@@ -63,6 +63,7 @@ struct GhInputProfile {
     ghcontrols::Modifiers modifiers{};    // optional hold + press binding for each digital source
     GhBind   combo[ghcontrols::ButtonCount]{};
     bool     menuNavigation = false;
+    bool     menuArrowTabs = false;
     bool     precisionPointer = false;
 };
 
@@ -235,7 +236,7 @@ static bool GhInputIsBuiltinId(const char* id)
 {
     return id && (strcmp(id, "builtin-off") == 0 ||
                   strcmp(id, "builtin-mouse") == 0 ||
-                  strcmp(id, "builtin-wasd") == 0 ||
+                  strcmp(id, "builtin-wasd") == 0 || strcmp(id, "builtin-wasd-vgui") == 0 ||
                   strcmp(id, "builtin-source") == 0 || strcmp(id, "builtin-equipment") == 0 ||
                   strcmp(id,"builtin-goldsrc")==0 || strcmp(id,"builtin-gmod")==0);
 }
@@ -293,7 +294,7 @@ static void GhInputMakeSource(GhInputProfile& p)
     strcpy(p.id, "builtin-source");
     wcscpy(p.name, L"Classic FPS + menus");
     p.dead = 4500;
-    p.menuNavigation = p.precisionPointer = true;
+    p.menuNavigation = p.menuArrowTabs = p.precisionPointer = true;
     p.bind[GH_SRC_DU] = {GH_TGT_KEY,VK_UP};
     p.bind[GH_SRC_DD] = {GH_TGT_KEY,VK_DOWN};
     p.bind[GH_SRC_DL] = {GH_TGT_KEY,VK_LEFT};
@@ -337,6 +338,13 @@ static bool GhInputBuiltinById(const char* id, GhInputProfile& p)
     if (strcmp(id, "builtin-equipment") == 0) { GhInputMakeEquipment(p); return true; }
     if (strcmp(id, "builtin-off") == 0)   { GhInputMakeOff(p);   return true; }
     if (strcmp(id, "builtin-mouse") == 0) { GhInputMakeMouse(p); return true; }
+    if (strcmp(id, "builtin-wasd-vgui") == 0) {
+        GhInputMakeWasd(p);
+        strcpy(p.id, id);
+        wcscpy(p.name, L"WASD + Source menus");
+        p.menuNavigation = p.menuArrowTabs = true;
+        return true;
+    }
     if (strcmp(id, "builtin-wasd") == 0)  { GhInputMakeWasd(p);  return true; }
     return false;
 }
@@ -425,6 +433,8 @@ static bool GhInputParse(const std::string& text, GhInputProfile& p)
             p.precisionPointer = v == "1";
         } else if (k == "menu") {
             p.menuNavigation = v == "1";
+        } else if (k == "menu_arrow_tabs") {
+            p.menuArrowTabs = v == "1";
         } else if (k == "chord") {
             // chord <hold> <press> <target> [VK]
             const auto first = v.find(' ');
@@ -477,6 +487,7 @@ static std::string GhInputSerialize(const GhInputProfile& p)
     if (p.lookDead>=0) s += "look_dead "+std::to_string(p.lookDead)+"\n";
     if (p.precisionPointer) s += "precision 1\n";
     if (p.menuNavigation) s += "menu 1\n";
+    if (p.menuArrowTabs) s += "menu_arrow_tabs 1\n";
     for (int i = 0; i < GH_SRC_LS; ++i) {
         if (!p.modifiers[i]) continue;
         s += std::string("chord ") + GhSrcTok(p.modifiers[i]-1) + " " + GhSrcTok(i) + " ";
@@ -1275,6 +1286,7 @@ static int GhInputList(GhProfileInfo* out, int cap)
     add("builtin-off",   L"Off",           true);
     add("builtin-mouse", L"Mouse",         true);
     add("builtin-wasd",  L"WASD + Mouse",  true);
+    add("builtin-wasd-vgui", L"WASD + Source menus", true);
     add("builtin-source", L"Classic FPS + menus", true);
     add("builtin-goldsrc",L"Half-Life",true);
     add("builtin-gmod",L"Garry's Mod",true);
