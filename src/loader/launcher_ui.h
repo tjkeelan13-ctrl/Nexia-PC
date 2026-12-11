@@ -2033,19 +2033,18 @@ static void LuiAddonStatus(const wchar_t* text)
 // (acquireCancels), and from a phone through g_remCancelApp.
 static bool g_luiAddonCancellable = false, g_luiAddonCancel = false;
 static const wchar_t* g_luiCancelHint = L"Skipping \u2014 finishing the current request";
-static WORD g_luiCancelPrev = 0xFFFF;
+static ghinput::MenuController g_luiCancelInput;
 static void LuiAddonPollCancel()
 {
     if (!g_luiAddonCancellable) return;
     PollGamepadOnUi();
     PollSyntheticPad();
-    WORD b; { std::lock_guard<std::mutex> lk(g_padMutex); b = g_padState.wButtons; }
-    if ((b & ~g_luiCancelPrev & XINPUT_GAMEPAD_B) && !g_luiAddonCancel) {
+    const WORD pressed = g_luiCancelInput.PollButtons(LuiMenuPadSample(), {}, GetTickCount());
+    if ((pressed & XINPUT_GAMEPAD_B) && !g_luiAddonCancel) {
         g_luiAddonCancel = true;
         g_dlProg.hint = g_luiCancelHint;
         Diag("LAUNCHER progress: B -- cancel requested");
     }
-    g_luiCancelPrev = b;
     const uint32_t rc = g_remCancelApp.load();
     if (rc && rc == g_dlProg.app && !g_luiAddonCancel) {
         g_luiAddonCancel = true;
@@ -2137,17 +2136,13 @@ static void LuiAddonProgressFiles(const wchar_t* phase, int percent, int fdone, 
     LuiAddonPollCancel();
     LuiPresentAcquireProgress(transition || g_luiAddonCancel != wasCancelled);
 }
-static WORD g_luiSignInPrev = 0xFFFF;           // B edge detector for signInScreen
+static ghinput::MenuController g_luiSignInInput;
 static int LuiAddonSignInScreen(const wchar_t* title, const uint8_t* modules, int size,
                                 const wchar_t* status, const wchar_t* hint)
 {
     if (g_luiWorkerTransfer) return 1;  // A worker cannot display a sign-in prompt.
     if (!LuiAddonUiLive("signInScreen")) return 0;
-    if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-    PollGamepadOnUi();
-    PollSyntheticPad();
-    WORD b; { std::lock_guard<std::mutex> lk(g_padMutex); b = g_padState.wButtons; }
-    const WORD pressed = b & ~g_luiSignInPrev; g_luiSignInPrev = b;
+    const WORD pressed = LuiMenuPressed(g_luiSignInInput);
     LuiDrawLogin(title, modules, size, status, hint);
     LuiPresent();
     return (pressed & XINPUT_GAMEPAD_B) ? 1 : 0;
@@ -2251,7 +2246,7 @@ template <int K> static bool LuiAddonAcquire(const LauncherItem& it, int mode)
     if (cancels) {
         g_dlProg.hint = (by.empty() ? std::wstring() : by + L"   \u00B7   ") +
                         (m == GH_ACQ_NEW ? L"B  Cancel \u2014 you can resume it later" : L"B  Cancel");
-        g_luiAddonCancellable = true; g_luiAddonCancel = false; g_luiCancelPrev = 0xFFFF;
+        g_luiAddonCancellable = true; g_luiAddonCancel = false; g_luiCancelInput.Reset();
         g_luiCancelHint = L"Cancelling \u2014 finishing the current file";
     } else {
         g_dlProg.hint = by;
@@ -2357,7 +2352,7 @@ static bool LuiWorkshopSync(const LauncherItem& it)
         g_dlProg.hint = L"B  Skip and play with the items already installed";
         g_luiAddonAcqTid = GetCurrentThreadId();
         g_luiAddonAcquiring = true;
-        g_luiAddonCancellable = true; g_luiAddonCancel = false; g_luiCancelPrev = 0xFFFF;
+        g_luiAddonCancellable = true; g_luiAddonCancel = false; g_luiCancelInput.Reset();
         const DWORD t0 = GetTickCount();
         const int rc = LuiWorkshopApi(a).workshopSync(it.app);
         g_luiAddonCancellable = false;
@@ -2856,19 +2851,13 @@ static LuiStartDl LuiStartTransfer(LauncherItem it, LuiAcquireMode mode, const s
 // and disk writes continue during the guest as soon as the add-on releases it.
 static bool LuiWaitForTransferMetadata(std::unique_lock<std::timed_mutex>& lease, const wchar_t* status)
 {
-    WORD previous = 0xffff;
+    ghinput::MenuController nav;
     return ghdownload::WaitForSession(lease, [&] {
         if (LuiSteamLoginStalled()) {
             LuiDrawStatus(L"Steam sign-in timed out. Restart Nexia PC to retry."); LuiPresent();
             return false;
         }
-        if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-        PollGamepadOnUi();
-        PollSyntheticPad();
-        WORD buttons;
-        { std::lock_guard lock(g_padMutex); buttons = g_padState.wButtons; }
-        if (buttons & ~previous & XINPUT_GAMEPAD_B) return false;
-        previous = buttons;
+        if (LuiMenuPressed(nav) & XINPUT_GAMEPAD_B) return false;
         LuiDrawStatus(status);
         LuiPresent();
         Sleep(16);
@@ -2881,25 +2870,24 @@ static void LuiShowTransfer(uint32_t app)
 {
     const auto job = g_luiTransfer.Find(app);
     if (!job) return;
-    WORD previous = 0xffff;
+    ghinput::MenuController nav;
+    ghdialog::Focus focus;
     for (;;) {
-        if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-        PollGamepadOnUi();
-        PollSyntheticPad();
-        WORD buttons;
-        { std::lock_guard lock(g_padMutex); buttons = g_padState.wButtons; }
-        const WORD pressed = buttons & ~previous;
-        previous = buttons;
-        if (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_A)) return;
+        const WORD pressed = LuiMenuPressed(nav);
         auto [result, p] = job->Read();
         if (result == ghdownload::Result::Installed) return; // The caller refreshes the library.
-        if (result == ghdownload::Result::Running || result == ghdownload::Result::Queued) {
+        const bool running = result == ghdownload::Result::Running || result == ghdownload::Result::Queued;
+        const auto command = focus.Apply(ghinput::MenuController::Actions(pressed), running && !job->stop ? 2 : 1);
+        if (command == ghdialog::Command::Back || (command == ghdialog::Command::Select && focus.Row() == 0)) return;
+        if (running) {
             if (result == ghdownload::Result::Queued) p.phase = L"Queued";
-            if (pressed & XINPUT_GAMEPAD_X) {
+            if (command == ghdialog::Command::Select || (pressed & XINPUT_GAMEPAD_X)) {
                 // Never automatically restart an explicitly stopped download.
                 LuiCancelTransfer(app);
             }
-            p.hint = job->stop.load() ? L"Stopping…   B  Back" : L"A  Continue in background     X  Stop download     B  Back";
+            p.hint = job->stop.load() ? L"Stopping…   B  Back" : focus.Row() == 0
+                ? L"[Continue in background]     Stop download     A  Select    B  Back"
+                : L"Continue in background     [Stop download]     A  Select    B  Back";
         } else {
             p.hint = L"B  Back";
             if (result == ghdownload::Result::Stopped) p.phase = L"Stopped · resume from the library";
@@ -3233,7 +3221,7 @@ static std::wstring LauncherAddonsSignIn(bool steamOnly = false, bool renew = fa
         if (!strcmp(a.api.id, "steam") && !LuiWaitForTransferMetadata(session,
             L"Waiting for Steam to sign in.   B  Back")) continue;
         wchar_t label[128] = {};
-        g_luiSignInPrev = 0xFFFF;              // a B still held from before does not skip
+        g_luiSignInInput.Reset();              // a B still held from before does not skip
         g_luiAddonAcqTid = GetCurrentThreadId();
         g_luiAddonAcquiring = true;
         const DWORD t0 = GetTickCount();
@@ -4850,17 +4838,6 @@ static void LuiDrawQr(const wchar_t* title, const uint8_t* m, int n,
     g_lui.dc->BeginDraw();
     GhUiPageQr(vm);
     g_lui.dc->EndDraw();
-}
-
-// The pad's newly pressed buttons this frame (B/A/X), with the events pumped.
-static WORD LuiPadPressed(WORD& prev)
-{
-    if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-    PollGamepadOnUi();
-    PollSyntheticPad();
-    WORD b; { std::lock_guard<std::mutex> lk(g_padMutex); b = g_padState.wButtons; }
-    const WORD p = b & ~prev; prev = b;
-    return p;
 }
 
 #include "gh_controller_editor.h"
