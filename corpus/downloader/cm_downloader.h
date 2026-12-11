@@ -629,40 +629,79 @@ struct CmClient {
                setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&ms, sizeof(ms)) == 0;
     }
 
+    static SOCKET connect_address(const sockaddr* address, int length, ULONGLONG deadline) {
+        if (cancelled() || GetTickCount64()>=deadline) return INVALID_SOCKET;
+        SOCKET fd=socket(address->sa_family,SOCK_STREAM,IPPROTO_TCP);
+        if (fd==INVALID_SOCKET) return INVALID_SOCKET;
+        u_long nonblocking=1;
+        bool ok=ioctlsocket(fd,FIONBIO,&nonblocking)==0;
+        if (ok && ::connect(fd,address,length)==SOCKET_ERROR) {
+            const int err=WSAGetLastError();
+            int status=0, size=sizeof(status);
+            ok=(err==WSAEWOULDBLOCK || err==WSAEINPROGRESS) && wait_socket(fd,true,deadline) &&
+                getsockopt(fd,SOL_SOCKET,SO_ERROR,(char*)&status,&size)==0 && status==0;
+        }
+        nonblocking=0;
+        if (ok && ioctlsocket(fd,FIONBIO,&nonblocking)==0 && socket_timeouts(fd,6000)) return fd;
+        closesocket(fd);
+        return INVALID_SOCKET;
+    }
+
     static SOCKET connect_cm(const CmEndpoint& endpoint, ULONGLONG deadline) {
+        if (cancelled() || GetTickCount64()>=deadline) return INVALID_SOCKET;
+        // Valve normally supplies numeric TCP endpoints. A literal requires
+        // no namespace provider and can go directly to the socket.
+        char* end=nullptr;
+        const unsigned long number=strtoul(endpoint.port.c_str(),&end,10);
+        if (!number || number>65535 || *end) return INVALID_SOCKET;
+        sockaddr_in v4{};
+        if (InetPtonA(AF_INET,endpoint.host.c_str(),&v4.sin_addr)==1) {
+            v4.sin_family=AF_INET; v4.sin_port=htons((u_short)number);
+            return connect_address((sockaddr*)&v4,sizeof(v4),deadline);
+        }
+        sockaddr_in6 v6{};
+        if (InetPtonA(AF_INET6,endpoint.host.c_str(),&v6.sin6_addr)==1) {
+            v6.sin6_family=AF_INET6; v6.sin6_port=htons((u_short)number);
+            return connect_address((sockaddr*)&v6,sizeof(v6),deadline);
+        }
         const std::wstring host(endpoint.host.begin(),endpoint.host.end());
         const std::wstring port(endpoint.port.begin(),endpoint.port.end());
         ADDRINFOEXW hints{};
         hints.ai_family=AF_UNSPEC; hints.ai_socktype=SOCK_STREAM; hints.ai_protocol=IPPROTO_TCP;
-        const auto now=GetTickCount64();
-        if (now>=deadline || cancelled()) return INVALID_SOCKET;
-        const auto ms=deadline-now;
-        timeval timeout{long(ms/1000),long((ms%1000)*1000)};
         ADDRINFOEXW* resolved=nullptr;
-        if (GetAddrInfoExW(host.c_str(),port.c_str(),NS_ALL,nullptr,&hints,&resolved,&timeout,
-                           nullptr,nullptr,nullptr)!=0) return INVALID_SOCKET;
-        SOCKET connected=INVALID_SOCKET;
-        for (auto* addr=resolved; addr && !cancelled() && GetTickCount64()<deadline; addr=addr->ai_next) {
-            SOCKET fd=socket(addr->ai_family,addr->ai_socktype,addr->ai_protocol);
-            if (fd==INVALID_SOCKET) continue;
-            u_long nonblocking=1;
-            bool ok=ioctlsocket(fd,FIONBIO,&nonblocking)==0;
-            if (ok && ::connect(fd,addr->ai_addr,int(addr->ai_addrlen))==SOCKET_ERROR) {
-                const int err=WSAGetLastError();
-                int status=0, size=sizeof(status);
-                // Leave time for the other family if this hostname returned
-                // an unreachable IPv6 or IPv4 route first.
-                const auto addressDeadline=addr->ai_next ? (std::min)(deadline,GetTickCount64()+1500) : deadline;
-                ok=(err==WSAEWOULDBLOCK || err==WSAEINPROGRESS) && wait_socket(fd,true,addressDeadline) &&
-                    getsockopt(fd,SOL_SOCKET,SO_ERROR,(char*)&status,&size)==0 && status==0;
+        OVERLAPPED query{};
+        query.hEvent=WSACreateEvent(); // manual-reset completion event
+        if (query.hEvent==WSA_INVALID_EVENT) return INVALID_SOCKET;
+        HANDLE operation=nullptr;
+        int result=GetAddrInfoExW(host.c_str(),port.c_str(),NS_DNS,nullptr,&hints,&resolved,nullptr,
+                                  &query,nullptr,&operation);
+        if (result==WSA_IO_PENDING) {
+            DWORD wait=WAIT_TIMEOUT;
+            while (!cancelled() && wait==WAIT_TIMEOUT) {
+                const auto now=GetTickCount64();
+                if (now>=deadline) break;
+                wait=WaitForSingleObject(query.hEvent,(DWORD)(std::min)(deadline-now,ULONGLONG{200}));
             }
-            nonblocking=0;
-            if (ok && ioctlsocket(fd,FIONBIO,&nonblocking)==0 && socket_timeouts(fd,6000)) {
-                connected=fd;
-                break;
+            if (wait==WAIT_OBJECT_0) {
+                result=GetAddrInfoExOverlappedResult(&query);
+            } else {
+                // The provider still owns the result and OVERLAPPED until it
+                // signals completion, including when cancellation races a reply.
+                GetAddrInfoExCancel(&operation);
+                WaitForSingleObject(query.hEvent,INFINITE);
+                result=WSA_E_CANCELLED;
             }
-            closesocket(fd);
         }
+        WSACloseEvent(query.hEvent);
+        SOCKET connected=INVALID_SOCKET;
+        if (result==0) {
+            for (auto* addr=resolved; addr && !cancelled() && GetTickCount64()<deadline; addr=addr->ai_next) {
+                // Leave time for the other family if its route is available.
+                const auto limit=addr->ai_next ? (std::min)(deadline,GetTickCount64()+1500) : deadline;
+                connected=connect_address(addr->ai_addr,int(addr->ai_addrlen),limit);
+                if (connected!=INVALID_SOCKET) break;
+            }
+        } else ghlog("CM hostname lookup failed result="+std::to_string(result));
         if (resolved) FreeAddrInfoExW(resolved);
         return connected;
     }
