@@ -1161,7 +1161,7 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     // and `blades`, which have no tile view, so one call covers all three.
     if (page == "picker" || page == "wall") { GhUiPageGrid(MakePickerFixture()); return true; }
     if (page == "store-keyboard") {
-        GhUiPageStoreSearch(L"Orbital relay", 4, 3, false);
+        GhUiPageStoreSearch(L"Orbital relay", 4, 2, false);
         return true;
     }
     if (page == "store" || page == "store-search" || page == "store-empty" ||
