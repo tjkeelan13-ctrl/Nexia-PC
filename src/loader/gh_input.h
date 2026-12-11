@@ -794,7 +794,7 @@ static void GhStripCaptured(XINPUT_GAMEPAD& g, uint32_t mask)
     if (mask & ghguestmenu::RightTrigger) g.bRightTrigger = 0;
 }
 
-static void GhInputApply()
+static void GhInputApplyAt(uint64_t sampleMs)
 {
     if (!g_guestInputReady.load()) return;
     if (!g_guestRunning || g_overlayOpen) {
@@ -848,10 +848,6 @@ static void GhInputApply()
     };
 
     const auto now = GetTickCount64();
-    // GetTickCount64 quantizes adjacent samples on some systems. Integrate
-    // the right-stick velocity with the monotonic performance clock instead.
-    const auto sampleMs = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
     const unsigned elapsed = g_inputTick ? unsigned((std::min)(sampleMs-g_inputTick,uint64_t{45})) : 16;
     g_inputTick = sampleMs;
     auto physicalSources = [&] {
@@ -921,9 +917,15 @@ static void GhInputApply()
         wantMouse = true;
     }
     const int lookDead=g_ghProf.lookDead>=0 ? g_ghProf.lookDead : g_ghProf.dead;
-    const double magnitude=std::hypot(double(g.sThumbRX),double(g.sThumbRY));
-    g_inputFastAim = g_kmRemapOn && mode == ghguestmenu::Mode::Gameplay && !menuVisible && g_ghProf.lookDead>=0 &&
-        g_ghProf.bind[GH_SRC_RS].kind==GH_TGT_MOUSE && magnitude>lookDead;
+    // The initial cursor count is zero even if the game never reports a menu.
+    // Dedicated mouse layouts still use their original pointer response there.
+    const bool pointerLayout = g_ghProf.precisionPointer && !g_ghProf.menuNavigation &&
+        g_ghProf.bind[GH_SRC_LS].kind == GH_TGT_NONE;
+    const bool knownMenu = menuVisible && (reported || g_inputMenuFocus.visible);
+    const bool camera = mode == ghguestmenu::Mode::Gameplay && !knownMenu &&
+        (!pointerLayout || (!menuVisible && g_ghProf.lookDead >= 0));
+    g_inputFastAim = g_kmRemapOn && camera && g_ghProf.bind[GH_SRC_RS].kind == GH_TGT_MOUSE &&
+        std::hypot(double(g.sThumbRX),double(g.sThumbRY)) > lookDead;
     auto gameAction=[&](ghclassic::Action role,bool edge) {
         const auto key=gameKeys[role];
         if (key==ghclassic::WheelUp || key==ghclassic::WheelDown) {
@@ -962,16 +964,19 @@ static void GhInputApply()
         if (ax > -dead && ax < dead) ax = 0;
         if (ay > -dead && ay < dead) ay = 0;
         if (b.kind == GH_TGT_MOUSE) {
-            // Retain the established camera response for games in mouse-look mode.
-            // Radial precision is for menus and the optional pointer profile.
-            const auto d = (menuVisible && g_ghProf.precisionPointer) || (!menuVisible && g_ghProf.lookDead>=0)
-                ? g_inputPointer[src-GH_SRC_LS].Poll(sx,sy,dead,g_ghProf.sens,elapsed)
-                : ghcontrols::Delta{ax*28*g_ghProf.sens/100/32767, ay*28*g_ghProf.sens/100/32767};
+            auto& pointer = g_inputPointer[src-GH_SRC_LS];
+            ghcontrols::Delta d;
+            if ((src==GH_SRC_RS && camera) || (menuVisible && g_ghProf.precisionPointer) ||
+                (!menuVisible && g_ghProf.lookDead>=0)) {
+                d = pointer.Poll(sx,sy,dead,g_ghProf.sens,elapsed);
+            } else {
+                pointer.Reset();
+                d = {ax*28*g_ghProf.sens/100/32767, ay*28*g_ghProf.sens/100/32767};
+            }
             dx = GhInputClampS(int(dx)+d.x);
             dy = GhInputClampS(int(dy)+(g_ghProf.invertY ? d.y : -d.y));
             wantMouse = true;
-        } else if (b.kind==GH_TGT_GAME_MOVE ||
-                   (g_classicTitleActive && (b.kind==GH_TGT_WASD || b.kind==GH_TGT_ARROWS))) {
+        } else if (b.kind==GH_TGT_GAME_MOVE || b.kind==GH_TGT_WASD || b.kind==GH_TGT_ARROWS) {
             auto& stick=g_gameMovement[src-GH_SRC_LS];
             const auto prior=stick.held;
             const auto active=stick.Poll(sx,sy,dead);
@@ -981,14 +986,6 @@ static void GhInputApply()
                 if (b.kind==GH_TGT_GAME_MOVE) gameAction(static_cast<ghclassic::Action>(i),!(prior&(1u<<i)));
                 else wantKey[b.kind==GH_TGT_ARROWS ? arrows[i] : ghclassic::DefaultKeys[i]]=true;
             }
-        } else if (b.kind == GH_TGT_WASD || b.kind == GH_TGT_ARROWS) {
-            int up, dn, lf, rt;
-            if (b.kind == GH_TGT_WASD) { up = 'W'; dn = 'S'; lf = 'A'; rt = 'D'; }
-            else { up = VK_UP; dn = VK_DOWN; lf = VK_LEFT; rt = VK_RIGHT; }
-            if (ay >  dead) wantKey[up] = true;
-            if (ay < -dead) wantKey[dn] = true;
-            if (ax < -dead) wantKey[lf] = true;
-            if (ax >  dead) wantKey[rt] = true;
         } else {
             applyTgt(b, ax || ay, false); // digital-on-deflect, unused in templates
         }
@@ -1017,6 +1014,15 @@ static void GhInputApply()
         ApplyMouseSample(mouse, dx, dy, wheel, wrapMenuX);
     }
     g_synMouse = mouse;
+}
+
+static void GhInputApply()
+{
+    // GetTickCount64 quantizes adjacent samples on some systems. Integrate
+    // stick velocity with the monotonic performance clock instead.
+    const auto sampleMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    GhInputApplyAt(uint64_t(sampleMs));
 }
 
 static GhPadSwallow GhInputBuildSwallow(uint16_t combos)
