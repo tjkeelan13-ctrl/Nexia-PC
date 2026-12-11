@@ -272,6 +272,8 @@ Source review found that the x64 first-chance observer could terminate the main 
 
 A 0.1.2.28 Series X report confirms the x64 guest obtained a window handle before the game-engine read fault and before its first recorded frame. The player observed that Nexia closed as well. The inbox has no separate host exception for this session. Keep host recovery and game startup open independently.
 
+GLFW 3.1.2 requires `wglShareLists` during initialization and a drawable DC with a usable pixel format. The shipped probe cannot create that context. The Mesa prototype exercises both requirements in a synthetic client. Confirm the Xbox display path, then exercise the game's window and context through an opt-in launcher route. The original fault site remains unknown. [Renderer investigation](toolchain/research/gd-gl/README.md)
+
 ## Hardware baseline test #001 follow-ups
 
 [Half-Life control issue](#hl-001--virtual-mouse-first-controller-behavior) · [Keyboard-settings crash](#hl-002--crash-on-opening-keyboard-settings) · [Frame-rate validation](#hl-003--frame-rate-validation)

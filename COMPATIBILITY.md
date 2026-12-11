@@ -195,6 +195,8 @@ The player subsequently reported a startup crash and a second attempt that stopp
 
 On 0.1.2.28, the player reported that pressing Play closed both Geometry Dash and Nexia. The private report recorded the game registering a window class and receiving a window handle before an x64 read access violation (`0xC0000005`) in game-engine code. It recorded no first frame. The report does not identify the failing instruction or explain the launcher closure.
 
+On 0.1.2.36, a Series X receipt again recorded a window and a game-engine read fault before a frame. The OpenGL qualification uses a separately built test program. Its result can establish what the renderer does on that device. A Geometry Dash title-screen or gameplay result requires a separate run with the game. [Graphics investigation](toolchain/research/gd-gl/README.md)
+
 [NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
 
 ## Counter-Strike

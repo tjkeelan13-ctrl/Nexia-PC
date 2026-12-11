@@ -1,10 +1,10 @@
 // On the console, keep the result available until the player dismisses it.
 #pragma once
-#include <winrt/Windows.Foundation.h>
-#include <winrt/Windows.Foundation.Collections.h>
-#include <winrt/Windows.System.Profile.h>
-#include <winrt/Windows.UI.Core.h>
-#include <winrt/Windows.UI.Popups.h>
+#include <winrt/windows.foundation.h>
+#include <winrt/windows.foundation.collections.h>
+#include <winrt/windows.system.profile.h>
+#include <winrt/windows.ui.core.h>
+#include <winrt/windows.ui.popups.h>
 #include <cstring>
 #include <string>
 
