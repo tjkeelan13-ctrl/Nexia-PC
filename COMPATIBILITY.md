@@ -207,7 +207,9 @@ The player subsequently reported a startup crash and a second attempt that stopp
 
 On 0.1.2.28, the player reported that pressing Play closed both Geometry Dash and Nexia. The private report recorded the game registering a window class and receiving a window handle before an x64 read access violation (`0xC0000005`) in game-engine code. It recorded no first frame. The report does not identify the failing instruction or explain the launcher closure.
 
-On December 11, the player supplied Series X photographs from the standalone Nexia PC OpenGL Test. The screen reported a desktop OpenGL pass, a hardware D3D presenter, and shader model 6.0 or later. A second photo shows the expected green lower-left rectangle on a blue frame. This qualifies the synthetic software-rendered scene and its console presentation. The optional GPU compute result and a Geometry Dash gameplay run remain unverified. [OpenGL hardware test](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/nexia-gl-test-v1.0.13.1)
+On December 11, the player supplied Series X photographs from the standalone Nexia PC OpenGL Test. The screen reported a desktop OpenGL pass, a hardware D3D presenter, and shader model 6.0 or later. A second photo shows the expected green lower-left rectangle on a blue frame. This qualifies the synthetic software-rendered scene and its console presentation. The optional GPU test produced no visible result in that build. [OpenGL hardware test](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/nexia-gl-test-v1.0.13.1)
+
+In a follow-up Series X photo on December 11, the updated test displayed **Shader model 6.0 execution: passed**, **D3D adapter: hardware** and **Reported shader model: 6.0 or later**. This is a user-reported hardware pass for the probe’s D3D12 compute shader and its checked readback. The visible preview also shows the green square in the lower-left corner. Geometry Dash still needs a separate launch and first-frame test. [OpenGL Test 1.0.16.1](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/nexia-gl-test-v1.0.16.1)
 
 [NXP-GD-001](KNOWN_ISSUES.md#nxp-gd-001)
 
