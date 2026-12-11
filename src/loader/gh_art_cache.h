@@ -30,13 +30,12 @@ inline uint32_t SteamPublicAppId(std::string_view text)
 // Keep the most recently played local titles first, then the rest of the
 // owned library. Each title contributes a cover and a banner to the disk pass.
 inline std::vector<uint32_t> PrefetchOrder(const std::vector<uint32_t>& owned,
-                                           const std::vector<uint32_t>& priority, size_t limit)
+                                           const std::vector<uint32_t>& priority)
 {
     std::unordered_set<uint32_t> seen;
     std::vector<uint32_t> result;
     for (const auto* ids : {&priority, &owned}) {
         for (uint32_t id : *ids) {
-            if (result.size() >= limit) return result;
             if (id && seen.insert(id).second) result.push_back(id);
         }
     }

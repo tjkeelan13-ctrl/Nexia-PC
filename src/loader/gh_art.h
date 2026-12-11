@@ -1,5 +1,4 @@
-// gh_art.h -- Steam key art: fetch it once, keep it inside a budget, hand the
-// UI a D2D bitmap.
+// Public Steam artwork saved on the console for offline game pages.
 //
 // Download public Steam assets on the console for a current library row or a
 // managed installation with an on-disk Steam ID and an executable. No account
@@ -13,17 +12,9 @@
 // is rate-limited (kDecodePerFrame) so a freshly-scrolled wall costs a few
 // milliseconds a frame instead of one long stall.
 //
-// THE BUDGET, AND WHY THE CACHE IS NOT IN LocalState
-// --------------------------------------------------
-// `U:` -- the volume behind every package's LocalState -- is 3.0 GB for the
-// WHOLE console, and it has been measured with 4 MiB free. When it fills, the
-// loader's diag and the game's own log both stop reaching disk while the
-// process runs on, which is the worst failure mode we have: the instrument
-// disappears before the measurement does. A wall of 171 capsules is tens of
-// megabytes. So the cache belongs on `D:\DevelopmentFiles`, which has gigabytes
-// and no quota, and the caller passes both the directory and the cap -- a
-// LocalState fallback gets a cap small enough to be harmless rather than the
-// full one.
+// Save on the development volume first. LocalState shares a small console
+// volume with saves and diagnostics. Keep space available in both locations
+// and retry new writes when there is room. Previously saved images stay on disk.
 //
 // Beside the games' tree, never inside it: `D:\DevelopmentFiles\gh_games` is
 // mapped into the guest's VFS, and this is ours, not the game's.
@@ -94,11 +85,10 @@ constexpr int kHeroW  = 1536;
 
 inline int TargetW(int kind){ return kind == GH_ART_HERO ? kHeroW : kCoverW; }
 
-// Caps. The disk figure is the caller's (see the budget note above); these are
-// how many decoded bitmaps may be live at once -- a cover at 360x540 is 777 KB,
-// a hero at 1536x496 is 3.0 MB.
-constexpr uint64_t kDiskCapDev     = 128ull * 1024 * 1024;   // D:\DevelopmentFiles: no quota
-constexpr uint64_t kDiskCapLocal   =  6ull * 1024 * 1024;   // LocalState: a shared 3.0 GB volume
+// Keep space available for saves, diagnostics and other apps. GPU memory stays
+// separately bounded: a decoded cover is 777 KiB and a hero is about 3 MiB.
+constexpr uint64_t kTravelReserveDev   = 256ull << 20;
+constexpr uint64_t kTravelReserveLocal =  64ull << 20;
 constexpr int      kMaxCovers      = 44;
 constexpr int      kMaxHeroes      = 3;
 constexpr int      kDecodePerFrame = 2;      // D2D bitmaps created per frame
@@ -119,8 +109,6 @@ constexpr int      kWarmMax         = 64;
 // (which is most frames while reading the shelf) gets through a row in six
 // frames. Worst case the two budgets together are four uploads in a frame.
 constexpr int      kPromotePerFrame = 2;
-// Bound each background pass. A visible title outside this limit still loads on demand.
-constexpr int      kPrefetchMax    = 512;
 constexpr uint64_t kMaxFetchBytes  = 6ull * 1024 * 1024;   // a capsule is ~90 KB; a hero ~400 KB
 // A title Steam has no asset for is remembered, so the console does not ask
 // again every launch -- but not forever, because art does get added.
@@ -145,10 +133,13 @@ struct Item {
     uint64_t             used = 0;       // frame number of the last draw (LRU)
 };
 
+using Asset = std::pair<uint32_t,int>;
+struct TravelRequest { Asset asset; uint64_t readyAt = 0; };
 struct Ctx {
     std::wstring dir, alternate;              // writable cache and previous storage location
-    uint64_t     diskCap = kDiskCapLocal;     // the smaller default: safe anywhere
+    uint64_t     reserve = kTravelReserveLocal; // zero opens the archive read-only
     void (*log)(const std::string&) = nullptr;
+    std::atomic<bool(*)()> transfersActive{nullptr};
 
     std::mutex              mu;               // guards items, queue, allowed
     std::condition_variable cv;
@@ -165,7 +156,9 @@ struct Ctx {
     bool                    allowAll = false; // only the preview harness sets this
     // Covers and banners for eligible games that are not currently visible.
     // The network worker serves a visible disk miss before taking its next item.
-    std::deque<std::pair<uint32_t,int>> prefetch;
+    std::deque<TravelRequest> prefetch; // fresh work first, timed retries at the end
+    uint64_t nextBackgroundAt = 0;
+    uint64_t generation = 0;
     std::vector<uint32_t> previousOrder;
 
     std::thread      worker, network;
@@ -188,6 +181,12 @@ struct Ctx {
 
 inline Ctx g_art;
 
+inline bool TransfersActive()
+{
+    auto active = g_art.transfersActive.load();
+    return active && active();
+}
+
 inline void Log(const std::string& s){ if (g_art.log) g_art.log(s); }
 
 // ---------------------------------------------------------------------------
@@ -203,7 +202,7 @@ inline std::wstring AbsentPath(uint32_t app, int kind)
     return g_art.dir + std::to_wstring(app) + (kind == GH_ART_HERO ? L".hero.none" : L".cover.none");
 }
 
-inline bool FileAgeDays(const std::wstring& p, uint64_t* days)
+inline bool FileAgeDays(const std::wstring& p, uint64_t* days, uint64_t* modified = nullptr)
 {
     WIN32_FILE_ATTRIBUTE_DATA fa{};
     if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &fa)) return false;
@@ -212,51 +211,18 @@ inline bool FileAgeDays(const std::wstring& p, uint64_t* days)
     FILETIME nf{}; GetSystemTimeAsFileTime(&nf);
     now.LowPart = nf.dwLowDateTime; now.HighPart = nf.dwHighDateTime;
     const uint64_t d = (now.QuadPart > t.QuadPart) ? (now.QuadPart - t.QuadPart) : 0;
+    if (modified) *modified = t.QuadPart;
     if (days) *days = d / (10000000ull * 60 * 60 * 24);
     return true;
 }
 
 // ---------------------------------------------------------------------------
-// The disk budget
-// ---------------------------------------------------------------------------
-// Oldest write time first, because the alternative -- a true LRU -- means
-// touching a file every time a cover is drawn, and a wall draws eighteen of
-// them sixty times a second. Write time is a good enough proxy on a cache
-// nothing rewrites.
-// Returns how many files it deleted, which the prefetch below reads: a prune
-// during a prefetch means the cache is too small for the library, and carrying
-// on would delete the covers the same pass just wrote.
-inline int PruneDisk(uint64_t incoming = 0, bool evict = true)
+// Check free space available to this app before publishing a new atomic file.
+inline bool HasTravelSpace(const std::wstring& dir, uint64_t reserve, uint64_t incoming)
 {
-    struct F { std::wstring name; uint64_t bytes; uint64_t when; };
-    std::vector<F> f;
-    uint64_t total = 0;
-    WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW((g_art.dir + L"*").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        ULARGE_INTEGER sz{}; sz.LowPart = fd.nFileSizeLow; sz.HighPart = fd.nFileSizeHigh;
-        ULARGE_INTEGER w{};  w.LowPart = fd.ftLastWriteTime.dwLowDateTime;
-        w.HighPart = fd.ftLastWriteTime.dwHighDateTime;
-        f.push_back({ fd.cFileName, sz.QuadPart, w.QuadPart });
-        total += sz.QuadPart;
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    if (incoming <= g_art.diskCap && total <= g_art.diskCap - incoming) return 0;
-    if (!evict) return -1;
-
-    for (size_t i = 1; i < f.size(); ++i)          // insertion sort, oldest first
-        for (size_t j = i; j > 0 && f[j - 1].when > f[j].when; --j) std::swap(f[j - 1], f[j]);
-
-    int gone = 0;
-    for (const auto& e : f) {
-        if (total <= g_art.diskCap) break;
-        if (DeleteFileW((g_art.dir + e.name).c_str())) { total -= e.bytes; ++gone; }
-    }
-    if (gone) Log("cache pruned: " + std::to_string(gone) + " file(s), now " +
-                  std::to_string(total / 1024) + " KB");
-    return gone;
+    ULARGE_INTEGER available{};
+    return reserve && GetDiskFreeSpaceExW(dir.c_str(), &available, nullptr, nullptr) &&
+           available.QuadPart >= reserve && incoming <= available.QuadPart - reserve;
 }
 
 // ---------------------------------------------------------------------------
@@ -434,7 +400,6 @@ inline bool FetchAsset(uint32_t app, int kind, std::vector<uint8_t>& bytes,
     return false;
 }
 
-using Asset = std::pair<uint32_t,int>;
 constexpr uint64_t kRetryMs = 30000;
 
 inline void FinishUnavailable(Asset asset, bool temporary)
@@ -518,91 +483,123 @@ inline void WorkerLoop()
     }
 }
 
+enum class SaveResult { AlreadyLocal, Fetched, Retry, Storage, TransferActive };
+
+inline bool StoredImage(const std::wstring& path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) &&
+           !(fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !fa.nFileSizeHigh &&
+           fa.nFileSizeLow > 64 && fa.nFileSizeLow <= kMaxFetchBytes;
+}
+
 template<class Fetch>
-inline void FetchOne(Asset asset, bool demanded, Fetch fetch)
+inline SaveResult FetchOne(Asset asset, bool demanded, Fetch fetch)
 {
     const auto [app,kind] = asset;
+    const auto path = CachePath(app,kind);
     if (!demanded) {
-        WIN32_FILE_ATTRIBUTE_DATA fa{};
-        if (GetFileAttributesExW(CachePath(app,kind).c_str(), GetFileExInfoStandard, &fa) &&
-            !fa.nFileSizeHigh && fa.nFileSizeLow > 64 && fa.nFileSizeLow <= kMaxFetchBytes) return;
+        if (StoredImage(path) || (!g_art.alternate.empty() &&
+            StoredImage(g_art.alternate + path.substr(g_art.dir.size())))) return SaveResult::AlreadyLocal;
         uint64_t days = 0;
-        if (FileAgeDays(AbsentPath(app,kind), &days) && days < kAbsentDays) return;
+        if (FileAgeDays(AbsentPath(app,kind), &days) && days < kAbsentDays) return SaveResult::AlreadyLocal;
+        if (TransfersActive()) return SaveResult::TransferActive;
+        if (!HasTravelSpace(g_art.dir,g_art.reserve,1)) return SaveResult::Storage;
     }
     std::vector<uint8_t> bytes, pixels;
     uint32_t w = 0, h = 0;
     std::string why;
     bool absent = false;
     const bool fetched = fetch(app,kind,bytes,absent,why);
+    // A download may have started during HTTP. Defer background decoding and
+    // disk use until the transfer releases the space it reserved.
+    if (!demanded && TransfersActive()) return SaveResult::TransferActive;
     const bool decoded = fetched && DecodeAsset(bytes,kind,pixels,w,h);
     {
         std::lock_guard lock(g_art.mu);
-        if (!Allowed(app)) return;
-        if (!fetched && !absent && !MissingAsset(why)) {
+        if (!Allowed(app)) return SaveResult::AlreadyLocal;
+        if (!fetched && !absent && !MissingAsset(why))
             g_art.retryNetworkAt = GetTickCount64() + kRetryMs;
-            // The background pass resumes after backoff; local reads continue.
-        }
     }
     if (!decoded) {
         if (absent) {
-            if (g_art.diskCap) ghrepo::WriteFileAtomic(AbsentPath(app,kind), {});
+            if (!TransfersActive() && HasTravelSpace(g_art.dir,g_art.reserve,1))
+                ghrepo::WriteFileAtomic(AbsentPath(app,kind), {});
             ++g_art.missing;
-        } else {
-            if (g_art.failed.fetch_add(1) == 0) Log("art temporarily unavailable for app " + std::to_string(app));
+        } else if (g_art.failed.fetch_add(1) == 0) {
+            Log("art temporarily unavailable for app " + std::to_string(app));
         }
         if (demanded) FinishUnavailable(asset,!absent);
-        return;
+        return absent ? SaveResult::Fetched : SaveResult::Retry;
     }
-    // An interrupted transfer, bad payload, WIC failure or short write must
-    // leave the previous cache file intact. Only publish a complete image.
-    if (!demanded && PruneDisk(bytes.size(), false) < 0) {
-        // A library larger than the cache must never evict its first games just
-        // to prefetch its last. Only an on-screen request can displace old art.
-        std::lock_guard lock(g_art.mu);
-        g_art.prefetch.clear();
-        return;
-    }
-    const bool saved = g_art.diskCap && ghrepo::WriteFileAtomic(CachePath(app,kind),
+    // A visible game can display the image even if its atomic write fails.
+    // Keep all existing offline pages and leave failed saves eligible to retry.
+    const bool transferring = TransfersActive();
+    const bool room = !transferring && HasTravelSpace(g_art.dir,g_art.reserve,bytes.size());
+    const bool saved = room && ghrepo::WriteFileAtomic(path,
         std::string(reinterpret_cast<const char*>(bytes.data()),bytes.size()));
-    if (saved) {
-        DeleteFileW(AbsentPath(app,kind).c_str());
-        if (demanded) PruneDisk();
-    }
+    if (saved) DeleteFileW(AbsentPath(app,kind).c_str());
     ++g_art.fetched;
     PublishPixels(asset,std::move(pixels),w,h);
+    if (transferring) return SaveResult::TransferActive;
+    if (!room) return SaveResult::Storage;
+    return saved ? SaveResult::Fetched : SaveResult::Retry;
 }
 
-inline void NetworkLoop()
+template<class Fetch>
+inline void RunNetwork(Fetch fetch)
 {
-    if (g_art.diskCap) PruneDisk();
     for (;;) {
         Asset asset;
         bool demanded;
+        uint64_t generation;
         {
             std::unique_lock lock(g_art.mu);
             g_art.fetchCv.wait(lock, [] { return g_art.stop || !g_art.fetch.empty() || !g_art.prefetch.empty(); });
             if (g_art.stop) return;
-            const auto now = GetTickCount64();
-            if (now < g_art.retryNetworkAt) {
-                g_art.fetchCv.wait_for(lock, std::chrono::milliseconds(g_art.retryNetworkAt - now));
-                continue;
-            }
             demanded = !g_art.fetch.empty();
+            auto readyAt = g_art.retryNetworkAt;
+            if (!demanded)
+                readyAt = (std::max)({readyAt,g_art.nextBackgroundAt,g_art.prefetch.front().readyAt});
+            const auto now = GetTickCount64();
+            if (now < readyAt) {
+                g_art.fetchCv.wait_for(lock, std::chrono::milliseconds(readyAt - now));
+                continue; // a newly visible title can wake a paused background worker
+            }
             if (demanded) {
                 asset = g_art.fetch.back();
                 g_art.fetch.pop_back();
                 auto* it = Find(asset.first,asset.second);
                 if (!it || it->state != kQueued) continue;
             } else {
-                asset = g_art.prefetch.front();
+                asset = g_art.prefetch.front().asset;
                 g_art.prefetch.pop_front();
             }
             if (!Allowed(asset.first)) continue;
+            generation = g_art.generation;
         }
-        try { FetchOne(asset,demanded,FetchAsset); }
+        auto outcome = SaveResult::Retry;
+        try { outcome = FetchOne(asset,demanded,fetch); }
         catch (...) { if (demanded) FinishUnavailable(asset,true); }
+        if (demanded || outcome == SaveResult::AlreadyLocal) continue;
+        std::lock_guard lock(g_art.mu);
+        if (generation != g_art.generation || !Allowed(asset.first)) continue;
+        const auto now = GetTickCount64();
+        if (outcome == SaveResult::Storage || outcome == SaveResult::TransferActive) {
+            // Space can return while Nexia is still open. Pause only background
+            // requests, retaining the title which could not be saved.
+            g_art.prefetch.push_front({asset,0});
+            g_art.nextBackgroundAt = now + (outcome == SaveResult::TransferActive ? 1000 : kRetryMs);
+        } else {
+            if (outcome == SaveResult::Retry)
+                g_art.prefetch.push_back({asset,now + 5 * 60 * 1000});
+            // Pace requests to Steam without slowing down on-console disk hits.
+            g_art.nextBackgroundAt = now + 300;
+        }
     }
 }
+
+inline void NetworkLoop() { RunNetwork(FetchAsset); }
 
 // ---------------------------------------------------------------------------
 // The UI side
@@ -841,18 +838,20 @@ inline void Allow(const std::vector<uint32_t>& apps, const std::vector<uint32_t>
 }
 
 // Lower-priority disk prefetch. A stable library enumeration should not
-// continually restart a bounded pass. Draw requests always take precedence.
+// restart the archive pass. Draw requests always take precedence.
 inline void Prefetch(const std::vector<uint32_t>& order)
 {
-    if (!g_art.running || !g_art.diskCap) return;
+    if (!g_art.running || !g_art.reserve) return;
     std::lock_guard lock(g_art.mu);
     if (order == g_art.previousOrder) return;
     g_art.previousOrder = order;
+    ++g_art.generation;
+    g_art.nextBackgroundAt = 0;
     g_art.prefetch.clear();
     for (uint32_t app : order) {
         if (!Allowed(app)) continue;
-        g_art.prefetch.emplace_back(app,GH_ART_COVER);
-        g_art.prefetch.emplace_back(app,GH_ART_HERO);
+        g_art.prefetch.push_back({{app,GH_ART_COVER},0});
+        g_art.prefetch.push_back({{app,GH_ART_HERO},0});
     }
     g_art.fetchCv.notify_one();
 }
@@ -896,18 +895,17 @@ inline void ForgetStaleAbsences()
             "recorded before transient store errors were distinguished");
 }
 
-// `dir` is a directory for the cache, with its trailing separator; `diskCap` is
-// what it may occupy (kDiskCapDev on D:\DevelopmentFiles, kDiskCapLocal in
-// LocalState -- see the budget note at the top). Failing to make the directory
-// is not fatal to anything: art is simply off, and every title draws its plate.
-inline bool Init(const std::wstring& dir, const std::wstring& alternate, uint64_t diskCap, void (*log)(const std::string&))
+// dir ends in a separator. A zero reserve enables reading previously saved
+// images from either location even when both volumes are read-only.
+inline bool Init(const std::wstring& dir, const std::wstring& alternate, uint64_t reserve, void (*log)(const std::string&), bool (*transfersActive)() = nullptr)
 {
     if (g_art.running.load()) return true;
     g_art.log = log;
+    g_art.transfersActive = transfersActive;
     g_art.dir = dir;
     g_art.alternate = alternate;
-    g_art.diskCap = diskCap;
-    if (diskCap) {
+    g_art.reserve = reserve;
+    if (reserve) {
         std::wstring d = dir;
         while (!d.empty() && d.back() == L'\\') d.pop_back();
         CreateDirectoryW(d.c_str(), nullptr);
@@ -929,7 +927,7 @@ inline bool Init(const std::wstring& dir, const std::wstring& alternate, uint64_
     g_art.running = true;
     GhUiSetArtProvider(&Provide, nullptr);
     GhUiSetArtWarmer(&Warm, nullptr);
-    Log("ready, cache cap " + std::to_string(diskCap / (1024 * 1024)) + " MB");
+    Log("ready, free space reserved " + std::to_string(reserve >> 20) + " MiB");
     return true;
 }
 
@@ -953,6 +951,7 @@ inline void Shutdown()
     g_art.previousOrder.clear();
     g_art.access = {};
     g_art.retryNetworkAt = 0;
+    g_art.nextBackgroundAt = 0;
 }
 
 // One line for the diag, on demand: what the session actually fetched.

@@ -13,8 +13,12 @@ int main()
     for (auto s : {"","app_322170","0","-2","70other","4294967296","+4","70 42"})
         assert(ghart::SteamPublicAppId(s) == 0);
     const std::vector<uint32_t> owned{0,10,20,10,30,50}, local{30,40,0,30};
-    assert((ghart::PrefetchOrder(owned,local,4) == std::vector<uint32_t>{30,40,10,20}));
-    assert(ghart::PrefetchOrder(owned,local,0).empty());
+    assert((ghart::PrefetchOrder(owned,local) == std::vector<uint32_t>{30,40,10,20,50}));
+    std::vector<uint32_t> library;
+    for (uint32_t app=1; app<=10000; ++app) library.push_back(app);
+    const auto all = ghart::PrefetchOrder(library,{9999,70,70});
+    assert(all.size() == library.size() && all[0] == 9999 && all[1] == 70 && all.back() == 10000);
+    assert(ghart::PrefetchOrder({},{}).empty());
     assert(ghart::MissingAsset("HTTP 404 https://example.test") && ghart::MissingAsset("HTTP 410 ..."));
     for (auto s : {"HTTP 401 ...","HTTP 403 ...","HTTP 429 ...","HTTP 500 ...","timeout","HTTP 4041"})
         assert(!ghart::MissingAsset(s));
@@ -36,5 +40,5 @@ int main()
         auto input = record(std::string(",\"header\":\"") + name + "\"");
         assert(ghart::StoreAssetPath(70,input,true,absent).empty() && !absent);
     }
-    std::cout << "Public Steam media scope, bounded warm order and artwork resolution passed\n";
+    std::cout << "Public Steam media scope, complete offline archive order and artwork resolution passed\n";
 }

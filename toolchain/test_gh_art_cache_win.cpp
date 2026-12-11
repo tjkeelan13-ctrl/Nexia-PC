@@ -6,6 +6,8 @@
 #include <iostream>
 #include "gh_art.h"
 
+static std::atomic<bool> transferActive{false};
+
 int main()
 {
     const auto hr = CoInitializeEx(nullptr,COINIT_MULTITHREADED);
@@ -70,11 +72,84 @@ int main()
     assert(ghrepo::ReadFileAll(hero,bytes,1024) && bytes[54] == 0x60);
     ghart::Allow({99},{70});
     assert(ghart::Find(42,GH_ART_HERO)->px.empty() && !ghart::Readable(42) && ghart::Readable(70));
-    // A speculative fetch cannot make room by deleting a previously saved file.
-    ctx.diskCap = 72;
-    ghart::FetchOne({99,GH_ART_HERO},false,fresh);
-    assert(GetFileAttributesW(hero.c_str()) != INVALID_FILE_ATTRIBUTES);
+    // Writes pause before using the volume reserve. Keep the existing game,
+    // retain the new page for retry, and skip HTTP when no write can fit.
+    ctx.reserve = UINT64_MAX;
+    int requests = 0;
+    auto counted = [&](uint32_t app,int kind,std::vector<uint8_t>& b,bool& absent,std::string& why) {
+        ++requests;
+        return fresh(app,kind,b,absent,why);
+    };
+    assert(ghart::FetchOne({99,GH_ART_HERO},false,counted) == ghart::SaveResult::Storage);
+    assert(requests == 0 && GetFileAttributesW(hero.c_str()) != INVALID_FILE_ATTRIBUTES);
     assert(GetFileAttributesW(ghart::CachePath(99,GH_ART_HERO).c_str()) == INVALID_FILE_ATTRIBUTES);
+    ctx.reserve = 1;
+    assert(ghart::FetchOne({70,GH_ART_COVER},false,counted) == ghart::SaveResult::AlreadyLocal);
+    assert(requests == 0); // A legacy file on the alternate drive is already available offline.
+    assert(ghart::FetchOne({99,GH_ART_HERO},false,counted) == ghart::SaveResult::Fetched);
+    assert(requests == 1 && GetFileAttributesW(ghart::CachePath(99,GH_ART_HERO).c_str()) != INVALID_FILE_ATTRIBUTES);
+
+    // Exercise the actual background worker without any on-screen requests.
+    // A transient failure gets another turn after the other games have saved.
+    ghart::Allow({700,701},{});
+    ctx.running = true;
+    ctx.transfersActive = +[] { return transferActive.load(); };
+    transferActive = true;
+    ghart::Prefetch({700,701});
+    std::atomic<int> firstAttempts{0};
+    auto background = [&](uint32_t app,int kind,std::vector<uint8_t>& b,bool& absent,std::string& why) {
+        if (app == 700 && kind == GH_ART_COVER && ++firstAttempts == 1) {
+            why = "HTTP 404 synthetic"; // unresolved store record, retry this asset
+            return false;
+        }
+        return fresh(app,kind,b,absent,why);
+    };
+    std::thread network([&] {
+        const auto workerHr = CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+        assert(SUCCEEDED(workerHr));
+        ghart::RunNetwork(background);
+        CoUninitialize();
+    });
+    auto wait = [](auto ready) {
+        const auto stopAt = GetTickCount64()+10000;
+        while (!ready()) { assert(GetTickCount64()<stopAt); Sleep(10); }
+    };
+    wait([&] {
+        std::lock_guard lock(ctx.mu);
+        return ctx.prefetch.size()==4 && ctx.nextBackgroundAt > GetTickCount64();
+    });
+    assert(firstAttempts==0 && GetFileAttributesW(ghart::CachePath(701,GH_ART_HERO).c_str()) == INVALID_FILE_ATTRIBUTES);
+    transferActive = false; // scheduler resumes from the first title without reopening a page
+    wait([&] {
+        std::lock_guard lock(ctx.mu);
+        return ctx.prefetch.size()==1 && ctx.prefetch.front().readyAt &&
+               GetFileAttributesW(ghart::CachePath(701,GH_ART_HERO).c_str()) != INVALID_FILE_ATTRIBUTES;
+    });
+    {
+        std::lock_guard lock(ctx.mu);
+        assert(ctx.prefetch.front().asset == ghart::Asset(700,GH_ART_COVER) && firstAttempts==1);
+        ctx.prefetch.front().readyAt = 0; // advance the retry deadline
+    }
+    ctx.fetchCv.notify_one();
+    wait([&] { return GetFileAttributesW(ghart::CachePath(700,GH_ART_COVER).c_str()) != INVALID_FILE_ATTRIBUTES; });
+    for (uint32_t app : {700u,701u}) for (int kind : {GH_ART_COVER,GH_ART_HERO}) {
+        assert(ghrepo::ReadFileAll(ghart::CachePath(app,kind),bytes,1024) && std::string(bytes.begin(),bytes.end())==bitmap);
+    }
+    assert(firstAttempts==2);
+    // A game transfer started while the HTTP call was in flight. Do not write
+    // art at the expense of the disk reservation already given to the game.
+    ghart::Allow({600,700,701},{});
+    auto startsTransfer = [&](uint32_t app,int kind,std::vector<uint8_t>& b,bool& absent,std::string& why) {
+        transferActive = true;
+        return fresh(app,kind,b,absent,why);
+    };
+    assert(ghart::FetchOne({600,GH_ART_COVER},false,startsTransfer) == ghart::SaveResult::TransferActive);
+    assert(GetFileAttributesW(ghart::CachePath(600,GH_ART_COVER).c_str()) == INVALID_FILE_ATTRIBUTES);
+    transferActive = false;
+    { std::lock_guard lock(ctx.mu); ctx.stop = true; }
+    ctx.fetchCv.notify_one();
+    network.join();
+    ctx.running = false;
     // Both idle workers must observe an immediate shutdown after startup.
     for (int i=0; i<8; ++i) {
         assert(ghart::Init(ctx.dir,ctx.alternate,6ull << 20,nullptr));
@@ -91,5 +166,5 @@ int main()
     assert(GetFileAttributesW(hero.c_str()) != INVALID_FILE_ATTRIBUTES);
     std::filesystem::remove_all(dir);
     CoUninitialize();
-    std::cout << "Offline WIC cache reads, legacy location, fallback scope, atomic writes and budget passed\n";
+    std::cout << "Offline WIC cache reads, legacy location, fallback scope, atomic writes and full-library travel archiving passed\n";
 }

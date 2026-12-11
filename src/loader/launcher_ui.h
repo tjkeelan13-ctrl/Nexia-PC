@@ -368,6 +368,8 @@ static bool OvlNameReady(const char* n);
 // ---------------------------------------------------------------------------
 // One-time D2D device + target-bitmap + fonts + brushes.
 // ---------------------------------------------------------------------------
+static bool LuiHasActiveGameDownloads();
+
 static bool LuiInit()
 {
     if (g_lui.ready)  return true;
@@ -454,19 +456,15 @@ static bool LuiInit()
              "' layout '" + (la ? la->id : "none") + "'");
     }
 
-    // Steam key art for the owned library. The cache goes on D:\DevelopmentFiles
-    // -- gigabytes, no quota -- and NOT in LocalState, which is a 3.0 GB volume
-    // shared by every package on the console and has been measured with 4 MiB
-    // free; when it fills, the diag and the game's own log both stop reaching
-    // disk while the process runs on. Beside gh_games, never inside it: that
-    // tree is mapped into the guest's VFS and this is ours. LocalState is the
-    // fallback, with a cap small enough to be harmless there.
+    // Save public game art beside the games, outside the guest's VFS. Both
+    // the development volume and the shared LocalState fallback keep a
+    // free-space reserve for installs, saves and diagnostics.
     const auto devArt = std::wstring(kDevRoot) + L"gh_art\\";
     const auto localArt = std::wstring(kLocalState) + L"gh_art\\";
     auto artLog = [](const std::string& s){ Diag("ART " + s); };
-    if (!ghart::Init(devArt,localArt,ghart::kDiskCapDev,artLog) &&
-        !ghart::Init(localArt,devArt,ghart::kDiskCapLocal,artLog))
-        ghart::Init(devArt,localArt,0,artLog); // Full/read-only volumes can still serve old images.
+    if (!ghart::Init(devArt,localArt,ghart::kTravelReserveDev,artLog,LuiHasActiveGameDownloads) &&
+        !ghart::Init(localArt,devArt,ghart::kTravelReserveLocal,artLog,LuiHasActiveGameDownloads))
+        ghart::Init(devArt,localArt,0,artLog,LuiHasActiveGameDownloads); // Full/read-only volumes can still serve old images.
 
     g_lui.ready = true;
     OverlayBakePanels();
@@ -1383,6 +1381,7 @@ struct LauncherDlProg {
 static LauncherDlProg g_dlProg;
 using LuiTransferJob = ghdownload::Job<LauncherDlProg>;
 static ghdownload::BackgroundDownload<LauncherDlProg> g_luiTransfer;
+static bool LuiHasActiveGameDownloads() { return g_luiTransfer.Active(); }
 // Only callbacks from the current native acquire thread observe this pointer.
 // Guest, UI and parallel network lanes never access D2D or gamepad state through it.
 static thread_local LuiTransferJob* g_luiWorkerTransfer = nullptr;
@@ -3127,7 +3126,7 @@ static std::vector<LauncherItem> LuiEnumerate()
     std::vector<uint32_t> local;
     for (const auto& entry : installed) local.push_back(entry.second);
     ghart::Allow(g_luiArtOwned,local);
-    const auto order = ghart::PrefetchOrder(g_luiArtOwned,local,ghart::kPrefetchMax);
+    const auto order = ghart::PrefetchOrder(g_luiArtOwned,local);
     ghart::Prefetch(order);
 #ifdef GH_PACKAGED_STEAM_LIBRARY
     ghstore::Prefetch(order);
