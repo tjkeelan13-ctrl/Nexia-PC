@@ -70,6 +70,20 @@ inline Reply FetchDocument(const std::string& url)
     return reply;
 }
 
+inline Reply FetchItemMetadata(uint32_t app, const std::string& country = "US")
+{
+    const std::string query = "{\"ids\":[{\"appid\":" + std::to_string(app) +
+        "}],\"context\":{\"language\":\"english\",\"country_code\":\"" + country + "\"},"
+        "\"data_request\":{\"include_basic_info\":true,\"include_reviews\":true,\"include_trailers\":true}}";
+    return FetchDocument(std::string(ghart::kStoreApi) + ghart::UrlEncode(query));
+}
+inline Reply FetchBasicDescription(uint32_t app, const std::string& country = {})
+{
+    const auto region = country.empty() ? std::string{} : "&cc=" + country;
+    return FetchDocument("https://store.steampowered.com/api/appdetails?filters=basic&l=english" + region +
+                         "&appids=" + std::to_string(app));
+}
+
 inline bool Useful(const Details& d)
 {
     return !d.description.empty() || !d.developer.empty() || !d.publisher.empty() ||
@@ -234,18 +248,15 @@ inline Result Refresh(uint32_t app, bool foreground = false)
         return Result::Cached;
     }
     if (!foreground && !HaveStorage(MaxCacheBytes)) return Result::RetryStorage;
-    const std::string query = "{\"ids\":[{\"appid\":" + std::to_string(app) +
-        "}],\"context\":{\"language\":\"english\",\"country_code\":\"US\"},"
-        "\"data_request\":{\"include_basic_info\":true,\"include_reviews\":true,\"include_trailers\":true}}";
     Page current;
-    const auto reply = FetchDocument(std::string(ghart::kStoreApi) + ghart::UrlEncode(query));
+    const auto reply = FetchItemMetadata(app);
     if (!Parse(app, reply.body, current.details) || !CanFetch(app)) {
         if (Readable(app)) Publish(app, std::move(saved));
         return reply.retry ? Result::RetryService : Result::Checked;
     }
     bool retryDescription = false;
     if (current.details.description.empty()) {
-        const auto basic = FetchDocument("https://store.steampowered.com/api/appdetails?filters=basic&l=english&appids=" + std::to_string(app));
+        const auto basic = FetchBasicDescription(app);
         current.details.description = BasicDescription(app, basic.body);
         retryDescription = basic.retry && saved.details.description.empty();
     }

@@ -106,6 +106,8 @@ bool HttpRequest(const wchar_t* method, const std::string& url, const std::wstri
     cv.wait(lk, [] { return !block; });
     const bool store = url.starts_with(ghart::kStoreApi);
     const auto app = static_cast<uint32_t>(std::stoul(url.substr(store ? url.find("\"appid\":") + 8 : url.rfind('=') + 1)));
+    if (app >= 201 && app <= 203)
+        assert(url.find(store ? R"("country_code":"GB")" : "&cc=GB&") != std::string::npos);
     if (store) requested.push_back(app);
     const auto& data = store ? (fixtures.contains(app) ? fixtures.at(app) : response) : basic;
     *out = data;
@@ -115,6 +117,14 @@ bool HttpRequest(const wchar_t* method, const std::string& url, const std::wstri
 }
 }
 #include "gh_store_details_io.h"
+
+// A catalog ID alone grants access only to the transient product reader.
+namespace ghcatalog {
+std::atomic<uint32_t> visibleThrough{0};
+std::string Country() { return "GB"; }
+bool Contains(uint32_t app) { return app >= 201 && app <= visibleThrough.load(); }
+}
+#include "gh_store_product_io.h"
 
 static std::string document(uint32_t app, std::string_view extra) {
     return "{\"response\":{\"store_items\":[{\"success\":1,\"visible\":true,\"appid\":" +
@@ -349,5 +359,50 @@ int main(int argc, char** argv) {
     idle();
     assert(!ReadCached(36, fresh).saved && !Snapshot(36));
     assert(ReadCached(37, fresh).details.description == "Account switch");
+    // The A/B/C selections share a single worker. A's late reply cannot
+    // perform another fetch or replace C, and B is never fetched.
+    ghcatalog::visibleThrough = 203;
+    ghrepo::fixtures[201] = document(201, "");
+    ghrepo::fixtures[203] = document(203, R"(,"reviews":{"summary_filtered":{"review_count":9,"percent_positive":89}})");
+    ghrepo::basic = R"({"203":{"success":true,"data":{"steam_appid":203,"short_description":"Public listing"}}})";
+    const auto beforeProducts = ghrepo::calls.load();
+    { std::lock_guard lk(ghrepo::wire); ghrepo::entered = false; ghrepo::block = true; }
+    ghproduct::Request(201);
+    waitUntil([] { std::lock_guard lk(ghrepo::wire); return ghrepo::entered; });
+    ghproduct::Request(202);
+    ghproduct::Request(203);
+    ghproduct::Request(203);
+    assert(!ghproduct::Snapshot(201) && ghproduct::Snapshot(203)->loading);
+    { std::lock_guard lk(ghrepo::wire); ghrepo::block = false; }
+    ghrepo::cv.notify_all();
+    waitUntil([] { auto pg = ghproduct::Snapshot(203); return pg && !pg->loading; });
+    const auto product = ghproduct::Snapshot(203);
+    assert(!product->failed && product->details.positive == 89 && product->details.description == "Public listing");
+    assert(ghrepo::calls == beforeProducts + 3);
+    assert(!Readable(203) && !CanFetch(203) && !Snapshot(203) && !ReadCached(203, fresh).available);
+
+    ghcatalog::visibleThrough = 202;
+    assert(!ghproduct::Snapshot(203));
+    ghproduct::Request(203);
+    assert(ghrepo::calls == beforeProducts + 3);
+    ghrepo::fixtures[202] = document(201, R"(,"basic_info":{"short_description":"Wrong item"})");
+    ghproduct::Request(202);
+    waitUntil([] { auto pg = ghproduct::Snapshot(202); return pg && pg->failed; });
+    assert(ghproduct::Snapshot(202)->details.description.empty());
+    ghrepo::fixtures[202] = document(202, R"(,"basic_info":{"short_description":"Retry worked"})");
+    ghproduct::Request(202);
+    waitUntil([] { auto pg = ghproduct::Snapshot(202); return pg && !pg->loading; });
+    assert(ghproduct::Snapshot(202)->details.description == "Retry worked");
+
+    { std::lock_guard lk(ghrepo::wire); ghrepo::entered = false; ghrepo::block = true; }
+    ghproduct::Request(201);
+    waitUntil([] { std::lock_guard lk(ghrepo::wire); return ghrepo::entered; });
+    ghproduct::Clear();
+    { std::lock_guard lk(ghrepo::wire); ghrepo::block = false; }
+    ghrepo::cv.notify_all();
+    waitUntil([] { auto& reader = ghproduct::State(); std::lock_guard lock(reader.mutex); return !reader.running; });
+    assert(!ghproduct::Snapshot(201));
+    assert(ghrepo::calls == beforeProducts + 6);
+    std::puts("Public product details, latest selection, retry, library isolation and close passed");
     std::puts("Automatic travel page storage, full-library coverage, priority, backoff and offline recovery passed");
 }
