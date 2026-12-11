@@ -27,6 +27,14 @@ int main()
     beforePlan.size = sizeof(GhHostApi);
     assert(GH_HOST_HAS(&beforePlan, downloadPayloadPlan));
 
+    static_assert(offsetof(GhHostApi, downloadSpaceShortfall) >=
+                  offsetof(GhHostApi, downloadPayloadPlan) + sizeof(GhHostApi::downloadPayloadPlan));
+    beforePlan.downloadSpaceShortfall = [](uint64_t) {};
+    beforePlan.size = offsetof(GhHostApi, downloadPayloadPlan) + sizeof(GhHostApi::downloadPayloadPlan);
+    assert(GH_HOST_HAS(&beforePlan, downloadPayloadPlan) && !GH_HOST_HAS(&beforePlan, downloadSpaceShortfall));
+    beforePlan.size = sizeof(GhHostApi);
+    assert(GH_HOST_HAS(&beforePlan, downloadSpaceShortfall));
+
     GhAddonApi addon{};
     addon.parallelGameDownloads = 1;
     addon.size = oldAddonSize;

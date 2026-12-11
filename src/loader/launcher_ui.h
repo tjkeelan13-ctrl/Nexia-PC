@@ -1372,7 +1372,11 @@ struct LauncherDlProg {
     bool steamAcquire = false, hasTransferMetrics = false, hasDiskReadMetrics = false;
     ghdownload::SpeedMeter speeds;
     ghdownload::ProgressDisplay display;
+    uint64_t spaceShortfall = 0;
     std::optional<uint64_t> plannedPayloadBytes;
+    std::wstring FailureHint() const {
+        return phase == L"storage full" ? ghdownload::SpaceHint(spaceShortfall) : phase;
+    }
     double PayloadPercent() const {
         return ghdownload::PayloadPercent(percent, plannedPayloadBytes, bytes, fdone, ftot);
     }
@@ -1555,6 +1559,7 @@ static void LuiDrawProgress(const LauncherDlProg& d = g_dlProg, const ghdownload
     vm.heading.setElided(d.steamAcquire && d.phase == L"done" &&
                          (!shown || shown->state == ghdownload::Result::Running)
                          ? L"Finishing" : d.phase.c_str());
+    if (d.phase == L"storage full") vm.heading.setElided(d.FailureHint().c_str());
     // Legacy foreground providers render only from callbacks. Show each
     // observed count immediately there, without scheduling extra repaints.
     const double percent = shown ? shown->percent : d.steamAcquire ? d.PayloadPercent() : std::clamp(d.percent, 0, 100);
@@ -2620,6 +2625,12 @@ static bool LuiInitAddon(LuiAddon& a, const std::string& label)
             g_luiWorkerTransfer->Update([&](auto& p) { p.plannedPayloadBytes = bytes; });
         else if (LuiAddonUiLive("downloadPayloadPlan"))
             g_dlProg.plannedPayloadBytes = bytes;
+    };
+    a.host.downloadSpaceShortfall = [](uint64_t bytes) {
+        if (g_luiWorkerTransfer)
+            g_luiWorkerTransfer->Update([&](auto& p) { p.spaceShortfall = bytes; });
+        else if (LuiAddonUiLive("downloadSpaceShortfall"))
+            g_dlProg.spaceShortfall = bytes;
     };
     a.host.steamMetadataFinished = [] {
         if (g_luiWorkerTransfer) {

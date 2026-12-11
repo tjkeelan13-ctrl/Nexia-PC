@@ -49,13 +49,15 @@ inline size_t download_small_file_batch(const std::vector<FileEntry>& files, siz
                 file = create();
             }
             if (file == INVALID_HANDLE_VALUE) {
-                const DWORD err = GetLastError();
-                if (x.disk_full && (err == ERROR_DISK_FULL || err == ERROR_HANDLE_DISK_FULL))
-                    *x.disk_full = true;
+                note_write_error(x, GetLastError());
                 return false;
             }
             const bool wrote = commit_chunk(file, chunk, raw, x);
-            if (!CloseHandle(file) || !wrote) return false;
+            if (!CloseHandle(file)) {
+                note_write_error(x, GetLastError());
+                return false;
+            }
+            if (!wrote) return false;
             ++committed;
             if (x.nfiles) ++*x.nfiles;
             repair_cb(x, "downloading");

@@ -1178,10 +1178,16 @@ inline uint64_t folder_bytes(const std::wstring& dir){
 inline uint64_t g_dlReserve = 2ull << 30;
 // Charge growing install trees against the same volume's free space. The check
 // and registration are one operation even when two downloads finish metadata together.
+struct InstallSpaceCheck {
+    uint64_t need = 0, available = 0, shortfall = 0;
+    bool measured = false;
+};
+
 class InstallSpace {
     inline static std::mutex mutex;
     inline static std::vector<const InstallSpace*> active;
     std::vector<std::pair<std::wstring, uint64_t>> files;
+    std::wstring directory;
     wchar_t drive = 0;
 
     uint64_t Needed() const {
@@ -1199,27 +1205,48 @@ class InstallSpace {
         }
         return remaining;
     }
+    InstallSpaceCheck MeasureLocked() const {
+        InstallSpaceCheck check;
+        check.need = Needed();
+        // Read outstanding work before free space. A running job may grow while
+        // these snapshots are taken: its write must count in at least one.
+        std::vector<uint64_t> pending;
+        for (const auto* other : active) {
+            if (other == this || (drive && other->drive && drive != other->drive)) continue;
+            pending.push_back(other->Needed());
+        }
+        ULARGE_INTEGER free{};
+        if (!GetDiskFreeSpaceExW(directory.c_str(), &free, nullptr, nullptr)) return check;
+        check.measured = true;
+        check.available = free.QuadPart;
+        uint64_t left = check.available;
+        // Subtract the available bytes first so near-limit manifests cannot wrap
+        // the sum or understate how much space two in-progress installs require.
+        auto charge = [&](uint64_t bytes) {
+            const uint64_t covered = (std::min)(left, bytes);
+            left -= covered;
+            check.shortfall += (std::min)(UINT64_MAX - check.shortfall, bytes - covered);
+        };
+        charge(g_dlReserve);
+        charge(check.need);
+        for (const auto bytes : pending) charge(bytes);
+        return check;
+    }
 public:
     void Add(std::wstring path, uint64_t size) {
         if (size) files.emplace_back(std::move(path), size);
     }
-    bool Reserve(const std::wstring& parent, uint64_t& need, uint64_t& available, bool& measured) {
+    InstallSpaceCheck Reserve(const std::wstring& parent) {
+        directory = parent;
         drive = parent.size() > 1 && parent[1] == L':' ? towupper(parent[0]) : 0;
         std::lock_guard lock(mutex);
-        need = Needed();
-        uint64_t claimed = 0;
-        for (const auto* other : active) {
-            if (drive && other->drive && drive != other->drive) continue;
-            const auto remaining = other->Needed();
-            claimed += (std::min)(UINT64_MAX - claimed, remaining);
-        }
-        ULARGE_INTEGER space{};
-        measured = GetDiskFreeSpaceExW(parent.c_str(), &space, nullptr, nullptr) != 0;
-        available = space.QuadPart;
-        if (measured && (available < g_dlReserve || available - g_dlReserve < claimed ||
-            available - g_dlReserve - claimed < need)) return false;
-        active.push_back(this);
-        return true;
+        const auto check = MeasureLocked();
+        if (!check.shortfall) active.push_back(this);
+        return check;
+    }
+    InstallSpaceCheck Recheck() const {
+        std::lock_guard lock(mutex);
+        return MeasureLocked();
     }
     ~InstallSpace() {
         std::lock_guard lock(mutex);
@@ -1356,12 +1383,21 @@ inline bool write_install_marker(const std::wstring& outdir, uint32_t app, bool 
     HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
     DWORD written = 0;
-    bool ok = WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) && written == text.size();
-    if (!CloseHandle(file)) ok = false;
-    if (ok) ok = MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
-    if (!ok) DeleteFileW(tmp.c_str());
-    return ok;
+    DWORD error = ERROR_SUCCESS;
+    if (!WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr)) error = GetLastError();
+    else if (written != text.size()) error = ERROR_WRITE_FAULT;
+    if (!CloseHandle(file) && !error) error = GetLastError();
+    if (!error && !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        error = GetLastError();
+    if (error) {
+        DeleteFileW(tmp.c_str());
+        SetLastError(error);
+        return false;
+    }
+    return true;
 }
+
+inline bool storage_exhausted(DWORD error) { return error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL; }
 
 struct InstallCompletion {
     const char* phase;
@@ -1374,7 +1410,8 @@ inline InstallCompletion finalize_install(const std::wstring& dir, uint32_t app,
     if (stopped) return {"stopped - resume available", failureCount};
     if (failures || totalFiles <= 0 || files != totalFiles || chunks != totalChunks)
         return {"error-incomplete-files", failureCount};
-    if (!write_install_marker(dir, app, true)) return {"error-install-marker", 1};
+    if (!write_install_marker(dir, app, true))
+        return {storage_exhausted(GetLastError()) ? "storage full" : "error-install-marker", 1};
     return {"done", 0};
 }
 
@@ -1491,6 +1528,10 @@ inline bool decode_verified_chunk(const Chunk& chunk, const Bytes& key, const By
     return sha1_hash(raw, digest) && memcmp(digest, chunk.sha.data(), sizeof(digest)) == 0;
 }
 
+inline void note_write_error(RepairCtx& ctx, DWORD error) {
+    if (ctx.disk_full && storage_exhausted(error)) *ctx.disk_full = true;
+}
+
 inline bool commit_chunk(HANDLE file, const Chunk& chunk, const Bytes& raw, RepairCtx& ctx) {
     LARGE_INTEGER pos;
     pos.QuadPart = static_cast<LONGLONG>(chunk.offset);
@@ -1500,10 +1541,8 @@ inline bool commit_chunk(HANDLE file, const Chunk& chunk, const Bytes& raw, Repa
     if (!ok || written != raw.size()) {
         const DWORD error = ok ? ERROR_WRITE_FAULT : GetLastError();
         ghlog_always("chunk write failed err=" + std::to_string(error));
-        if (error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL) {
-            if (ctx.disk_full) *ctx.disk_full = true;
-            repair_cb(ctx, "storage full");
-        }
+        note_write_error(ctx, error);
+        if (storage_exhausted(error)) repair_cb(ctx, "storage full");
         return false;
     }
     if (ctx.totbytes) *ctx.totbytes += written;
@@ -1592,6 +1631,7 @@ inline bool write_or_repair_file(const FileEntry& fe, const std::wstring& full, 
     HANDLE h=CreateFileW(full.c_str(),GENERIC_READ|GENERIC_WRITE,0,NULL,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);
     if(h==INVALID_HANDLE_VALUE){
         DWORD err=GetLastError();
+        note_write_error(x, err);
         if(x.failures) (*x.failures)++;
         if(trace) trace_exe(std::string("OPEN fail err=")+std::to_string(err));
         return false;
@@ -1602,8 +1642,12 @@ inline bool write_or_repair_file(const FileEntry& fe, const std::wstring& full, 
             LARGE_INTEGER end;
             end.QuadPart = static_cast<LONGLONG>(fe.size);
             complete = SetFilePointerEx(h,end,nullptr,FILE_BEGIN) && SetEndOfFile(h);
+            if (!complete) note_write_error(x, GetLastError());
         }
-        if (!CloseHandle(h)) complete = false;
+        if (!CloseHandle(h)) {
+            note_write_error(x, GetLastError());
+            complete = false;
+        }
         if(!complete){
             if(x.failures) ++*x.failures;
             return false;
@@ -1651,10 +1695,14 @@ inline bool write_or_repair_file(const FileEntry& fe, const std::wstring& full, 
     }
     if(file_fail==0){
         LARGE_INTEGER end; end.QuadPart=(LONGLONG)fe.size;
-        if(!SetFilePointerEx(h,end,nullptr,FILE_BEGIN) || !SetEndOfFile(h)) ++file_fail;
+        if(!SetFilePointerEx(h,end,nullptr,FILE_BEGIN) || !SetEndOfFile(h)) {
+            note_write_error(x, GetLastError());
+            ++file_fail;
+        }
         if(file_fail && x.failures) ++*x.failures;
     }
     if (!CloseHandle(h)) {
+        note_write_error(x, GetLastError());
         ++file_fail;
         if(x.failures) ++*x.failures;
     }
@@ -1745,7 +1793,8 @@ inline int DownloadDepot(uint32_t app,uint32_t depot,uint64_t manifest,const std
 inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string& branch,
                        const std::string& token,uint64_t token_sid,const std::string& account,
                        ProgressFn cb,void* ctx,bool verify=false,bool reuseCdnConnection=false,TransferMetrics* metrics=nullptr,
-                       void (*metadataFinished)()=nullptr, void (*payloadPlan)(uint64_t bytes)=nullptr){
+                       void (*metadataFinished)()=nullptr, void (*payloadPlan)(uint64_t bytes)=nullptr,
+                       void (*spaceShortfall)(uint64_t bytes)=nullptr){
     auto report = [&](const char* phase, int percent, int files, int total, unsigned long long bytes) {
         if (percent == 100 || strncmp(phase, "error-", 6) == 0 || strcmp(phase, "storage full") == 0 ||
             strcmp(phase, "stopped - resume available") == 0) {
@@ -1851,14 +1900,14 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
           ghlog_always("depot " + std::to_string(depot.depot) + " bytes=" + std::to_string(bytes));
       }
       std::wstring root=outdir; size_t cut=root.find_last_of(L"\\/"); if(cut!=std::wstring::npos) root.resize(cut+1);
-      uint64_t need=0, freeBytes=0; bool haveFree=false;
-      bool fits=spaceReservation.Reserve(root,need,freeBytes,haveFree);
-      const uint64_t have=want>=need?want-need:0;
+      const auto check = spaceReservation.Reserve(root);
+      const uint64_t have = want >= check.need ? want - check.need : 0;
       ghlog_always("space app="+std::to_string(app)+" want="+std::to_string(want>>20)+"MB have="+std::to_string(have>>20)+
-                   "MB need="+std::to_string(need>>20)+"MB free="+(haveFree?std::to_string(freeBytes>>20)+"MB":std::string("?"))+
+                   "MB need="+std::to_string(check.need>>20)+"MB free="+(check.measured?std::to_string(check.available>>20)+"MB":std::string("?"))+
                    " reserve="+std::to_string(g_dlReserve>>20)+"MB");
-      if(!fits){
-          report("storage full",0,0,totalFiles,need); trace_exe("END rc=-9 space"); return -9; } }
+      if(check.shortfall){
+          if (spaceShortfall) spaceShortfall(check.shortfall);
+          report("storage full",0,0,totalFiles,0); trace_exe("END rc=-9 space"); return -9; } }
 
     // Pass 2: download every chunk across all depots, with a single global counter.
     // Exes first: LocalState quota fills mid-walk (ERROR_DISK_FULL 112) and used to
@@ -1871,14 +1920,16 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
         });
     }
     // From here onward progressFiles.bytes counts content confirmed in place or
-    // decoded, hash-checked and written. Earlier error reports can carry disk need.
+    // decoded, hash-checked and written.
     if (payloadPlan) payloadPlan(plan.bytes);
     report(verify?"checking files":"downloading",2,0,totalFiles,0);
     mkdirs(outdir+L"\\");
     // A repair can stop with a corrupt file whose length already matches the
     // manifest. A later resume must validate it, even if fast mode was turned off.
     if(!write_install_marker(outdir, app, false)){
-        report("error-install-marker",0,0,totalFiles,0);
+        const bool full = storage_exhausted(GetLastError());
+        if (full && spaceShortfall) spaceShortfall(spaceReservation.Recheck().shortfall);
+        report(full ? "storage full" : "error-install-marker",0,0,totalFiles,0);
         return -11;
     }
     int nchunks=0,nfiles=0,failures=0; unsigned long long totbytes=0;
@@ -1924,6 +1975,8 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
     const auto result = finalize_install(outdir, app, nfiles, totalFiles, nchunks, totalChunks,
                                          failures, disk_full, cancelled());
     const int percent = result.failures ? transfer_percent(nchunks,totalChunks) : 100;
+    if (spaceShortfall && strcmp(result.phase, "storage full") == 0)
+        spaceShortfall(spaceReservation.Recheck().shortfall);
     report(result.phase,percent,nfiles,totalFiles,totbytes);
     trace_exe(std::string("END rc=")+std::to_string(result.failures)+" nfiles="+std::to_string(nfiles)+" nchunks="+std::to_string(nchunks)+" disk_full="+std::to_string(disk_full)+" verify="+std::to_string((int)verify));
     return result.failures;

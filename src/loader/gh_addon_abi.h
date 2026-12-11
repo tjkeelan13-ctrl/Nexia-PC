@@ -108,6 +108,10 @@ typedef struct GhHostApi {
      * file size, including already installed files, across all depots. Subsequent
      * progressFiles.bytes is the cumulative payload confirmed for the same job. */
     void (*downloadPayloadPlan)(uint64_t bytes);
+    /* Additional free bytes needed on the game drive when storage blocks this
+     * acquire. Includes the other active installs and the drive reserve. Zero
+     * means a disk write failed without a measurable shortfall. */
+    void (*downloadSpaceShortfall)(uint64_t bytes);
 } GhHostApi;
 
 /* True when the host's struct carries field f (an older host leaves it out). */

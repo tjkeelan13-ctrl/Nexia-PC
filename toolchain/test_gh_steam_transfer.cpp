@@ -345,24 +345,46 @@ static void exercise_space_reservations() {
     require(GetDiskFreeSpaceExW(L".", &free, nullptr, nullptr) && free.QuadPart > (1u << 24),
             "space fixture requires at least 16 MiB free");
     auto reserve = g_dlReserve;
-    g_dlReserve = 0;
-    const uint64_t need = free.QuadPart / 10 * 8;
-    uint64_t available = 0, missing = 0;
-    bool measured = false;
+    g_dlReserve = free.QuadPart / 20;
+    const uint64_t planned = free.QuadPart / 10 * 7;
     {
         InstallSpace first, second;
-        first.Add(L"game-a/missing.bin", need);
-        second.Add(L"game-b/missing.bin", need);
-        require(first.Reserve(L".", missing, available, measured) && measured && missing == need,
+        first.Add(L"game-a/missing.bin", planned);
+        second.Add(L"game-b/missing.bin", planned);
+        const auto accepted = first.Reserve(L".");
+        require(accepted.measured && !accepted.shortfall && accepted.need == planned,
                 "first install could not reserve space");
-        require(!second.Reserve(L".", missing, available, measured) && measured && missing == need,
-                "two pending installs overcommitted the same free space");
+        const auto blocked = second.Reserve(L".");
+        require(blocked.measured && blocked.shortfall && blocked.need == planned &&
+                blocked.shortfall == g_dlReserve + 2 * planned - blocked.available,
+                "second install's shortfall omitted the active game or safety reserve");
+        const auto recheck = first.Recheck();
+        require(recheck.measured && !recheck.shortfall,
+                "remeasuring a mid-write failure counted its own reservation twice");
+
+        // A partially written local file reduces both its own claim and any
+        // subsequent caller's estimate of what this active install still needs.
+        write_file("game-a/missing.bin", Bytes(4096));
+        auto partial = second.Recheck();
+        require(partial.shortfall == g_dlReserve + 2 * planned - 4096 - partial.available,
+                "shortfall did not track the other install's existing bytes");
+        require(DeleteFileW(L"game-a/missing.bin") != 0, "cannot remove space fixture");
     }
     InstallSpace later;
-    later.Add(L"game-b/missing.bin", need);
-    later.Add(L"game-b/shared-name.bin", 1); // Existing manifest payload contributes up to its planned size.
-    require(later.Reserve(L".", missing, available, measured) && measured && missing == need,
-            "finished install retained a space claim");
+    write_file("resumed.bin", Bytes(2048));
+    later.Add(L"resumed.bin", 4096);
+    later.Add(L"game-b/shared-name.bin", 1); // Larger existing payload contributes only its planned size.
+    auto resumed = later.Reserve(L".");
+    require(resumed.measured && !resumed.shortfall && resumed.need == 2048,
+            "resume charged already installed bytes or retained a finished claim");
+    g_dlReserve = UINT64_MAX;
+    InstallSpace saturated;
+    saturated.Add(L"huge-fixture.bin", UINT64_MAX);
+    require(saturated.Reserve(L".").shortfall == UINT64_MAX, "near-limit manifests wrapped the shortfall");
+
+    InstallSpace unknown;
+    auto noMeasurement = unknown.Reserve(L"missing-volume-for-space-test");
+    require(!noMeasurement.measured && !noMeasurement.shortfall, "failed volume query invented a deficit");
     g_dlReserve = reserve;
 }
 

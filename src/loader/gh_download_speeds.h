@@ -38,6 +38,20 @@ inline std::wstring Amount(uint64_t bytes)
     return text;
 }
 
+// Round up so freeing the displayed amount covers the last measured deficit.
+inline std::wstring SpaceHint(uint64_t bytes)
+{
+    if (!bytes) return L"Storage full. Free space on the games drive and retry.";
+    if (bytes < 1000) return L"Free " + std::to_wstring(bytes) + L" B to resume";
+    uint64_t unit = 1000;
+    const wchar_t* label = L" kB";
+    if (bytes >= 1000000000) { unit = 1000000000; label = L" GB"; }
+    else if (bytes >= 1000000) { unit = 1000000; label = L" MB"; }
+    const uint64_t step = unit / 10;
+    const uint64_t tenths = bytes / step + (bytes % step != 0);
+    return L"Free " + std::to_wstring(tenths / 10) + L"." + std::to_wstring(tenths % 10) + label + L" to resume";
+}
+
 class SpeedMeter {
 public:
     void Update(Counters now)

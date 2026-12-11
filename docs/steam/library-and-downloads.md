@@ -131,10 +131,8 @@ HTTP requests retry: two tries per host, eight in total across content servers (
 
 ### Disk space
 
-- Before writing, the download size (minus bytes already present) is compared with free space, keeping
-  2 GiB free (`g_dlReserve`). Not enough room returns `-9` before anything is fetched.
-- If the drive fills mid-download (`ERROR_DISK_FULL`), the phase becomes "storage full" and the download
-  stops, resumable once space is freed.
+- After reading the manifests, the installer measures how many bytes this game still needs, allows for the remaining writes of other active installs on the same drive, and keeps 2 GiB free. If the payload will not fit, the game page shows an amount such as **Free 2.4 GB to resume**. The display rounds up to the next tenth of a decimal unit.
+- If the drive fills during a write, Nexia checks space again after the files close. When a quota or an older provider cannot supply a measured shortfall, the page asks you to free space on the games drive. **Resume install** checks the drive again and reuses existing files.
 
 ### Progress and results
 

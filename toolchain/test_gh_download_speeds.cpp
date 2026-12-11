@@ -13,6 +13,12 @@ int main()
     assert(ghdownload::DiskRate(13.4) == L"13.4 MB/s");
     assert(ghdownload::Amount(418) == L"418 B");
     assert(ghdownload::Amount(3891230) == L"3.9 MB");
+    assert(ghdownload::SpaceHint(0) == L"Storage full. Free space on the games drive and retry.");
+    assert(ghdownload::SpaceHint(19) == L"Free 19 B to resume");
+    assert(ghdownload::SpaceHint(1001) == L"Free 1.1 kB to resume");
+    assert(ghdownload::SpaceHint(3178000) == L"Free 3.2 MB to resume");
+    assert(ghdownload::SpaceHint(2400000000) == L"Free 2.4 GB to resume");
+    assert(ghdownload::SpaceHint(UINT64_MAX) == L"Free 18446744073.8 GB to resume");
     ghdownload::SpeedMeter meter;
     ghdownload::Counters totals{100, 8000000, 5000000, 1000000};
     meter.Update(totals);

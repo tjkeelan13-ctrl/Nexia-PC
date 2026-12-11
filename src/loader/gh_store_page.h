@@ -29,7 +29,7 @@ struct LuiTitleView {
     GhTitleTransfer tray;
     ULONGLONG nextTransferRefresh = 0;
     ghdownload::ProgressFrame lastFrame;
-    std::wstring transferAction, transferNote;
+    std::wstring transferAction, transferNote, lastSpaceHint;
     bool canStop = false;
 
     bool Attach(const LauncherItem& it, uint32_t sourceApp) {
@@ -79,7 +79,8 @@ struct LuiTitleView {
             tray.read = !p.hasDiskReadMetrics ? L"Unavailable" : rates.ready ? ghdownload::DiskRate(rates.readMBps) : sample;
             tray.write = p.hasTransferMetrics && rates.ready ? ghdownload::DiskRate(rates.writeMBps) : sample;
             transferNote.clear();
-            if (state == Result::Failed) transferNote = p.phase;
+            if (state == Result::Failed || (state == Result::Running && p.phase == L"storage full"))
+                transferNote = p.FailureHint();
             else if (p.hasTransferMetrics) {
                 const auto& totals = p.speeds.Latest();
                 transferNote = ghdownload::Amount(totals.networkBytes) + L" downloaded";
@@ -109,6 +110,15 @@ struct LuiTitleView {
             *this = {};
             app = it.app;
             owned = store;
+            // Opening a failed background install should explain why it stopped,
+            // while preserving access to the normal title actions and options.
+            if (it.blocked.empty() && (it.kind == LauncherItem::kAcquire || it.incomplete)) {
+                if (auto prior = g_luiTransfer.Find(it.app); prior && !prior->signedOut.load()) {
+                    const auto [state, progress] = prior->Read();
+                    if (state == ghdownload::Result::Failed && progress.phase == L"storage full")
+                        lastSpaceHint = L"Last check  ·  " + progress.FailureHint();
+                }
+            }
             if (owned) listing.description = L"Loading Steam store details…";
         }
         if (!owned || movie) return;
@@ -210,6 +220,7 @@ struct LuiTitleView {
             return;
         }
         if (transfer) UpdateTransfer(vm);
+        else if (!lastSpaceHint.empty()) vm.note.setElided(lastSpaceHint.c_str());
         GhUiGamePage(vm, listing, scroll, video, true, transfer ? &tray : nullptr);
     }
 };
