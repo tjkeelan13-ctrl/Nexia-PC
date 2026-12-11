@@ -926,16 +926,30 @@ struct CmClient {
     }
 };
 
-// One-shot: connect + token-login + enumerate owned games. Returns 0 on success (out filled),
-// negative on failure. The token stays local; only public appids+names come back.
+struct CmConnectionCleanup {
+    CmClient& client;
+    void close() {
+        if (client.s != INVALID_SOCKET) {
+            closesocket(client.s);
+            client.s = INVALID_SOCKET;
+        }
+        if (client.winsockStarted) {
+            WSACleanup();
+            client.winsockStarted = false;
+        }
+    }
+    ~CmConnectionCleanup() { close(); }
+};
+
+// Authenticate with Steam and read the owned games for this account.
 inline int ListOwnedGames(uint64_t sid,const std::string& token,const std::string& account,std::vector<OwnedGame>& out){
     if(!sid||token.empty())return -10;
     CmClient c;
+    CmConnectionCleanup connection{c};
     if (!c.connect_and_secure() || !c.login_token(sid,token,account)) {
-        if (c.s != INVALID_SOCKET) closesocket(c.s);
         return saved_login_needs_qr(c.logonResult) ? -2 : -1;
     }
-    bool ok=c.list_owned_games(sid,out); closesocket(c.s); return ok?0:-3;
+    return c.list_owned_games(sid,out) ? 0 : -3;
 }
 
 // A fresh session per GET remains the legacy path. Only depot chunk GETs in
@@ -1706,20 +1720,7 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
     { std::string dest(outdir.begin(), outdir.end());
       trace_exe(std::string("BEGIN dest=")+dest+" app="+std::to_string(app)+" verify="+std::to_string((int)verify)); }
     CmClient c;
-    struct Connection {
-        CmClient& client;
-        void close() {
-            if (client.s != INVALID_SOCKET) {
-                closesocket(client.s);
-                client.s = INVALID_SOCKET;
-            }
-            if (client.winsockStarted) {
-                WSACleanup();
-                client.winsockStarted = false;
-            }
-        }
-        ~Connection() { close(); }
-    } connection{c};
+    CmConnectionCleanup connection{c};
     if(cancelled()) return -1;
     if(!c.connect_and_secure()){ report("error-connect",0,0,0,0); trace_exe("END rc=-1 connect"); return -1; }
     report("signing in",1,0,0,0);
