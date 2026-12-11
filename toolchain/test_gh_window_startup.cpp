@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 #include "gh_injected_messages.h"
+#include "gh_pro_controls.h"
 #include "gh_test_window_profile.inc"
 
 static const HWND kFakeHwnd = (HWND)(uintptr_t)0x477a01;
@@ -27,6 +28,8 @@ static std::mutex g_kmMutex;
 static std::deque<MSG> g_kmQueue;
 static LONG g_kmCurX, g_kmCurY, g_winW = 640, g_winH = 480;
 static bool g_kmActive, g_vkDown[256];
+static int g_kmPrevButtons;
+static unsigned g_kmNetEvents;
 static constexpr size_t kKmQueueCap = 512;
 static std::atomic<bool> g_mouseInPointer{};
 static constexpr UINT32 kGhPointerId = 1;
@@ -65,7 +68,7 @@ static bool Peek(LPMSG, HWND, UINT, UINT, UINT, bool*) { return false; }
 #include "gh_test_window_beds.inc"
 
 // Feed XInput samples into the production profile interpreter. The title, pad,
-// filesystem and mouse endpoints are fixtures. Keyboard delivery and polling
+// filesystem and the platform sampling endpoints are fixtures. Event delivery and polling
 // use the same beds and queue as the launcher.
 struct GhTitle { unsigned steamAppId; std::string input; };
 static GhTitle* g_title;
@@ -85,12 +88,15 @@ static void EnsureRealDir(const std::wstring& p) { std::filesystem::create_direc
 static void EnsureParentOf(const std::wstring& p) { EnsureRealDir(std::filesystem::path(p).parent_path().wstring()); }
 static bool ReadWholeFile(const std::wstring& p, std::vector<uint8_t>& b) { return ghrepo::ReadFileAll(p,b,256*1024); }
 static std::wstring GhResolveGuestFilePath(const wchar_t* p) { return std::filesystem::absolute(p).wstring(); }
-static void ApplyMouseSample(unsigned buttons, short, short, short wheel, bool = false) {
-    assert(!buttons && !wheel);
-}
 #include "gh_input.h"
 
-struct Context { bool focused; int item, page, activated, backs, tab; };
+#define GH_LAUNCHER
+#define GH_XI_COUNT(tag) ((void)0)
+static DWORD g_padPacket;
+#include "gh_test_window_xinput.inc"
+#undef GH_LAUNCHER
+
+struct Context { bool focused, submenu; int item, page, activated, backs, tab; };
 static Context context;
 static std::vector<UINT> lifecycle;
 
@@ -101,9 +107,11 @@ static LRESULT CALLBACK FixtureProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case VK_DOWN:  ++context.item; break;
         case VK_LEFT:  --context.page; break;
         case VK_RIGHT: ++context.page; break;
-        case VK_RETURN: ++context.activated; break;
-        case VK_ESCAPE: ++context.backs; break;
-        case VK_TAB: context.tab += Bed_GetKeyState(VK_SHIFT) < 0 ? -1 : 1; break;
+        case VK_RETURN: assert(!context.submenu); context.submenu = true; ++context.activated; break;
+        case VK_ESCAPE: assert(context.submenu); context.submenu = false; ++context.backs; break;
+        case VK_TAB:
+            if (Bed_GetKeyState(VK_CONTROL) < 0) context.tab += Bed_GetKeyState(VK_SHIFT) < 0 ? -1 : 1;
+            break;
         }
     }
     if (msg == WM_NCCREATE) {
@@ -215,17 +223,23 @@ static void testRawWidths(HWND h) {
 }
 
 static void testGuestMenu(HWND h) {
-    GhTitle fixture{0, "builtin-gmod"};
+    GhTitle fixture{0, "builtin-off"};
     g_title = &fixture;
     GhInputOnGuestStart(0, L".", L"fixture.exe");
-    g_guestCursorReported = true;
     g_guestInputReady = true;
+    assert(!g_kmRemapOn);
+    g_overlayOpen = true;
+    sample(XINPUT_GAMEPAD_A);
+    GhSetGuestMenuMode(ghguestmenu::Mode::Focus);
+    g_overlayOpen = false;
+    sample(XINPUT_GAMEPAD_A);
+    MSG held{};
+    assert(!Bed_PeekMessageW(&held, h, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE));
     g_nexiaFilteredPump = true;
     sample();
     MSG unused{};
-    // The selected input preset centers the virtual cursor at startup.
-    if (Bed_PeekMessageW(&unused, h, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE))
-        Bed_DispatchMessageW(&unused);
+    XINPUT_STATE native{};
+    assert(Bed_XInputGetState(0, &native) == ERROR_SUCCESS && !native.Gamepad.wButtons);
     auto empty = [&] { assert(!Bed_PeekMessageW(&unused, h, 0, 0, PM_REMOVE)); };
     auto press = [&](WORD buttons, SHORT x, SHORT y, UINT vk, bool extended) {
         sample(buttons, x, y);
@@ -242,26 +256,67 @@ static void testGuestMenu(HWND h) {
         other.join();
         assert(!stolen);
         assert(!Bed_PeekMessageW(&unused, reinterpret_cast<HWND>(0x1234), WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE));
+        assert(Bed_XInputGetState(0, &native) == ERROR_SUCCESS && !native.Gamepad.wButtons);
         checkKey(h, VK_DOWN, true, true);
+        assert(context.item == 1);
         sample();
         checkKey(h, VK_DOWN, false, true);
         press(0, 0, 26000, VK_UP, true);
         press(0, 26000, 0, VK_RIGHT, true);
         press(XINPUT_GAMEPAD_DPAD_LEFT, 0, 0, VK_LEFT, true);
         press(XINPUT_GAMEPAD_A, 0, 0, VK_RETURN, false);
+        assert(context.submenu);
         press(XINPUT_GAMEPAD_B, 0, 0, VK_ESCAPE, false);
-        press(XINPUT_GAMEPAD_RIGHT_SHOULDER, 0, 0, VK_TAB, false);
-        sample(XINPUT_GAMEPAD_LEFT_SHOULDER);
-        checkKey(h, VK_SHIFT, true, false);
-        checkKey(h, VK_TAB, true, false);
-        assert(context.tab == 0);
-        sample();
-        checkKey(h, VK_TAB, false, false);
-        checkKey(h, VK_SHIFT, false, false);
+        assert(!context.submenu);
+        for (bool previous : {false, true}) {
+            sample(previous ? XINPUT_GAMEPAD_LEFT_SHOULDER : XINPUT_GAMEPAD_RIGHT_SHOULDER);
+            checkKey(h, VK_CONTROL, true, false);
+            if (previous) checkKey(h, VK_SHIFT, true, false);
+            checkKey(h, VK_TAB, true, false);
+            assert(context.tab == (previous ? 0 : 1));
+            sample();
+            checkKey(h, VK_TAB, false, false);
+            checkKey(h, VK_CONTROL, false, false);
+            if (previous) checkKey(h, VK_SHIFT, false, false);
+        }
         empty();
     }
     assert(context.item == 0 && context.page == 0 && context.activated == 2 && context.backs == 2);
     assert(g_rawPushed && g_rawPushed == g_rawServed);
+    GhSetGuestMenuMode(ghguestmenu::Mode::Pointer);
+    sample();
+    auto mouseEvent = [&](UINT type, USHORT rawFlags) {
+        MSG msg{};
+        assert(Bed_PeekMessageW(&msg, h, type, type, PM_REMOVE));
+        if (type == WM_MOUSEWHEEL) assert(GET_WHEEL_DELTA_WPARAM(msg.wParam) > 0);
+        assert(Bed_PeekMessageW(&msg, h, WM_INPUT, WM_INPUT, PM_REMOVE));
+        RAWINPUT raw{};
+        UINT size = sizeof(raw);
+        assert(Bed_GetRawInputData(reinterpret_cast<HRAWINPUT>(msg.lParam), RID_INPUT,
+                                   &raw, &size, sizeof(RAWINPUTHEADER)) == sizeof(raw));
+        assert(raw.header.dwType == RIM_TYPEMOUSE && raw.data.mouse.usButtonFlags == rawFlags);
+        if (type == WM_MOUSEMOVE) assert(raw.data.mouse.lLastX > 0);
+    };
+    // Give the pointer one frame of elapsed movement, independent of host timer granularity.
+    g_inputTick = 0;
+    sample(0, 30000, 0);
+    mouseEvent(WM_MOUSEMOVE, 0);
+    sample();
+    sample(XINPUT_GAMEPAD_LEFT_SHOULDER);
+    mouseEvent(WM_MOUSEWHEEL, RI_MOUSE_WHEEL);
+    sample();
+    sample(XINPUT_GAMEPAD_A);
+    mouseEvent(WM_LBUTTONDOWN, RI_MOUSE_LEFT_BUTTON_DOWN);
+    assert(Bed_XInputGetState(0, &native) == ERROR_SUCCESS && !native.Gamepad.wButtons);
+    GhSetGuestMenuMode(ghguestmenu::Mode::Gameplay);
+    mouseEvent(WM_LBUTTONUP, RI_MOUSE_LEFT_BUTTON_UP);
+    sample(XINPUT_GAMEPAD_A);
+    assert(Bed_XInputGetState(0, &native) == ERROR_SUCCESS && !native.Gamepad.wButtons);
+    sample();
+    sample(XINPUT_GAMEPAD_A);
+    assert(Bed_XInputGetState(0, &native) == ERROR_SUCCESS && native.Gamepad.wButtons == XINPUT_GAMEPAD_A);
+    sample();
+    empty();
     g_guestInputReady = false;
     g_title = nullptr;
     std::puts("Guest menu: controller samples reached the Win32 WndProc, key polling and optional raw input");

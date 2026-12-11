@@ -43,7 +43,8 @@ sections = (
     ("static LRESULT WINAPI Bed_DefWindowProcW", "static BOOL   WINAPI Bed_PeekMessageA"),
     ("static LRESULT WINAPI Bed_DispatchMessageW", "// Unity also pumps via the ANSI"),
     ("static void KM_Push(UINT msg, WPARAM wp, LPARAM lp){", "// §57."),
-    ("static void PushRawMouse(USHORT buttonFlags", "// Translate an edge-detected"),
+    ("static void PushRawMouse(USHORT buttonFlags", "// The guest's cursor visibility"),
+    ("static void ApplyMouseSample(unsigned buttons", "#ifdef GH_LAUNCHER\nstatic void OverlayPollChord"),
     ("static SHORT WINAPI Bed_GetAsyncKeyState(int vk){", "static BOOL  WINAPI Bed_GetCursorPos"),
     ("static UINT WINAPI Bed_GetRawInputBuffer(void* pData", "// The rest of the raw-input family."),
     ("static UINT GhReadRawInput(HRAWINPUT handle", "// #199 bit 2. Once"),
@@ -58,6 +59,8 @@ beds += "\nstruct Machine {};\nstatic auto readX86RawInput = " + x86[start:x86.i
 
 def emit(directory):
     (directory / "gh_test_window_beds.inc").write_text(beds, encoding="utf-8")
+    xinput = section("static DWORD WINAPI Bed_XInputGetState(DWORD idx", "static DWORD WINAPI Bed_XInputGetCapabilities")
+    (directory / "gh_test_window_xinput.inc").write_text(xinput, encoding="utf-8")
     knob = profile["knobs"]["gh_window_creation"]
     (directory / "gh_test_window_profile.inc").write_text(
         f"constexpr unsigned kProfileWindowCreation = {knob};\n", encoding="utf-8")
