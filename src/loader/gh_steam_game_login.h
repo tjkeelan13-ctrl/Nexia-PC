@@ -77,7 +77,7 @@ inline const wchar_t* FailureMessage(ghsession::Reason reason) {
 class Attempt {
 public:
     using Clock = std::chrono::steady_clock;
-    std::atomic<bool> diagnosed{false};
+    std::atomic<bool> diagnosed{false}, validationRequested{false};
     std::atomic<Phase> phase{Phase::WaitingForTransfers};
     std::atomic<Stage> stage{static_cast<Stage>(0)};
     uint32_t app = 0;

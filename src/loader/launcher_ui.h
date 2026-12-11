@@ -109,6 +109,7 @@ static bool LuiDiagnosticsAvailable() noexcept
 #ifdef GH_PACKAGED_STEAM_LIBRARY
 #include "gh_store_details_io.h"
 #include "gh_console_signin.h"
+#include "gh_steam_reauth.h"
 #endif
 #include "gh_ui_vm.h"
 #include "gh_ui_dashboard.h"
@@ -1866,6 +1867,20 @@ static int g_luiAddonN = 0;
 static std::atomic<bool> g_webLibDirty{false};  // UI-thread library rebuild requested by a source
 static std::atomic<unsigned> g_luiSteamAccountGeneration{0};   // launcher-thread sign-out invalidates mapped sessions
 
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+static ghsteamlib::Reauthentication g_luiReauth;
+static bool LuiSteamQrRequired() { return g_luiReauth.Blocked(g_luiSteamAccountGeneration.load()); }
+
+static void LuiSteamSessionRejected()
+{
+    // Called under the bundled provider's compare-and-replace guard, before
+    // a fresh QR can publish a replacement, including for the same account.
+    g_luiReauth.Report(g_luiSteamAccountGeneration.load());
+    g_remSignedIn = false;
+    ghconsolelogin::RejectRecovery(kLocalState,kDevRoot);
+}
+#endif
+
 static void LuiAddonLog(const char* s) { if (s) Diag(std::string(s)); }
 
 static LauncherItem LuiAddonRowToItem(int k, const GhAddonRow* r)
@@ -2063,6 +2078,9 @@ static void LuiPresentAcquireProgress(bool transition)
 static int LuiAddonCancelRequested()
 {
     if (g_luiWorkerTransfer) {
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        if (LuiSteamQrRequired()) return 1;
+#endif
         if (g_remCancelApp.load() == g_luiWorkerTransfer->app) g_luiWorkerTransfer->stop = true;
         return g_luiWorkerTransfer->stop.load() ? 1 : 0;
     }
@@ -2134,12 +2152,18 @@ static void LuiAddonProgressFiles(const wchar_t* phase, int percent, int fdone, 
     LuiPresentAcquireProgress(transition || g_luiAddonCancel != wasCancelled);
 }
 static ghinput::MenuController g_luiSignInInput;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+static bool g_luiShowingRejectedSteam = false;
+#endif
 static int LuiAddonSignInScreen(const wchar_t* title, const uint8_t* modules, int size,
                                 const wchar_t* status, const wchar_t* hint)
 {
     if (g_luiWorkerTransfer) return 1;  // A worker cannot display a sign-in prompt.
     if (!LuiAddonUiLive("signInScreen")) return 0;
     const WORD pressed = LuiMenuPressed(g_luiSignInInput);
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (g_luiShowingRejectedSteam) title = L"Steam sign-in expired · scan a new QR code";
+#endif
     LuiDrawLogin(title, modules, size, status, hint);
     LuiPresent();
     return (pressed & XINPUT_GAMEPAD_B) ? 1 : 0;
@@ -2228,6 +2252,7 @@ template <int K> static bool LuiAddonAcquire(const LauncherItem& it, int mode)
     const LuiAddon& source = g_luiAddons[K];
     const bool fast = !strcmp(source.api.id, "steam") && LuiSteamFastDownloadsSetting();
 #ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (!std::strcmp(source.api.id,"steam") && LuiSteamQrRequired()) return false;
     const GhAddonApi& transfer = ghsteamlib::GameTransfer(source.api, source.pkg, fast, LuiPackagedTransfer);
     if (&transfer != &source.api) Diag("LAUNCHER Steam acquire uses the packaged downloader");
 #else
@@ -2302,8 +2327,8 @@ static bool LuiReadWorkshopPolicy(uint32_t app, ghws::Policy& out)
 static const GhAddonApi& LuiWorkshopApi(const LuiAddon& source)
 {
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-    if (!source.bundled && (source.pkg=="steam" || source.pkg=="steam-runtime") &&
-        !GH_ADDON_HAS(&source.api,workshopBatch) && GH_ADDON_HAS(&source.api,account)) {
+    if (!source.bundled && ghsteamlib::IsSteamPackage("addon",source.pkg) &&
+        (!GH_ADDON_HAS(&source.api,workshopBatch) || !GH_ADDON_HAS(&source.api,reportsSteamSessionRejection)) && GH_ADDON_HAS(&source.api,account)) {
         if (const auto* api=LuiPackagedTransfer(); api && GH_ADDON_HAS(api,workshopBatch) && GH_ADDON_HAS(api,account)) {
             wchar_t a[128]{}, b[128]{};
             const auto n=source.api.account(a,128);
@@ -2605,6 +2630,10 @@ static bool LuiInitAddon(LuiAddon& a, const std::string& label)
         else if (LuiAddonUiLive("downloadPayloadPlan"))
             g_dlProg.plannedPayloadBytes = bytes;
     };
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (a.bundled || ghsteamlib::IsSteamPackage("addon", a.pkg))
+        a.host.steamSessionRejected = LuiSteamSessionRejected;
+#endif
     a.host.downloadSpaceShortfall = [](uint64_t bytes) {
         if (g_luiWorkerTransfer)
             g_luiWorkerTransfer->Update([&](auto& p) { p.spaceShortfall = bytes; });
@@ -2709,7 +2738,7 @@ static const GhAddonApi* LuiPackagedTransfer()
 static const GhAddonApi* LuiBackgroundProvider(const LauncherItem& it, std::string& accountHash)
 {
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-    if (!it.app || !g_luiOwnedApps.count(it.app))
+    if (LuiSteamQrRequired() || !it.app || !g_luiOwnedApps.count(it.app))
         return nullptr;
     for (int k = 0; k < g_luiAddonN; ++k) {
         const auto& source = g_luiAddons[k];
@@ -2840,6 +2869,7 @@ static LuiStartDl LuiStartTransfer(LauncherItem it, LuiAcquireMode mode, const s
     } else if (!ghrepo::WriteFileAtomic(ticket, request)) return LuiStartDl::Failed;
     const uint32_t app = it.app; // evaluated before moving the row into the worker
     const auto retryAfterLogin = std::make_shared<std::atomic<bool>>(false);
+    const auto generation = g_luiSteamAccountGeneration.load();
     const bool started = g_luiTransfer.Start(app, fast, std::move(initial),
         [it=std::move(it), api, mode, account, retryAfterLogin](LuiTransferJob& job) {
             // Each CM metadata sign-in has exclusive use of the account until
@@ -2856,6 +2886,9 @@ static LuiStartDl LuiStartTransfer(LauncherItem it, LuiAcquireMode mode, const s
                 return false;
             }
             if (job.stop) return false;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+            if (LuiSteamQrRequired()) return false;
+#endif
             wchar_t current[128]{};
             const auto count = api->account(current, 128);
             if (!count || count >= 128 || ghrepo::Sha256Hex(current, count * sizeof(wchar_t)) != account)
@@ -2881,7 +2914,12 @@ static LuiStartDl LuiStartTransfer(LauncherItem it, LuiAcquireMode mode, const s
             Diag("DOWNLOAD background result app=" + std::to_string(it.app) +
                  (ok ? " installed" : job.stop.load() ? " stopped" : " failed"));
             return ok;
-        }, [ticket, retryAfterLogin] {
+        }, [ticket, retryAfterLogin, generation] {
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+            // An explicit cancel deletes the ticket. Reauthentication keeps
+            // unfinished work account-bound until a fresh owned list arrives.
+            if (g_luiReauth.Rejected(generation)) return;
+#endif
             if (retryAfterLogin->load()) {
                 // This job never opened its install. Keep its account-scoped
                 // ticket for a recovered login in this process or the next.
@@ -3220,10 +3258,36 @@ static void LuiResumeInstallsAfterLogin(uint32_t launching, const std::vector<La
 #ifdef GH_PACKAGED_STEAM_LIBRARY
 static std::shared_ptr<ghsteamlib::LibraryRefresh> g_luiLibraryRefresh;
 static std::wstring g_luiLibraryStatus, g_luiSteamAccountLabel;
-static bool g_luiLibraryNeedsQr = false, g_luiLibraryRestorePending = false;
+static bool g_luiLibraryRestorePending = false;
+
+static bool LuiRequireFreshSteamQr()
+{
+    if (!g_luiReauth.Require()) return false;
+    ++g_luiSteamAccountGeneration;
+    if (g_luiLibraryRefresh) g_luiLibraryRefresh->Cancel();
+    g_luiLibraryRefresh.reset();
+    if (const auto previous = g_luiGameLogin.exchange(nullptr)) previous->CancelIfQueued();
+    g_luiInstallsAwaitingSteam = false;
+    g_luiLibraryRestorePending = false;
+    for (int k = 0; k < g_luiAddonN; ++k)
+        if (!std::strcmp(g_luiAddons[k].api.id,"steam")) g_luiAddons[k].signedIn = false;
+    g_remSignedIn = false;
+    {
+        std::lock_guard requests(g_luiTransferRequests);
+        for (const auto& job : g_luiTransfer.Snapshot()) {
+            job->signedOut = true;
+            g_luiTransfer.Cancel(job->app);
+        }
+    }
+    g_luiLibraryStatus = L"Steam signed out · scan a new QR code to sign in";
+    g_luiSteamAccountLabel = L"Steam signed out";
+    g_webLibDirty = true;
+    return true;
+}
 
 static bool LuiPollLibraryRefresh()
 {
+    if (g_luiReauth.Rejected(g_luiSteamAccountGeneration.load())) return LuiRequireFreshSteamQr();
     const auto job = g_luiLibraryRefresh;
     if (!job) return false;
     if (job->generation != g_luiSteamAccountGeneration.load()) {
@@ -3240,18 +3304,23 @@ static bool LuiPollLibraryRefresh()
     }
     g_luiLibraryRefresh.reset();
     auto& a = g_luiAddons[job->slot];
-    g_luiLibraryNeedsQr = job->result == -2;
-    if (g_luiLibraryNeedsQr || job->result == -3) {
+    if (job->result == -2) {
+        // Recheck after the worker's release of done. Only the exact-record
+        // notification may invalidate recovery; older providers also used -2
+        // for missing local files.
+        if (g_luiReauth.Rejected(job->generation)) return LuiRequireFreshSteamQr();
+    }
+    if (job->result == -2 || job->result == -3) {
         ++g_luiSteamAccountGeneration;
         g_luiLibraryRestorePending = false;
         a.signedIn = false;
         g_remSignedIn = std::any_of(g_luiAddons, g_luiAddons + g_luiAddonN,
                                     [](const LuiAddon& entry) { return entry.signedIn; });
-        g_luiLibraryStatus = g_luiLibraryNeedsQr ? L"Sign in to Steam in Updates"
-                                                : L"Steam account changed · reopen Steam in Updates";
+        g_luiLibraryStatus = L"Steam account changed · reopen Steam in Updates";
     } else if (job->result) g_luiLibraryStatus = L"Steam offline · showing saved library";
     else {
         g_luiLibraryStatus.clear();
+        g_luiReauth.Schedule(GetTickCount64());
         g_luiLibraryRestorePending = true;
     }
     g_webLibDirty.store(true);
@@ -3260,7 +3329,11 @@ static bool LuiPollLibraryRefresh()
 
 static void LuiRefreshLibrary(int slot)
 {
-    LuiPollLibraryRefresh();
+    if (LuiSteamQrRequired()) return;
+    if (g_luiLibraryRefresh && g_luiLibraryRefresh->generation != g_luiSteamAccountGeneration.load()) {
+        g_luiLibraryRefresh->Cancel();
+        g_luiLibraryRefresh.reset();
+    }
     if (g_luiLibraryRefresh) {
         g_luiLibraryRefresh->RetryNow(); // apply an explicit refresh to the existing worker
         return;
@@ -3332,7 +3405,7 @@ static bool LuiRenewGameAccount(std::wstring& status)
     ++g_luiSteamAccountGeneration;
     g_luiGameLogin.store(nullptr);
     g_luiLibraryRestorePending = false;
-    g_luiLibraryNeedsQr = false;
+    g_luiReauth.Clear();
     addon.signedIn = result > 0;
     g_remSignedIn = std::any_of(g_luiAddons, g_luiAddons + g_luiAddonN,
                                [](const LuiAddon& entry) { return entry.signedIn; });
@@ -3371,7 +3444,17 @@ static std::wstring LauncherAddonsSignIn(bool steamOnly = false, bool renew = fa
 #ifdef GH_PACKAGED_STEAM_LIBRARY
         const bool steam = !strcmp(a.api.id, "steam");
         if (steam) {
-            auto restored = ghconsolelogin::Run(ghconsolelogin::Action::Restore, kLocalState, kDevRoot);
+            const auto restored = (LuiSteamQrRequired() || ghconsolelogin::QrRequired(kLocalState))
+                ? ghconsolelogin::Result::QrRequired
+                : ghconsolelogin::Run(ghconsolelogin::Action::Restore, kLocalState, kDevRoot);
+            if (restored == ghconsolelogin::Result::QrRequired) {
+                // A previous process may have stopped just after recording
+                // the rejection. Exclude its reinstall copy before a new QR.
+                ghconsolelogin::RejectRecovery(kLocalState,kDevRoot);
+                LuiRequireFreshSteamQr();
+                g_luiReauth.prompt = false; // this call is presenting the challenge
+                renew = true;
+            }
             if (ghconsolelogin::NeedsRecoveryAttention(restored, ghconsolelogin::HasReceipt(kLocalState),
                     GetFileAttributesW((std::wstring(kLocalState) + L"gh_cred.txt").c_str()) != INVALID_FILE_ATTRIBUTES)) {
                 g_luiAddonAcquiring = false;
@@ -3382,7 +3465,7 @@ static std::wstring LauncherAddonsSignIn(bool steamOnly = false, bool renew = fa
         }
         if (steam) {
             if (ghsteamlib::CanRefreshLibrary(a.api)) a.library = &a.api;
-            if ((!a.library || !GH_ADDON_HAS(a.library, renewLibrarySession)) &&
+            if ((!a.library || !GH_ADDON_HAS(a.library, reportsSteamSessionRejection)) &&
                 ghsteamlib::IsSteamPackage("addon", a.pkg)) {
                 // Older signed packages use the same local account format. Keep
                 // their runtime, downloads and Workshop; delegate just library UI.
@@ -3390,10 +3473,12 @@ static std::wstring LauncherAddonsSignIn(bool steamOnly = false, bool renew = fa
                 if (packaged && ghsteamlib::CanRefreshLibrary(*packaged)) a.library = packaged;
             }
         }
-        const int ok = a.library ? a.library->beginLibrarySession(label, 127, renew) : a.api.signIn(label, 127);
+        g_luiShowingRejectedSteam = steam && g_luiReauth.required.load();
+        const bool ok = (a.library ? a.library->beginLibrarySession(label, 127, renew) : a.api.signIn(label, 127)) > 0;
+        g_luiShowingRejectedSteam = false;
         if (ok && a.library) {
-            if (steamOnly && (!a.signedIn || renew)) ++g_luiSteamAccountGeneration;
-            g_luiLibraryNeedsQr = false;
+            if (renew || (steamOnly && !a.signedIn)) ++g_luiSteamAccountGeneration;
+            g_luiReauth.Clear();
             LuiRefreshLibrary(k);
         }
 #else
@@ -3418,6 +3503,42 @@ static std::wstring LauncherAddonsSignIn(bool steamOnly = false, bool renew = fa
     g_remSignedIn = std::any_of(g_luiAddons, g_luiAddons + g_luiAddonN, [](const LuiAddon& a) { return a.signedIn; }); // §66: a phone is told yes/no, never the label
     return header.empty() ? std::wstring(L"not signed in") : header;
 }
+
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+// Schedule a bounded CM validation on the ordinary library worker. A game
+// confirmation timeout only requests this check; it cannot reject an account.
+static bool LuiCheckSteamAccount(bool validateNow = false)
+{
+    const bool changed = LuiPollLibraryRefresh();
+    if (LuiSteamQrRequired()) return changed;
+    const auto now = GetTickCount64();
+    if (validateNow || (!g_luiLibraryRefresh && g_luiReauth.Due(now))) {
+        const int slot = LuiSteamRenewSlot();
+        if (slot >= 0) {
+            g_luiReauth.Schedule(now);
+            LuiRefreshLibrary(slot);
+        }
+    }
+    return changed;
+}
+
+// Only a launcher screen may present the QR. The worker closes its own
+// connection first and cancelled transfers finish any in-flight file write.
+static bool LuiPromptRejectedSteamSession()
+{
+    if (!g_luiReauth.prompt || g_luiTransfer.Active()) return false;
+    std::unique_lock session(g_luiSteamMetadataMutex, std::try_to_lock);
+    if (!g_luiReauth.TakePrompt(!session.owns_lock())) return false;
+    session.unlock();
+    LauncherAddonsSignIn(true,true);
+    if (LuiSteamQrRequired()) {
+        g_luiLibraryStatus = L"Steam signed out · open Updates → Steam to scan again";
+        g_luiSteamAccountLabel = L"Steam signed out";
+    }
+    g_webLibDirty = true;
+    return true;
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Packages (Step 3): install / update / remove packages from a signed
@@ -5666,7 +5787,7 @@ static bool LauncherPackages(bool forSteamPlay = false)
                             g_luiLibraryRefresh->Cancel();
                             g_luiLibraryRefresh.reset();
                         }
-                        g_luiLibraryNeedsQr = false;
+                        g_luiReauth.Clear();
                         g_luiLibraryRestorePending = false;
                         g_luiLibraryStatus.clear();
                         g_luiSteamAccountLabel = L"Steam signed out";
@@ -5700,7 +5821,12 @@ static bool LauncherPackages(bool forSteamPlay = false)
             continue;
         }
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-        if (LuiPollLibraryRefresh()) {
+        const bool accountChanged = LuiCheckSteamAccount();
+        if (LuiPromptRejectedSteamSession()) {
+            status = g_luiLibraryStatus;
+            buildRows(); nav.Reset(); continue;
+        }
+        if (accountChanged) {
             status = g_luiLibraryStatus.empty() ? L"Steam library is up to date" : g_luiLibraryStatus;
             buildRows();
         }
@@ -5759,7 +5885,7 @@ static bool LauncherPackages(bool forSteamPlay = false)
         }
         if ((option == LuiMenuAction::Account || (pressed & XINPUT_GAMEPAD_BACK)) && n > 0 && rows[sel].steam && rows[sel].addon >= 0) {
             auto& provider = g_luiAddons[rows[sel].addon];
-            if (!provider.signedIn) status = LauncherAddonsSignIn(true, g_luiLibraryNeedsQr);
+            if (!provider.signedIn) status = LauncherAddonsSignIn(true, LuiSteamQrRequired());
             else if (provider.library) LuiRefreshLibrary(rows[sel].addon);
             else status = LauncherAddonsSignIn(true);
             if (!g_luiLibraryStatus.empty()) status = g_luiLibraryStatus;
@@ -5875,6 +6001,10 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
     std::wstring renewalNotice;
     bool renewalShown = false;
     for (;;) {
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        LuiCheckSteamAccount();
+        if (LuiSteamQrRequired()) return false;
+#endif
         if (!attempt || attempt->phase == Phase::Cancelled) {
             // The engine reads these at load, before the selected guest's CRT
             // starts. RunGuest stamps the title again if the player changes games.
@@ -5892,6 +6022,10 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
         const Phase phase = attempt->Status();
         const auto stage = attempt->stage.load();
         const auto reason = ghsteamlogin::FailureReason(phase, stage);
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        if (reason == ghsession::Reason::SteamLoginConfirmation && !attempt->validationRequested.exchange(true))
+            LuiCheckSteamAccount(true);
+#endif
         const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
             ghsteamlogin::Attempt::Clock::now() - attempt->began).count();
         const wchar_t* text = L"Starting the Steam game runtime";
@@ -6119,6 +6253,14 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
     const auto steamApp = app ? app : title ? title->steamAppId : 0;
     const bool steam = steamApp != 0;
     if (!steam && !required) return true;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    LuiCheckSteamAccount();
+    if (LuiSteamQrRequired()) {
+        g_luiReauth.prompt = true; // a new Play after B may request the QR again
+        LuiPromptRejectedSteamSession();
+        return false; // reselect from the newly authenticated library
+    }
+#endif
     using ghsteamlib::RuntimeRoute;
     static std::wstring activeShim, activeDir;
     static unsigned activeAccountGeneration = 0;
@@ -7811,6 +7953,12 @@ static void OverlayDownloadTick(int step, WORD pressed, bool open)
     if (!open && !step && !actions && now < g_ovlDownloadRefreshAt) return;
     g_ovlDownloadRefreshAt = now + 750;
     auto& games = g_ovlDownloadGames;
+    if (LuiSteamQrRequired()) {
+        games.clear();
+        g_ovlDownloadAccounts.clear();
+        g_ovlDownloadFeedback = L"Steam signed out · return to Nexia PC to scan a new QR code";
+        g_ovlDownloadFeedbackUntil = now + 3000;
+    }
     auto& cursor = g_ovlDownloadCursor;
     const uint64_t revision = g_luiTransfer.Revision();
     if (g_ovlDownloadRevision != revision) {
@@ -9905,6 +10053,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
     ULONGLONG recentStoreChecked = 0;
     std::shared_ptr<const ghstore::Page> recentStorePage;
     std::wstring recentStoreText;
+    auto viewAccountGeneration = g_luiSteamAccountGeneration.load();
 #endif
     g_pickQuery.clear();
     g_pickQueryChanged = false;
@@ -10291,7 +10440,16 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
         }
 #endif
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-        LuiPollLibraryRefresh();
+        LuiCheckSteamAccount();
+        const bool prompted = LuiPromptRejectedSteamSession();
+        if (prompted || viewAccountGeneration != g_luiSteamAccountGeneration.load()) {
+            viewAccountGeneration = g_luiSteamAccountGeneration.load();
+            uninstallAsk = verifyAsk = false;
+            closeTitle();
+            rebuild();
+            transition();
+            continue;
+        }
         const auto& accountLabel = g_luiSteamAccountLabel.empty() ? loginStatus : g_luiSteamAccountLabel;
         const auto& status = g_luiLibraryStatus.empty() ? accountLabel : g_luiLibraryStatus;
 #else

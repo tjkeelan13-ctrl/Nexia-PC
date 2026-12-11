@@ -15,3 +15,7 @@ g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -fno-sanitize-recover=all -I src/loader toolchain/test_gh_art_cache.cpp -o "$work/art"
 "$work/art"
+
+g++ -std=c++20 -O1 -Wall -Wextra -Werror -pthread -I src/loader \
+  toolchain/test_gh_steam_reauth.cpp -o "$work/reauth"
+"$work/reauth"
