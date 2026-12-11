@@ -256,6 +256,12 @@ Private 0.1.2.18 and 0.1.2.21 reports recorded native x86 exit code 3 after a fr
 
 The player reported that in-game Quit could either crash Half-Life or leave it frozen until Nexia was reset. The 0.1.2.28 reports recorded a post-frame access violation and a separate exit code 3. The triggering actions and whether Nexia completed teardown are unknown. Verify a return to the original game selection from the in-game Quit button separately from a quit initiated from the Nexia guide.
 
+## Steam game sign-in and missing library details on Series X
+
+On December 11 the player reported seeing **Steam did not confirm the saved account in time**. The player also reported that their games lacked descriptions and artwork. The build number and account state at the time are unknown. That message identifies a wait during the game runtime’s account confirmation. The library’s separate Steam connection and public store requests can be checked independently.
+
+For a console retest, leave the desktop PC off. Download an owned game on Xbox, open its game page while online, then disconnect the Xbox and reopen Nexia. Record whether the cover and description return for that title and whether other downloaded game pages survive a restart. Reconnect before testing the in-game Steam session. Hosting or joining another player requires a separate two-device test.
+
 ## NXP-STEAM-SETUP-001 — Steam runtime asks to retry setup
 
 **Open on hardware.** A Series X player reported a startup installation retry and failure. The installed version and failing step were not confirmed. The private 0.1.2.21 Geometry Dash and Half-Life reports both reached game execution. Neither captured the separate setup retry. The loader can now replace read-only partial files and distinguish a provisioning failure from an account change that requires a fresh process. Runtime download, storage and validation failures still need a console retest.
