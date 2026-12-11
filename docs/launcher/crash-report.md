@@ -12,6 +12,12 @@ With automatic sharing off, you can capture a single reproduction. Open **Settin
 
 The game failure screen's **Y** action opens the private report or its receipt. With diagnostic export enabled, press **View** and select the ZIP export action to save the ZIP locally. The paired local browser can still display a custom game’s scrubbed last log. The old browser submission route has been removed.
 
+## When Half-Life keeps running but a scripted sequence stops
+
+Hold **Menu + View** in Half-Life, then press **Y** in the Nexia guide. Press **A** on the report screen to send, or **B** to return. The game can keep running while the inbox responds. **Report received** means the inbox acknowledged the report. If delivery is unconfirmed, press **A** to retry during the same game session. This action is available even with automatic crash sharing off. Opening the guide alone sends nothing.
+
+The report contains the build, the last observed inbound or first-chapter map file opened for reading, whether Nexia observed its navigation graph opening or missing, and whether a guest frame had been presented recently when you opened the guide. Other map names are grouped as `other`. Reads from archives or unobserved code paths can leave fields unknown. A file open alone cannot establish the active map, NPC position or script state. The private inbox accepts one acknowledged sequence report per game session from the launcher and expires it after three days. [Inbox schema](../../services/crash-intake/README.md)
+
 <details>
 <summary>Historical Greenhouse crash-screen and scrubber implementation</summary>
 

@@ -151,6 +151,9 @@ struct LauncherGfx {
     com_ptr<ID3D11Texture2D>      uiTex;      // R8G8B8A8_UNORM target D2D draws into
     com_ptr<ID3D11Texture2D>      ovlSnap[2]; // unused leftover; blit uses baked panels
     com_ptr<ID3D11Texture2D>      ovlMenu[5]; // [selection] baked at LuiInit
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    com_ptr<ID3D11Texture2D>      ovlSequenceChrome, ovlSequenceState[4];
+#endif
     com_ptr<ID3D11Texture2D>      ovlGameControls;
     com_ptr<ID3D11Texture2D>      ovlGameControlRows[std::size(ghguide::ControlLabels)][2];
     com_ptr<ID3D11Texture2D>      ovlConfirm;
@@ -6876,7 +6879,7 @@ static bool LuiModsStreakGate(const std::wstring& guest)
 static const int   kOvlFriendVis = 5;
 enum { kOvlMenu = 0, kOvlFriends = 1, kOvlIncoming = 2,
        kOvlInputHub = 3, kOvlProfiles = 4, kOvlLayout = 5,
-       kOvlOptions = 6, kOvlBind = 7, kOvlDownloads = 8, kOvlGameControls = 9 };
+       kOvlOptions = 6, kOvlBind = 7, kOvlDownloads = 8, kOvlGameControls = 9, kOvlSequence = 10 };
 enum { kOvlStNone = 0, kOvlStHostFirst, kOvlStSent, kOvlStFail };
 static volatile int  g_ovlSel = 0;       // index into the baked, visible menu rows
 // Whether the BAKED menu panels carry the "Invite friends" row. Navigation reads
@@ -6885,6 +6888,58 @@ static volatile int  g_ovlSel = 0;       // index into the baked, visible menu r
 // known, and a cursor that follows the live flag lands on a row the picture
 // does not have -- selectable and invisible.
 static bool  g_ovlMenuHasInvite = false;
+static bool g_ovlMenuHasSequence = false;
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+struct LuiSequenceRequest {
+    std::string id, body;
+    std::atomic<ghsequence::SendState> state{ghsequence::SendState::Ready};
+};
+// The UI thread owns the request. A completed request from a previous game
+// may finish in the background without changing the next session's panel.
+static std::shared_ptr<LuiSequenceRequest> g_ovlSequenceRequest;
+static std::atomic<ghsequence::SendState> g_ovlSequenceState{ghsequence::SendState::Ready};
+static uint64_t g_sequenceLaunchTime = 0;
+static ghsequence::Present g_sequencePresentation{};
+static ghsequence::Evidence g_sequenceEvidence{};
+
+static void LuiStartSequenceObservation(uint32_t app, uint64_t start)
+{
+    g_liveSequence.Begin(app == 70);
+    g_sequenceLaunchTime = start;
+    g_ovlSequenceRequest.reset();
+    g_ovlSequenceState = ghsequence::SendState::Ready;
+}
+static void LuiSendSequence() noexcept
+{
+    using State = ghsequence::SendState;
+    if (!g_liveSequence.Enabled()) return;
+    try {
+        if (!g_ovlSequenceRequest) g_ovlSequenceRequest = std::make_shared<LuiSequenceRequest>();
+        auto req = g_ovlSequenceRequest;
+        if (req->state == State::Sending || req->state == State::Received) return;
+        if (req->id.empty()) {
+            const auto body = ghsequence::Payload(ghsession::VersionString(GhOwnPackageVersion()),
+                                                  g_sequenceEvidence, g_sequencePresentation);
+            req->body = body;
+            req->id = LuiNewCrashId();
+        }
+        if (!ghcollect::ValidReportId(req->id)) { req->id.clear(); req->state = State::Failed; return; }
+        req->state = State::Sending;
+        std::thread([req] {
+            bool accepted = false;
+            try {
+                const auto reply = ghcollect::PostPrivate(ghcollect::kEndpoint.path, req->body, req->id,
+                    [](uint64_t){ return true; }, 1);
+                accepted = ghcollect::AcceptedReceipt(reply.status, req->id, reply.receipt);
+            } catch (...) {}
+            req->state = accepted ? State::Received : State::Failed;
+        }).detach();
+    } catch (...) {
+        if (g_ovlSequenceRequest) g_ovlSequenceRequest->state = State::Failed;
+        g_ovlSequenceState = State::Failed;
+    }
+}
+#endif
 static std::atomic<int> g_ovlPage{kOvlMenu};
 static std::atomic<int> g_ovlControlSel{0};
 static int   g_ovlFriendSel = 0;
@@ -7128,6 +7183,13 @@ static void OverlayTick()
                g_padConnected || g_synSticky};
     }
     if (!wasOpen) {
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+        if (g_liveSequence.Enabled()) {
+            g_sequenceEvidence = g_liveSequence.Snapshot();
+            g_sequencePresentation = ghsequence::Presentation(g_sequenceLaunchTime,
+                InterlockedCompareExchange64(&g_presentDoneTick, 0, 0), GetTickCount64());
+        }
+#endif
         if (g_ovlPage == kOvlMenu) {
             g_ovlConfirm = false;
             g_ovlSel = 0;
@@ -7475,6 +7537,20 @@ static void OverlayTick()
         return;
     }
 
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    if (g_ovlPage == kOvlSequence) {
+        if (pressed & XINPUT_GAMEPAD_B) g_ovlPage = kOvlMenu;
+        else if (pressed & XINPUT_GAMEPAD_A) LuiSendSequence();
+        if (g_ovlSequenceRequest) g_ovlSequenceState = g_ovlSequenceRequest->state.load();
+        OverlayDraw();
+        return;
+    }
+    if (g_ovlPage == kOvlMenu && g_ovlMenuHasSequence && (pressed & XINPUT_GAMEPAD_Y)) {
+        g_ovlPage = kOvlSequence;
+        OverlayDraw();
+        return;
+    }
+#endif
     if (g_ovlPage == kOvlGameControls) {
         int row = g_ovlControlSel.load();
         if (inputReady) {
@@ -7643,7 +7719,7 @@ struct OverlayPaint {
 static void OverlayPaintMenu(int sel)
 {
     OverlayPaint p;
-    GhUiGuideMenu(sel, g_ovlMenuHasInvite);
+    GhUiGuideMenu(sel, g_ovlMenuHasInvite, g_ovlMenuHasSequence);
 }
 
 static void OverlayPaintConfirm()
@@ -8554,8 +8630,31 @@ static void LauncherRebakeOverlay()
 static void OverlayRebakeMenuIfStale()
 {
     if (!g_lui.ready || !g_lui.dc || !g_gfx.d11) return;
-    if (g_ovlMenuHasInvite == GhSteamRuntimeProvided()) return;
+    bool showSequence = false;
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    showSequence = g_launcherSelectedApp == 70;
+    if (showSequence) {
+        if (!g_lui.ovlSequenceChrome && OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlSequenceChrome)) {
+            OverlayPaint p;
+            GhUiGuideSequenceChrome();
+        }
+        constexpr const wchar_t* states[] = {L"A   Send sequence report", L"Sending…", L"Report received",
+                                             L"Delivery unconfirmed  ·  A to retry"};
+        for (int i = 0; i < 4; ++i) {
+            if (!g_lui.ovlSequenceState[i] && OverlayBakeTo(kOvlRowW, kOvlRowPh, g_lui.ovlSequenceState[i]))
+                OverlayPaintFriendRow(states[i], false);
+        }
+        g_lui.dc->SetTarget(g_lui.uiTarget.get());
+    } else {
+        g_lui.ovlSequenceChrome = nullptr;
+        for (auto& row : g_lui.ovlSequenceState) row = nullptr;
+    }
+    for (const auto& row : g_lui.ovlSequenceState) showSequence = showSequence && bool(row);
+    showSequence = showSequence && bool(g_lui.ovlSequenceChrome);
+#endif
+    if (g_ovlMenuHasInvite == GhSteamRuntimeProvided() && g_ovlMenuHasSequence == showSequence) return;
     g_ovlMenuHasInvite = GhSteamRuntimeProvided();
+    g_ovlMenuHasSequence = showSequence;
     int ok = 0;
     for (int sel = 0; sel < ghguide::Menu(g_ovlMenuHasInvite, ghguide::HasDownloads).count; ++sel) {
         if (!OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlMenu[sel])) continue;
@@ -8895,6 +8994,9 @@ static void OverlayBlit(ID3D11Resource* dst)
         focusTop = 148 + 80 * s;
         focusHeight = 72;
     } else if (g_ovlPage == kOvlGameControls) src = g_lui.ovlGameControls.get();
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    else if (g_ovlPage == kOvlSequence) src = g_lui.ovlSequenceChrome.get();
+#endif
     else if (g_ovlPage == kOvlProfiles) src = g_lui.ovlProfilesChrome.get();
 #ifdef GH_PACKAGED_STEAM_LIBRARY
     else if (g_ovlPage == kOvlDownloads) src = g_lui.ovlDownloadsChrome.get();
@@ -8922,6 +9024,13 @@ static void OverlayBlit(ID3D11Resource* dst)
         if (rest.left < rest.right)
             g_gfx.d11ctx->CopySubresourceRegion(dst, 0, px + x, py + focusTop, 0, idlePanel, 0, &rest);
     }
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    if (g_ovlPage == kOvlSequence) {
+        if (auto* status = g_lui.ovlSequenceState[unsigned(g_ovlSequenceState.load())].get())
+            g_gfx.d11ctx->CopySubresourceRegion(dst, 0, UINT(px+kOvlRowX), UINT(py+350), 0, status, 0, nullptr);
+        return;
+    }
+#endif
     auto copyItem = [&](ID3D11Texture2D* idle, ID3D11Texture2D* selected, int id, bool active,
                         int x, int y, UINT width, UINT height) {
         ID3D11Texture2D* row = active ? selected : idle;

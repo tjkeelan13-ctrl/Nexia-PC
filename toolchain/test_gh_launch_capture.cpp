@@ -92,8 +92,44 @@ static void waitForAttempt(unsigned count)
     assert(ghcollect::ready.wait_for(lock, std::chrono::seconds(3), [&] {return ghcollect::begun >= count;}));
 }
 
+#include "gh_live_sequence.h"
+
+static void checkLiveSequence()
+{
+    using namespace ghsequence;
+    Observer tracking;
+    tracking.Open(L"maps/c0a0e.bsp", true, false);
+    assert(tracking.Snapshot().map == Map::Unseen);
+    tracking.Begin(true);
+    tracking.Open(L"unrelated/C0A0E.bsp", true, false);
+    tracking.Open(L"maps/c0a0e.bsp", false, true);
+    assert(tracking.Snapshot().map == Map::Unseen);
+    tracking.Open(LR"(X:\private-fixture\valve\MAPS\C0A0E.BSP)", true, false);
+    tracking.Open(L"maps/graphs/c0a0a.nod", true, false);
+    tracking.Open(L"graphs/c0a0e.nod", true, false);
+    tracking.Open(L"maps/graphs/c0a0e.nod", false, false); // access denied is not absence
+    assert(tracking.Snapshot().map == Map::C0a0e && tracking.Snapshot().graph == Graph::Unseen);
+    tracking.Open(L"maps/graphs/c0a0e.nod", false, true);
+    assert(tracking.Snapshot().graph == Graph::Missing);
+    tracking.Open(L"maps/graphs/c0a0e.nod", true, false);
+    tracking.Open(L"maps/graphs/c0a0e.nod", false, true);
+    tracking.Open(L"maps/c0a0e.bsp", true, false);
+    assert(tracking.Snapshot().graph == Graph::Opened);
+    tracking.Open(L"MAPS/c1a0.bsp", true, false);
+    assert(tracking.Snapshot().map == Map::C1a0 && tracking.Snapshot().graph == Graph::Unseen);
+    tracking.Open(L"maps/private-custom-map.BSP", true, false);
+    tracking.Open(L"maps/graphs/private-custom-map.nod", false, true);
+    const auto json = Payload("0.1.2.95",tracking.Snapshot(),Present::Recent);
+    assert(json == R"({"schema":"nexia.half-life-sequence/1","packageVersion":"0.1.2.95","mapRead":"other","graphRead":"unseen","presentation":"recent"})");
+    assert(Presentation(10,10,15) == Present::Unseen && Presentation(10,110,100) == Present::Unseen);
+    assert(Presentation(10,11,2011) == Present::Recent && Presentation(10,11,2012) == Present::Older);
+    tracking.Begin(false);
+    assert(!tracking.Enabled() && tracking.Snapshot().map == Map::Unseen);
+}
+
 int main()
 {
+    checkLiveSequence();
     using ghcapture::Status;
     using ghsession::Phase;
     using ghsession::Architecture;

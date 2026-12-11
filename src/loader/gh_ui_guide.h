@@ -111,10 +111,10 @@ inline void GhUiGuideButton(float top, float bottom, int fillRole, const wchar_t
     GhUiTextDraw(label, GH_TYPE_ITEM, GhUiInset(box, 20.f, 0.f), textRole);
 }
 
-inline void GhUiGuideMenu(int selected, bool hasInvite)
+inline void GhUiGuideMenu(int selected, bool hasInvite, bool sequenceReport = false)
 {
     GhUiGuideChrome();
-    GhUiGuideSub(L"Menu + View to close");
+    GhUiGuideSub(sequenceReport ? L"Y   Report a stalled Half-Life sequence" : L"Menu + View to close");
     ghguide::Menu menu(hasInvite, ghguide::HasDownloads);
     for (int i = 0; i < menu.count; ++i) {
         const auto item = menu.rows[i];
@@ -138,6 +138,20 @@ inline void GhUiGuideMenu(int selected, bool hasInvite)
         { GH_GLYPH_B, L"Close" }
     };
     GhUiGuideHints(hints, static_cast<int>(std::size(hints)));
+}
+
+inline void GhUiGuideSequenceChrome()
+{
+    GhUiGuideChrome(L"Report a stalled sequence");
+    GhUiGuideSub(L"Half-Life");
+    GhUiTextDraw(L"Send a private report while the game keeps running.",
+        GH_TYPE_ITEM, D2D1::RectF(kOvlPad, 150.f, kOvlW-kOvlPad, 222.f), GH_ROLE_TEXT);
+    GhUiTextDraw(L"Includes the build, map and navigation-file observations,",
+        GH_TYPE_SMALL, D2D1::RectF(kOvlPad, 222.f, kOvlW-kOvlPad, 260.f), GH_ROLE_TEXT_DIM);
+    GhUiTextDraw(L"and recent frame activity. Reports expire after three days.",
+        GH_TYPE_SMALL, D2D1::RectF(kOvlPad, 260.f, kOvlW-kOvlPad, 298.f), GH_ROLE_TEXT_DIM);
+    const GhUiHint hint[] = {{ GH_GLYPH_B, L"Back" }};
+    GhUiGuideHints(hint, 1);
 }
 
 inline void GhUiGuideGameControlsChrome()

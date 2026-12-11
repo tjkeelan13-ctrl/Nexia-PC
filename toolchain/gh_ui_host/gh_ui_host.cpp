@@ -1101,14 +1101,14 @@ static const char* kPages[] = {
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "workshop-item", "entry", "crash", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
     "onboard1", "onboard4",
-    "guide", "guide-controls", "guide-input", "guide-profiles", "guide-downloads", "guide-leave",
+    "guide", "guide-sequence", "guide-sequence-menu", "guide-controls", "guide-input", "guide-profiles", "guide-downloads", "guide-leave",
 };
 static const int kPageCount = (int)(sizeof kPages / sizeof kPages[0]);
 
 static bool PaintPage(const std::string& page, const GhTheme& t)
 {
     if (page == "tokens")   { PaintTokenSheet(t); return true; }
-    if (page == "guide" || page == "guide-controls" || page == "guide-input" || page == "guide-profiles" || page == "guide-downloads" || page == "guide-leave") {
+    if (page == "guide" || page == "guide-sequence" || page == "guide-sequence-menu" || page == "guide-controls" || page == "guide-input" || page == "guide-profiles" || page == "guide-downloads" || page == "guide-leave") {
         auto* rt = g_host.rt.get();
         rt->Clear(D2D1::ColorF(0x2C3742));
         rt->SetTransform(D2D1::Matrix3x2F::Translation(
@@ -1116,7 +1116,11 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
             (std::max)(0.f, ((float)g_host.h - kOvlH) * 0.5f)));
         const GhUiCanvasScope panel(kOvlW, kOvlH);
         GhUiFill(GhUiScreen(), GH_ROLE_PANEL, 0.f);
-        if (page == "guide") GhUiGuideMenu(0, true);
+        if (page == "guide" || page == "guide-sequence-menu") GhUiGuideMenu(0, true, page == "guide-sequence-menu");
+        else if (page == "guide-sequence") {
+            GhUiGuideSequenceChrome();
+            GhUiGuideRow(350.f, float(kOvlRowPh), false, L"A   Send sequence report");
+        }
         else if (page == "guide-controls") {
             GhUiGuideGameControlsChrome();
             for (int row = 0; row <= ghguide::RemapRow; ++row) {

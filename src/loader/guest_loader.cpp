@@ -70,6 +70,10 @@
 #include "gh_zip.h"      // §51: mod profile zips (ghdoorstop)
 #include "gh_diagnostics.h"
 #include "gh_session_outcome.h"
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+#include "gh_live_sequence.h"
+static ghsequence::Observer g_liveSequence;
+#endif
 #include "gh_crash_trace.h"
 #include "gh_x64_entry.h"
 #include "gh_guest_quiescence.h"
@@ -1467,6 +1471,12 @@ static HANDLE WINAPI Bed_CreateFileW(LPCWSTR name, DWORD acc, DWORD share, LPSEC
     }
     if (disp==CREATE_ALWAYS||disp==CREATE_NEW||disp==OPEN_ALWAYS) EnsureParentOf(real);
     HANDLE h = CreateFileW(real.c_str(), acc, share, sa, disp, flags, tmpl);
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    if (g_liveSequence.Enabled() && disp == OPEN_EXISTING && (acc & (GENERIC_READ | FILE_READ_DATA))) {
+        const DWORD error = GetLastError();
+        g_liveSequence.Open(real, h != INVALID_HANDLE_VALUE, error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND);
+    }
+#endif
     VfsTrace("CreateFileW", name, real);
     // #193: remember the GUEST's writable .log handle so Bed_WriteFile can
     // account for it. Our own instrumentation files must never claim the slot:
@@ -1507,6 +1517,12 @@ static HANDLE WINAPI Bed_CreateFile2(LPCWSTR name, DWORD acc, DWORD share, DWORD
     }
     if (disp==CREATE_ALWAYS||disp==CREATE_NEW||disp==OPEN_ALWAYS) EnsureParentOf(real);
     HANDLE h = CreateFile2(real.c_str(), acc, share, disp, params);
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    if (g_liveSequence.Enabled() && disp == OPEN_EXISTING && (acc & (GENERIC_READ | FILE_READ_DATA))) {
+        const DWORD error = GetLastError();
+        g_liveSequence.Open(real, h != INVALID_HANDLE_VALUE, error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND);
+    }
+#endif
     VfsTrace("CreateFile2", name, real);
     return h;
 }
@@ -56036,6 +56052,9 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             g_sessionFailureReady.store(false, std::memory_order_relaxed);
             GhStartSessionOutcome();
             const ULONGLONG sessionStart = GetTickCount64();
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            LuiStartSequenceObservation(g_launcherSelectedApp, sessionStart);
+#endif
             GhStartGuestWorker();
             // #165. Time every step of the pump. A step that never blocks never
             // prints, so this is silent on a healthy run and names the culprit on
@@ -56107,6 +56126,9 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 (void)&PollPointerOnUi;
                 Sleep(g_inputFastAim ? 8 : 20);
             }
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            g_liveSequence.Begin(false);
+#endif
             // The worker publishes its outcome before setting g_guestDone.
             // Persist it before audio shutdown, TLS detach or image cleanup:
             // if those close the host, the next activation can still recover
