@@ -48,7 +48,7 @@ static uint32_t LuiSteamCatalogProduct(const GhStoreCard& card) {
     vm.card=card;
     vm.compatibility=ghcompat::LineFor(card.app);
     if (vm.compatibility.empty()) vm.compatibility=L"Xbox compatibility unknown";
-    vm.description=L"Loading game details…";
+    vm.description=L"See the Steam page for more details.";
     ghproduct::Request(card.app);
     struct ClearSelection { ~ClearSelection() { ghproduct::Clear(); } } cleanup;
     std::shared_ptr<const ghproduct::Page> detail;
@@ -67,7 +67,7 @@ static uint32_t LuiSteamCatalogProduct(const GhStoreCard& card) {
             if (pressed & ghinput::DpadUp) vm.selected=(std::max)(0,vm.selected-1);
             if (pressed & ghinput::DpadDown) vm.selected=(std::min)(2,vm.selected+1);
             if (pressed & ghinput::LB) vm.scroll=(std::max)(0,vm.scroll-1);
-            if (pressed & ghinput::RB) vm.scroll=(std::min)(vm.scroll+1,40);
+            if (pressed & ghinput::RB) ++vm.scroll;
             if (pressed & ghinput::A) {
                 if (vm.selected==0) { showLicense=false; link.OpenOnXbox(); }
                 if (vm.selected==1) { qr=true; input.Reset(); }
@@ -102,7 +102,10 @@ static uint32_t LuiSteamCatalogProduct(const GhStoreCard& card) {
             else if (link.Result()==Status::Opened) vm.status=L"Steam opened in the browser. After checkout, choose Check ownership.";
             else if (link.Result()==Status::Unavailable) vm.status=L"The Xbox browser couldn’t open Steam. Choose Show Steam QR code to continue on another device.";
             ghart::BeginFrame();
-            g_lui.dc->BeginDraw(); GhUiPageStoreProduct(vm); g_lui.dc->EndDraw();
+            g_lui.dc->BeginDraw();
+            const int lastStep=GhUiPageStoreProduct(vm);
+            vm.scroll=(std::min)(vm.scroll,lastStep);
+            g_lui.dc->EndDraw();
         }
         LuiPresent(); Sleep(16);
     }

@@ -130,10 +130,10 @@ inline void GhUiPageStore(const GhStoreBrowseVM& vm) {
     GhUiHintBar(hints.hints,hints.hintCount,footer);
 }
 
-inline void GhUiPageStoreProduct(const GhStoreProductVM& vm) {
+inline int GhUiPageStoreProduct(const GhStoreProductVM& vm) {
     using namespace ghmetro;
     auto s=Frame().unit, fs=s*g_ghUi.textScale;
-    if (!(s>0)) return;
+    if (!(s>0)) return 0;
     GhUiBackground(L"Steam game details");
     PrepareType(fs);
     auto area=GhUiSafe();
@@ -178,6 +178,7 @@ inline void GhUiPageStoreProduct(const GhStoreProductVM& vm) {
     hints.addHint(GH_GLYPH_A,L"Select"); hints.addHint(GH_GLYPH_B,L"Back");
     if (overflow>1.f) { hints.addHint(GH_GLYPH_LB,L"Scroll up"); hints.addHint(GH_GLYPH_RB,L"Scroll down"); }
     GhUiHintBar(hints.hints,hints.hintCount,footer);
+    return int(std::ceil(overflow/(64.f*fs)));
 }
 
 inline constexpr const wchar_t* GhStoreKeys[] = {L"1234567890",L"qwertyuiop",L"asdfghjkl",L"zxcvbnm-'."};
