@@ -104,6 +104,14 @@ Titles with no record show no mark. The dataset and how to contribute to it: [..
 
 X on a title screen uninstalls after a confirmation prompt. It only removes folders the launcher manages (`LuiCanUninstall`); a USB or configured path is never deleted. VIEW verifies files when the row's source supports it (`canVerify`), which re-downloads anything that does not match.
 
+## Steam Store
+
+Open **Home → Store**. Use the D-pad or left stick to move between the category rail and the games. **A** opens a category or game, and **B** goes back. Search Steam by title, or browse new releases, top sellers and deals. Opening a listing lets you check the description and any available Nexia compatibility information before buying.
+
+The product page can open Steam’s official website in the Xbox browser. Sign in there with the same Steam account you use in Nexia. Valve handles the cart, regional availability, final price, payment and any Steam Guard approval. The browser has its own sign-in session. If the console has no usable browser, the product’s QR code opens the same public listing on another device.
+
+After a purchase or free license claim, return to the product in Nexia and select **Check ownership**. When the signed-in Steam account reports the game, open its library page to install it. Unowned search results stay in the Store. Each game’s Xbox compatibility is tracked separately from whether the account owns it.
+
 ## Steam game details
 
 On the experimental launcher, open a game from the library. The title artwork, playtime and Play, Install or Resume button head the page. Scroll down with the D-pad or left stick for the description, developer, publisher, player reviews and trailers available for an owned Steam title. The footer keeps the game's Verify, Uninstall and Mods or Workshop controls available. B returns to the library.

@@ -2,6 +2,8 @@
 
 ## Experimental integration builds
 
+- Open **Store** on Home to search Steam and browse new releases, top sellers and deals with the controller. Open a game’s official Steam page to buy it or claim a free license. After returning, **Check ownership** connects the purchased game to its ordinary library page. [Using the Steam Store](docs/launcher/library.md#steam-store)
+
 - Half-Life 2, Portal, Garry’s Mod, original Counter-Strike and the WASD + mouse preset share Half-Life’s right-stick aiming curve. For other games that accept controller and mouse input together, **Native + Half-Life look** gives the right stick the same response while keeping the game’s analog movement and buttons. [Controller presets](docs/launcher/input.md)
 
 - When Steam rejects the current saved sign-in, Nexia signs out that session on the Xbox and requests a new QR approval. A network interruption or game account-confirmation timeout keeps the saved login available while the launcher rechecks. [Steam sign-in](docs/steam/sign-in.md#later-launches)
