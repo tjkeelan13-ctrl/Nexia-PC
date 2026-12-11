@@ -32,7 +32,7 @@ try {
         if ($status -notmatch '^[a-z0-9-]{1,48}$') { throw 'Unexpected probe result.' }
         throw "UWP desktop OpenGL probe failed at $status."
     }
-    Write-Host 'PASS: Windows UWP rendered 240 checked desktop shader pixels and 703 checked pixels through the packaged WGL DLL to a CoreWindow swapchain.'
+    Write-Host 'PASS: Windows UWP rendered 240 checked desktop shader pixels and two changing 703-pixel frames through the packaged WGL DLL to a CoreWindow swapchain.'
 } finally {
     Remove-AppxPackage $package.PackageFullName
 }
