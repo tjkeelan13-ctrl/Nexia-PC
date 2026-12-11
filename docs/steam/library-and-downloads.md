@@ -39,20 +39,9 @@ shows and sorts by them is in [../launcher/library.md](../launcher/library.md).
 
 ## Cover art
 
-`src/loader/gh_art.h` (`ghart`) fetches art by app id from Steam's public store CDN. No account data is
-sent. Rules:
+The Xbox requests public artwork from Steam by app ID for the current account’s library and verified local Steam installations. It first requests a standard cover or banner from Steam's CDN. For hashed asset paths, it asks Steam's public store service for the filename. These requests only need the game ID.
 
-- The launcher allows art requests for app IDs that the signed-in Steam provider reports as owned.
-- First try the flat path: `https://cdn.cloudflare.steamstatic.com/steam/apps/<appid>/library_600x900.jpg`.
-- Newer titles moved to hashed paths, so a 4xx on the flat path is not "no art". `ResolveAssetUrl` asks
-  `IStoreBrowseService/GetItems/v1/` (app id only) for the asset names and `FetchAsset` requests
-  `https://shared.steamstatic.com/store_item_assets/steam/apps/<appid>/<hash>/<file>`.
-- Fetch and WIC decode run on a worker thread. `Warm` and `Prefetch` queue covers a couple of rows ahead
-  of what is on screen.
-- The disk cache is capped: 48 MB under `DevelopmentFiles` (`kDiskCapDev`), 6 MB when it has to live in
-  `LocalState` (`kDiskCapLocal`). At most 44 covers and 3 hero images are kept decoded.
-- A title with no art gets an "absent" marker so it is not asked for on every start. Markers expire
-  after 14 days (`kAbsentDays`, `ForgetStaleAbsences`).
+Covers and wide backgrounds are saved automatically across the whole library. Disk reads and decoding run independently of the network, so a saved game can appear while another page downloads. A confirmed missing image is checked again after 14 days. [Offline game pages and storage](../launcher/library.md#art-gh_arth)
 
 ## Downloading a game
 
@@ -72,7 +61,7 @@ Rates use decimal units and a rolling window of about two seconds. The screen sh
 
 ### Background transfers
 
-The packaged Steam provider runs up to two game installs or resumes concurrently while Nexia is active. Additional requests wait in order, up to 16 running and queued games combined. Each game has its own progress, destination and stop action. Open the game from Installed to inspect its transfer. Press **X** to stop only that game. The downloading game stays locked against play, verify and uninstall until its worker has finished.
+The packaged Steam provider runs up to two game installs or resumes concurrently while Nexia is active. Additional requests wait in order, up to 16 running and queued games combined. On a waiting game’s transfer page or in the in-game Downloads guide, press **Y** for **Download this next**. It starts when a running transfer frees a slot. Each game has its own progress, destination and stop action. Open the game from Installed to inspect its transfer. Press **X** to stop only that game. The downloading game stays locked against play, verify and uninstall until its worker has finished.
 
 Steam metadata sign-ins take turns while obtaining the manifests and keys. Starting an installed Steam game can briefly wait for that step. Each download closes its metadata session before independent CDN reads and disk writes continue. Space checks allow for data the other job still needs to write to the same drive.
 

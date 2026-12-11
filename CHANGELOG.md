@@ -2,6 +2,11 @@
 
 ## Experimental integration builds
 
+- Nexia saves public descriptions, reviews, covers and backgrounds for every eligible Steam game page on the Xbox, including games you have never opened. Saved pages show when the details were updated. Trailer videos still stream. [Offline game pages](docs/launcher/library.md#steam-game-details)
+- Use **Download this next** on a waiting game to move it ahead of the other queued installs. Both active transfers can continue. [Background downloads](docs/launcher/overlay.md#install-a-game-while-playing)
+- When a game install runs out of measured space, its page shows how much to free for Resume. The estimate accounts for partial files, the installer’s reserve and other installs on that drive. [Disk space](docs/steam/library-and-downloads.md#disk-space)
+- Press D-pad left or right during a fullscreen trailer to skip ten seconds when the stream supports seeking. [Trailer controls](docs/launcher/library.md#steam-game-details)
+
 - After a game times out waiting for Steam account confirmation, **Sign in again on Xbox** lets you approve a new QR sign-in from Steam Mobile. Back returns to the library, and cancelling the QR keeps the existing account.
 - Nexia saves public store descriptions, ratings and available trailer links per game on the Xbox. Previously downloaded covers and backgrounds can display for installed Steam games even when game sign-in is unavailable. Trailer playback uses the network.
 

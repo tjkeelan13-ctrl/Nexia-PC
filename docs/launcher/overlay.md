@@ -11,7 +11,7 @@ In the experimental Steam build, press **Menu + View**, highlight **Downloads** 
 Select another owned title and press **A** to install or resume it. **B** returns
 to the guide and **B** again returns to gameplay. The worker continues while
 Nexia PC stays active. Up to two games download at once. Additional games
-wait in order for an available slot. Reopen Downloads to see each game’s progress
+wait in order for an available slot. Highlight a waiting game and press **Y** for **Download this next** to move it to the front of the waiting list. Reopen Downloads to see each game’s progress
 or select a game and press **X** to stop its transfer. If the list is empty, the signed-in library has no other games
 available for installation through its background-capable Steam provider.
 

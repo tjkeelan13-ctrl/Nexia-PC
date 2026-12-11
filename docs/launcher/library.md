@@ -31,7 +31,7 @@ Add-ons can supply more sources through the add-on ABI (`gh_addon_abi.h`, up to 
 3. Uses title configs to enrich matching games. Installing a compatibility profile alone adds no game to the library. A supported title appears once it is installed locally or the signed-in Steam provider lists its app ID.
 4. Runs every source's `enrich`.
 5. Blocks rows whose title config needs a service nobody provides. The row stays visible and says what it needs (for example, that it needs the Steam add-on).
-6. Tells the art cache which app ids it may fetch (`ghart::Allow`) and starts a background prefetch.
+6. Passes the eligible Steam app IDs to the background workers that save each game page for offline use.
 
 ## The `installed` source
 
@@ -74,11 +74,9 @@ The console requests public Steam media by app ID for titles in the current acco
 
 - Library tiles use portrait capsules. The dashboard and game pages use wide banners, with Steam’s own wide header as a fallback.
 - Disk reads and WIC decoding run independently of network requests. A Steam timeout leaves previously saved pictures available. New pictures replace files atomically after decoding.
-- Visible entries get priority, followed by nearby covers. A background pass downloads covers and banners for up to 512 eligible games, starting with recently played local installations. It pauses when Steam is unreachable and stops when the disk budget is full.
-- The development-drive cache at `D:\DevelopmentFiles\gh_art\` holds up to 128 MiB. The fallback in package LocalState holds up to 6 MiB. The launcher reads the existing artwork filenames from either directory after an update. Xbox storage cleanup, removing package data and budget eviction can remove cached art. Recently drawn bitmaps stay within a separate 44-cover, three-banner GPU budget.
+- Visible entries get priority. While Nexia is running, it works through covers and banners for the entire eligible library in the background, starting with recently played local installations. You can leave a game unopened and still read its saved page later.
+- Art goes to `D:\DevelopmentFiles\gh_art\` when available, with package LocalState as the fallback. Nexia reads existing pictures from both locations after an update and keeps saved files when space runs low. New artwork saves need 256 MiB of headroom on the development volume or 64 MiB in LocalState. The display keeps up to 44 covers and three banners decoded at once.
 - A confirmed missing asset can be remembered for 14 days. Network errors, rate limits and malformed replies remain retryable. Uncached assets need an internet connection to download.
-
-A title with no art gets a small marker file so it is not asked for again for 14 days.
 
 Game pages store public details per app in LocalState, including descriptions, review summaries, developer and publisher names, and trailer links. Saved details show offline. Refresh starts after seven days when the service is reachable. Trailer video still needs a connection.
 
@@ -110,9 +108,9 @@ X on a title screen uninstalls after a confirmation prompt. It only removes fold
 
 On the experimental launcher, open a game from the library. The title artwork, playtime and Play, Install or Resume button head the page. Scroll down with the D-pad or left stick for the description, developer, publisher, player reviews and trailers available for an owned Steam title. The footer keeps the game's Verify, Uninstall and Mods or Workshop controls available. B returns to the library.
 
-Opening an owned game requests its public English-language US Steam listing. The launcher saves each game’s available details in its own local record for offline reading. A cached listing stays visible while its replacement loads. Steam supplies the review label, percent positive and number of player reviews.
+When preparing for travel, open Nexia online with your Steam library available. The launcher saves each eligible game's public English-language US Steam listing, cover and background automatically. Opening a particular page prioritizes it. Once saved, you can browse it offline using the same console and library. Large libraries need more time and storage for their first pass. The page shows when its details were last saved. Steam supplies descriptions, credits, review counts and trailer links where available. Playing a trailer requires a connection.
 
-Select a trailer with the D-pad and press A to play it inside the page. Press A again for fullscreen. In fullscreen A pauses, resumes or replays, and B returns to the same trailer on the game page with its playback position and pause state intact. B from the inline player closes playback. The timer uses the platform media session’s elapsed time and duration. A duration of `--:--` means the player has not received a length from the source. If Xbox cannot decode the stream, A offers the official Steam store page in the system browser. The launcher only requests the video after selecting Watch trailer. Playback and browser availability still require Series X verification.
+Select a trailer with the D-pad and press A to play it inside the page. Press A again for fullscreen. In fullscreen, D-pad left or right skips ten seconds on seekable video. A pauses, resumes or replays, and B returns to the same trailer on the game page with its playback position and pause state intact. B from the inline player closes playback. The timer uses the platform media session’s elapsed time and duration. A duration of `--:--` means the player has not received a length from the source. If Xbox cannot decode the stream, A offers the official Steam store page in the system browser. The launcher only requests the video after selecting Watch trailer. Playback and browser availability still require Series X verification.
 
 Installing, resuming or verifying with the bundled Steam provider keeps the same game page open. A fixed tray shows the current phase, file count and live download, read and write rates. Scroll to read the listing or watch a trailer while the worker runs. A on the overview or B on the page returns to the library with the worker still running. X stops that title's transfer. An install that finishes while the overview is selected returns to the library. Reading or playing a trailer keeps the page open when the job finishes.
 
