@@ -6,7 +6,7 @@ GH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SDK="$GH/toolchain/xwin-sdk"; SDKVER=10.0.26100
 OUT="${1:-$GH/artifacts/x86native/x86host.exe}"
 mkdir -p "$(dirname "$OUT")"
-clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link /O2 /MT /W3 /std:c++17 /EHsc \
+clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link /O2 /MT /W3 /std:c++20 /EHsc \
   -Wno-unused-function -Wno-unused-variable -Wno-microsoft-cast \
   /imsvc "$SDK/crt/include" /imsvc "$SDK/sdk/include/$SDKVER/ucrt" \
   /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
