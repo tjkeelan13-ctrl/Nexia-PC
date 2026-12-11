@@ -3,6 +3,7 @@
 // Download public Steam assets on the console for a current library row or a
 // managed installation with an on-disk Steam ID and an executable. No account
 // or personal information is sent to the CDN. Art is never packaged with the app.
+// Store catalog cards share the workers and keep their own transient media scope.
 // Disk reads and WIC decoding continue while a separate worker waits on HTTPS.
 //
 // A std::thread in a packaged app comes up MTA (see the UCRT/_beginthreadex
@@ -31,6 +32,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "gh_art_cache.h"
@@ -82,8 +84,12 @@ inline const char* AssetName(int kind)
 // window, so it keeps most of its resolution.
 constexpr int kCoverW = 360;
 constexpr int kHeroW  = 1536;
+constexpr int kCatalogW = 640;
+constexpr size_t kCatalogRows = 64;
+constexpr int kCatalogBitmaps = 12;
+constexpr uint64_t kCatalogMaxBytes = 2ull << 20;
 
-inline int TargetW(int kind){ return kind == GH_ART_HERO ? kHeroW : kCoverW; }
+inline int TargetW(int kind){ return kind == GH_ART_STORE ? kCatalogW : kind == GH_ART_HERO ? kHeroW : kCoverW; }
 
 // Keep space available for saves, diagnostics and other apps. GPU memory stays
 // separately bounded: a decoded cover is 777 KiB and a hero is about 3 MiB.
@@ -153,6 +159,8 @@ struct Ctx {
     // looking at is never behind one they might scroll to. See Warm().
     std::deque<std::pair<uint32_t, int>> warm;
     LibraryAccess           access;
+    // Only current Store results can request these transient landscape images.
+    std::unordered_map<uint32_t,std::string> catalog;
     std::deque<std::pair<uint32_t,int>> fetch; // visible disk misses get network priority
     uint64_t retryNetworkAt = 0;
     std::condition_variable fetchCv;
@@ -248,7 +256,8 @@ inline bool CurrentAbsence(uint32_t app, int kind)
 // and converted here rather than on the UI thread because this is the
 // expensive half.
 inline bool DecodeToPixels(const std::vector<uint8_t>& jpeg, int targetW,
-                           std::vector<uint8_t>& out, uint32_t& ow, uint32_t& oh, uint64_t maxPixels = UINT64_MAX)
+                           std::vector<uint8_t>& out, uint32_t& ow, uint32_t& oh, uint64_t maxPixels = UINT64_MAX,
+                           bool landscape = false)
 {
     out.clear(); ow = oh = 0;
     if (jpeg.size() < 64) return false;
@@ -270,7 +279,8 @@ inline bool DecodeToPixels(const std::vector<uint8_t>& jpeg, int targetW,
     if (FAILED(dec->GetFrame(0, frame.put())) || !frame) return false;
 
     UINT sw = 0, sh = 0;
-    if (FAILED(frame->GetSize(&sw, &sh)) || !sw || !sh || uint64_t(sw)*sh > maxPixels) return false;
+    if (FAILED(frame->GetSize(&sw, &sh)) || !sw || !sh || uint64_t(sw)*sh > maxPixels ||
+        (landscape && sh > sw)) return false;
 
     // Scale first, convert second: scaling 8-bit YCbCr is cheaper than scaling
     // the 32-bit result, and WIC's scaler takes the decoder's own format.
@@ -288,6 +298,7 @@ inline bool DecodeToPixels(const std::vector<uint8_t>& jpeg, int targetW,
         }
     }
 
+    if (landscape && sw > UINT(targetW)) return false;  // keep the decoded tile bound if scaling failed
     GhCom<IWICFormatConverter> conv;
     if (FAILED(wic->CreateFormatConverter(conv.put())) || !conv) return false;
     if (FAILED(conv->Initialize(src.get(), GUID_WICPixelFormat32bppPBGRA,
@@ -322,6 +333,31 @@ inline bool Allowed(uint32_t app)                // caller holds the lock
 inline bool Readable(uint32_t app)                 // caller holds the lock
 {
     return Allowed(app);
+}
+
+inline bool Allowed(Asset asset)                 // caller holds the lock
+{
+    return asset.second == GH_ART_STORE ? g_art.catalog.contains(asset.first) : Allowed(asset.first);
+}
+
+inline void SetCatalog(const std::vector<std::pair<uint32_t,std::string>>& rows)
+{
+    std::unordered_map<uint32_t,std::string> next;
+    for (const auto& [app,url] : rows) {
+        if (next.size() == kCatalogRows) break;
+        if (app) next.try_emplace(app,CatalogImageUrl(app,url));
+    }
+    std::lock_guard lock(g_art.mu);
+    auto stale = [&](uint32_t app, int kind) {
+        if (kind != GH_ART_STORE) return false;
+        const auto newUrl = next.find(app);
+        const auto oldUrl = g_art.catalog.find(app);
+        return newUrl == next.end() || oldUrl == g_art.catalog.end() || newUrl->second != oldUrl->second;
+    };
+    std::erase_if(g_art.items,[&](const Item& it){ return stale(it.app,it.kind); });
+    for (auto* queue : {&g_art.queue,&g_art.warm,&g_art.fetch})
+        std::erase_if(*queue,[&](const Asset& a){ return stale(a.first,a.second); });
+    g_art.catalog = std::move(next);
 }
 
 // ---------------------------------------------------------------------------
@@ -385,6 +421,30 @@ inline bool FetchAsset(uint32_t app, int kind, std::vector<uint8_t>& bytes,
     bytes.clear();
     why.clear();
     uint64_t got = 0;
+    if (kind == GH_ART_STORE) {
+        std::string url;
+        {
+            std::lock_guard lock(g_art.mu);
+            auto entry = g_art.catalog.find(app);
+            if (entry == g_art.catalog.end()) return false;
+            url = entry->second;
+        }
+        auto readImage = [&](const std::string& address) {
+            bytes.clear();
+            why.clear();
+            return ghrepo::HttpGet(address,kCatalogMaxBytes,&bytes,nullptr,nullptr,&got,why,
+                                   nullptr,0,0,nullptr,false) && bytes.size() > 64;
+        };
+        // Search can supply only a very small capsule. Prefer a full header
+        // on a television and keep the actual capsule for hash-only titles.
+        if (url.ends_with("/capsule_231x87.jpg") || url.ends_with("/capsule_184x69.jpg")) {
+            if (readImage(CatalogImageUrl(app,{}))) return true;
+            if (!MissingAsset(why)) return false;
+        }
+        if (readImage(url)) return true;
+        absent = MissingAsset(why);
+        return false;
+    }
     const std::string flat = std::string(kHost) + std::to_string(app) + "/" + AssetName(kind);
     if (ghrepo::HttpGet(flat, kMaxFetchBytes, &bytes, nullptr, nullptr, &got, why) &&
         bytes.size() > 64)
@@ -429,13 +489,13 @@ inline void FinishUnavailable(Asset asset, bool temporary)
 inline bool DecodeAsset(const std::vector<uint8_t>& bytes, int kind,
                         std::vector<uint8_t>& pixels, uint32_t& w, uint32_t& h)
 {
-    return DecodeToPixels(bytes, TargetW(kind), pixels, w, h, 8ull * 1024 * 1024);
+    return DecodeToPixels(bytes, TargetW(kind), pixels, w, h, 8ull * 1024 * 1024, kind == GH_ART_STORE);
 }
 
 inline void PublishPixels(Asset asset, std::vector<uint8_t> pixels, uint32_t w, uint32_t h)
 {
     std::lock_guard lock(g_art.mu);
-    if (!Readable(asset.first)) return;
+    if (!Allowed(asset)) return;
     if (auto* it = Find(asset.first, asset.second); it && it->state == kQueued) {
         it->w = w; it->h = h;
         it->px = std::move(pixels);
@@ -450,7 +510,8 @@ inline void LoadLocal(Asset asset, bool visible)
     const auto [app,kind] = asset;
     std::vector<uint8_t> bytes, pixels;
     uint32_t w = 0, h = 0;
-    const auto name = LocalName(app,kind);
+    // A previously archived public banner is also useful in the Store offline.
+    const auto name = LocalName(app,kind == GH_ART_STORE ? GH_ART_HERO : kind);
     for (const auto* dir : {&g_art.dir, &g_art.alternate}) {
         if (dir->empty()) continue;
         if (ghrepo::ReadFileAll(*dir + name, bytes, kMaxFetchBytes) &&
@@ -459,14 +520,14 @@ inline void LoadLocal(Asset asset, bool visible)
             return;
         }
     }
-    if (CurrentAbsence(app,kind)) {
+    if (kind != GH_ART_STORE && CurrentAbsence(app,kind)) {
         FinishUnavailable(asset,false);
         return;
     }
     std::lock_guard lock(g_art.mu);
     auto* it = Find(app,kind);
     if (!it || it->state != kQueued) return;
-    if (!Allowed(app) || GetTickCount64() < g_art.retryNetworkAt ||
+    if (!Allowed(asset) || GetTickCount64() < g_art.retryNetworkAt ||
         g_art.fetch.size() >= kQueueMax + kWarmMax) {
         it->state = kAbsent;
         it->retryAt = GetTickCount64() + kRetryMs;
@@ -490,7 +551,7 @@ inline void WorkerLoop()
             auto& queue = visible ? g_art.queue : g_art.warm;
             asset = queue.back();
             queue.pop_back();
-            if (!Readable(asset.first)) continue;
+            if (!Allowed(asset)) continue;
         }
         try { LoadLocal(asset,visible); }
         catch (...) { FinishUnavailable(asset,true); }
@@ -522,10 +583,44 @@ inline bool StoredImage(const std::wstring& path)
            fa.nFileSizeLow > 64 && fa.nFileSizeLow <= kMaxFetchBytes;
 }
 
+// Catalog entries exist only while browsing a response. Never archive them
+// or let a late HTTP reply repopulate a row after the player leaves it.
+template<class Fetch>
+inline SaveResult FetchCatalogImage(uint32_t app, Fetch& fetch)
+{
+    std::string url;
+    {
+        std::lock_guard lock(g_art.mu);
+        const auto entry = g_art.catalog.find(app);
+        if (entry == g_art.catalog.end()) return SaveResult::AlreadyLocal;
+        url = entry->second;
+    }
+    std::string why;
+    std::vector<uint8_t> bytes, pixels;
+    uint32_t w = 0, h = 0;
+    bool absent = false;
+    const bool decoded = fetch(app,GH_ART_STORE,bytes,absent,why) && bytes.size() <= kCatalogMaxBytes &&
+                         DecodeAsset(bytes,GH_ART_STORE,pixels,w,h);
+    std::lock_guard lock(g_art.mu);
+    const auto current = g_art.catalog.find(app);
+    Item* it = Find(app,GH_ART_STORE);
+    if (!it || it->state != kQueued || current == g_art.catalog.end() || current->second != url)
+        return SaveResult::AlreadyLocal;
+    if (!decoded) {
+        it->state = kAbsent;
+        it->retryAt = absent ? 0 : GetTickCount64() + kRetryMs;
+        return SaveResult::Retry;
+    }
+    it->w = w; it->h = h; it->px = std::move(pixels); it->state = kPixels;
+    return SaveResult::Fetched;
+}
+
 template<class Fetch>
 inline SaveResult FetchOne(Asset asset, bool demanded, Fetch fetch)
 {
     const auto [app,kind] = asset;
+    if (kind == GH_ART_STORE)
+        return demanded ? FetchCatalogImage(app,fetch) : SaveResult::AlreadyLocal;
     const auto name = LocalName(app,kind);
     if (!demanded) {
         if (StoredImage(g_art.dir + name) || (!g_art.alternate.empty() &&
@@ -546,7 +641,7 @@ inline SaveResult FetchOne(Asset asset, bool demanded, Fetch fetch)
     const bool decoded = fetched && DecodeAsset(bytes,kind,pixels,w,h);
     {
         std::lock_guard lock(g_art.mu);
-        if (!Allowed(app)) return SaveResult::AlreadyLocal;
+        if (!Allowed(asset)) return SaveResult::AlreadyLocal;
         if (!fetched && !absent && !MissingAsset(why))
             g_art.retryNetworkAt = GetTickCount64() + kRetryMs;
     }
@@ -604,7 +699,7 @@ inline void RunNetwork(Fetch fetch)
                 asset = g_art.prefetch.front().asset;
                 g_art.prefetch.pop_front();
             }
-            if (!Allowed(asset.first)) continue;
+            if (!Allowed(asset)) continue;
             generation = g_art.generation;
         }
         auto outcome = SaveResult::Retry;
@@ -684,7 +779,7 @@ inline ID2D1Bitmap* MakeReady(Item* it, std::unique_lock<std::mutex>& lk)
     again->used = g_art.frame;
     // Eviction cannot take the one just made -- it is the most recently used of
     // its kind -- but it can move the vector, so re-find.
-    EvictLocked(k, k == GH_ART_HERO ? kMaxHeroes : kMaxCovers);
+    EvictLocked(k, k == GH_ART_STORE ? kCatalogBitmaps : k == GH_ART_HERO ? kMaxHeroes : kMaxCovers);
     again = Find(a, k);
     return again ? again->bmp.get() : nullptr;
 }
@@ -759,7 +854,7 @@ inline ID2D1Bitmap* Provide(void* /*ctx*/, uint32_t app, int kind)
     if (kind < 0 || kind >= GH_ART_KINDS) return nullptr;
 
     std::unique_lock<std::mutex> lk(g_art.mu);
-    if (!Readable(app)) return nullptr;
+    if (!Allowed({app,kind})) return nullptr;
     Item* it = Find(app, kind);
     if (!it) {
         g_art.items.push_back(Item{});
@@ -819,7 +914,7 @@ inline void Warm(void* /*ctx*/, uint32_t app, int kind)
     if (kind < 0 || kind >= GH_ART_KINDS) return;
 
     std::lock_guard<std::mutex> lk(g_art.mu);
-    if (!Readable(app)) return;
+    if (!Allowed({app,kind})) return;
     Item* it = Find(app, kind);
     if (!it) {
         g_art.items.push_back(Item{});
@@ -860,6 +955,7 @@ inline void Allow(const std::vector<uint32_t>& apps, const std::vector<uint32_t>
     auto before = std::move(g_art.access);
     g_art.access = std::move(access);
     for (auto& item : g_art.items) {
+        if (item.kind == GH_ART_STORE) continue;
         if (!Readable(item.app)) { item.bmp.reset(); item.px.clear(); item.state = kUnknown; }
         else if ((item.state == kAbsent && item.retryAt) ||
                  (item.state == kQueued && before.Fetch(item.app) != Allowed(item.app))) item.state = kUnknown;
@@ -1009,6 +1105,7 @@ inline void Shutdown()
     g_art.fetch.clear();
     g_art.previousOrder.clear();
     g_art.access = {};
+    g_art.catalog.clear();
     g_art.retryNetworkAt = 0;
     g_art.nextBackgroundAt = 0;
 }

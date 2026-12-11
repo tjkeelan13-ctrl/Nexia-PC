@@ -1298,7 +1298,7 @@ inline void GhUiProgressBar(const D2D1_RECT_F& r, float frac, float phase = 0.f)
 // no art is a path that has to work (not signed in, offline, a fetch that has
 // not landed, a title Steam has no asset for), and the caller falls back to the
 // typographic plate.
-enum { GH_ART_COVER = 0, GH_ART_HERO = 1, GH_ART_KINDS = 2 };
+enum { GH_ART_COVER = 0, GH_ART_HERO = 1, GH_ART_STORE = 2, GH_ART_KINDS = 3 };
 
 using GhUiArtFn = ID2D1Bitmap* (*)(void* ctx, uint32_t app, int kind);
 inline GhUiArtFn g_ghUiArtFn  = nullptr;

@@ -44,10 +44,44 @@ int main()
     auto fresh = [&](uint32_t,int,std::vector<uint8_t>& b,bool&,std::string&) {
         b.assign(bitmap.begin(),bitmap.end()); return true;
     };
+    ghart::SetCatalog({{101,""},{0,""}});
+    assert(ghart::Allowed({101,GH_ART_STORE}) && !ghart::Allowed(101) && !ghart::Readable(101));
+    assert(!ghart::Allowed({101,GH_ART_COVER}) && !ghart::Allowed({70,GH_ART_STORE}));
+    reset(101,GH_ART_STORE);
+    ghart::LoadLocal({101,GH_ART_STORE},true);
+    assert(ctx.fetch.size()==1 && ctx.fetch.front()==ghart::Asset(101,GH_ART_STORE));
+    assert(ghart::FetchOne({101,GH_ART_STORE},true,fresh)==ghart::SaveResult::Fetched);
+    verify(101,GH_ART_STORE);
+    for (int kind : {GH_ART_COVER,GH_ART_HERO}) {
+        assert(GetFileAttributesW(ghart::CachePath(101,kind).c_str()) == INVALID_FILE_ATTRIBUTES);
+        assert(GetFileAttributesW((ctx.dir+ghart::LocalName(101,kind,true)).c_str()) == INVALID_FILE_ATTRIBUTES);
+    }
+    reset(101,GH_ART_STORE);
+    auto absent = [](uint32_t,int,std::vector<uint8_t>&,bool& gone,std::string&) { gone=true; return false; };
+    ghart::FetchOne({101,GH_ART_STORE},true,absent);
+    assert(ghart::Find(101,GH_ART_STORE)->state==ghart::kAbsent && !ghart::Find(101,GH_ART_STORE)->retryAt);
+    reset(101,GH_ART_STORE);
+    auto transient = [](uint32_t,int,std::vector<uint8_t>&,bool&,std::string&) { return false; };
+    ghart::FetchOne({101,GH_ART_STORE},true,transient);
+    assert(ghart::Find(101,GH_ART_STORE)->retryAt);
+    reset(101,GH_ART_STORE);
+    auto leaveStore = [&](uint32_t app,int kind,std::vector<uint8_t>& b,bool& missing,std::string& why) {
+        ghart::SetCatalog({});
+        return fresh(app,kind,b,missing,why);
+    };
+    assert(ghart::FetchOne({101,GH_ART_STORE},true,leaveStore)==ghart::SaveResult::AlreadyLocal);
+    assert(!ghart::Find(101,GH_ART_STORE) && ctx.fetch.empty());
+    assert(ghart::Allowed(42) && !ghart::Allowed(101));
     const auto hero = ghart::CachePath(42,GH_ART_HERO);
     reset(42,GH_ART_HERO);
     ghart::FetchOne({42,GH_ART_HERO},true,fresh);
     verify(42,GH_ART_HERO);
+    ghart::SetCatalog({{42,""}});
+    reset(42,GH_ART_STORE);
+    ghart::LoadLocal({42,GH_ART_STORE},true);
+    verify(42,GH_ART_STORE);
+    assert(ctx.fetch.empty());
+    ghart::SetCatalog({});
     reset(42,GH_ART_HERO);
     auto invalid = [](uint32_t,int,std::vector<uint8_t>& b,bool&,std::string&) {
         b.assign(100,0x5a); return true;

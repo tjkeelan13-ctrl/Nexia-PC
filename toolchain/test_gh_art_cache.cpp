@@ -12,6 +12,18 @@ int main()
     assert(ghart::SteamPublicAppId("\xef\xbb\xbf" "70\n") == 70);
     for (auto s : {"","app_322170","0","-2","70other","4294967296","+4","70 42"})
         assert(ghart::SteamPublicAppId(s) == 0);
+    const std::string base = "https://shared.steamstatic.com/store_item_assets/steam/apps/70/";
+    assert(ghart::CatalogImageUrl(70,"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/70/hash/capsule_616x353.jpg?t=12") ==
+           base + "hash/capsule_616x353.jpg");
+    assert(ghart::CatalogImageUrl(70,"https://cdn.cloudflare.steamstatic.com/steam/apps/70/header.jpg") == base + "header.jpg");
+    for (auto url : {"https://invalid.test/steam/apps/70/h.jpg",
+                     "https://shared.steamstatic.com/steam/apps/71/h.jpg",
+                     "https://shared.steamstatic.com/steam/apps/70/../71/h.jpg",
+                     "https://shared.steamstatic.com/steam/apps/70/%2e%2e/h.jpg",
+                     "https://shared.steamstatic.com/steam/apps/70/page.html",
+                     "http://shared.steamstatic.com/steam/apps/70/t.jpg"})
+        assert(ghart::CatalogImageUrl(70,url) == base + "header.jpg");
+    assert(ghart::CatalogImageUrl(0,base).empty());
     const std::vector<uint32_t> owned{0,10,20,10,30,50}, local{30,40,0,30};
     assert((ghart::PrefetchOrder(owned,local) == std::vector<uint32_t>{30,40,10,20,50}));
     std::vector<uint32_t> library;
