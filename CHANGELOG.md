@@ -2,6 +2,9 @@
 
 ## Experimental integration builds
 
+- When Steam rejects the current saved sign-in, Nexia signs out that session on the Xbox and requests a new QR approval. A network interruption or game account-confirmation timeout keeps the saved login available while the launcher rechecks. [Steam sign-in](docs/steam/sign-in.md#later-launches)
+- Fixed 32-bit directory lookups that could disagree with file opens in the game's mapped folders, including navigation graph directories. The Half-Life tram arrival remains open for a Series X retest. [Guard and door investigation](KNOWN_ISSUES.md#hl-006--guard-or-door-stalls-at-tram-arrival)
+
 - Nexia saves public descriptions, reviews, covers and backgrounds for every eligible Steam game page on the Xbox, including games you have never opened. Saved pages show when the details were updated. Trailer videos still stream. [Offline game pages](docs/launcher/library.md#steam-game-details)
 - Use **Download this next** on a waiting game to move it ahead of the other queued installs. Both active transfers can continue. [Background downloads](docs/launcher/overlay.md#install-a-game-while-playing)
 - When a game install runs out of measured space, its page shows how much to free for Resume. The estimate accounts for partial files, the installer’s reserve and other installs on that drive. [Disk space](docs/steam/library-and-downloads.md#disk-space)

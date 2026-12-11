@@ -100,13 +100,16 @@ The packaged launcher opens the saved local account and the matching ownership s
 | Result | What happens |
 | --- | --- |
 | Logon accepted | Label "signed in · <account>"; no QR code shown |
-| Saved credential rejected as invalid, revoked or expired | The dashboard directs the player to Updates for a new QR sign-in |
+| Saved credential rejected as invalid, revoked or expired | Nexia signs out the rejected session and offers a fresh QR code at the next safe launcher screen. B leaves Steam signed out. |
 | Network interruption, temporary login failure or rate limit | The bundled add-on keeps the saved account and uses the cached library |
+
+The launcher checks the saved session online at startup and periodically while the dashboard is active. An in-game account-confirmation timeout requests a separate check. Only a Steam logon reply rejecting the current saved credential triggers automatic sign-out. A changed password can invalidate a session. Steam does not send Nexia a password-change notification, and the Xbox needs connectivity to learn that the session was revoked.
+
+After rejection, Nexia excludes that credential from reinstall recovery, stops its Steam requests and waits for active operations to settle before opening QR sign-in. Approve the fresh code in Steam Mobile. To defer, press **B** and return later through **System → Updates → Steam**. Installed games, save files and public travel-page files stay on the console. The account library is populated again from the approved session.
 
 ## Signing out
 
-`SignOut` deletes `gh_cred.txt`, `gh_owned_library.cache` and `gh_owned.txt`. The launcher only calls it after the user confirms
-on the Updates page. Installed games are not touched.
+`SignOut` deletes `gh_cred.txt`, `gh_owned_library.cache` and `gh_owned.txt`. Use it to sign out manually after confirmation on the Updates page. Installed games are not touched.
 
 ## The engine's own logon
 
@@ -118,7 +121,7 @@ using the same saved credential. The loader starts it only when an installed sou
 
 On each Play, Nexia PC verifies the runtime. Retry keeps files that match their pinned hashes and replaces damaged or interrupted copies. If the runtime folder contains unrelated items, setup leaves the folder intact and builds a clean sibling on development storage from verified files. The setup screen identifies download, integrity, storage and bridge failures separately.
 
-On Play, the packaged bridge uses the saved account. The launcher shows which step Steam has reached and lets the player press **B** to return to the library. The metadata queue waits up to 25 seconds. The native login has a 100-second overall deadline, with shorter limits for individual connection, account-confirmation and service steps. Reopening Play observes the same worker, including a late success. On timeout the launcher shows the unfinished step. **A** retries. An unreadable local account can be reread in place. A blocked native runtime requires a fresh process, and Nexia waits for active installs before an explicitly requested restart. An install still waiting to begin can reuse its account-scoped request after Steam recovers. **X** offers offline play only for eligible games after the login worker has finished safely. No game-launch error deletes the saved sign-in.
+On Play, the packaged bridge uses the saved account. The launcher shows which step Steam has reached and lets the player press **B** to return to the library. The metadata queue waits up to 25 seconds. The native login has a 100-second overall deadline, with shorter limits for individual connection, account-confirmation and service steps. Reopening Play observes the same worker, including a late success. On timeout the launcher shows the unfinished step. **A** retries. An unreadable local account can be reread in place. A blocked native runtime requires a fresh process, and Nexia waits for active installs before an explicitly requested restart. An install still waiting to begin can reuse its account-scoped request after Steam recovers. **X** offers offline play only for eligible games after the login worker has finished safely. The timeout alone preserves the saved sign-in.
 
 A legacy engine without the saved-sign-in entry can use an existing signed-in session. If it needs to log in, the launcher asks for the updated bridge. Interactive QR sign-in belongs to the account screen.
 

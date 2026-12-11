@@ -260,6 +260,8 @@ The player reported that in-game Quit could either crash Half-Life or leave it f
 
 **Open. Campaign progression blocked, player movement and camera still responsive.** A prior upstream run crossed two opening map transitions. Its notes end before confirming that the guard opens the door. Valve's published game code uses map-specific navigation graphs and coordinates scripted movement and animation before firing a sequence's targets. Those are investigation targets. The reports received so far do not identify the exact entity or trigger in the retail map. [Original x86 run](docs/writeups/x86-native.md) · [Valve navigation code](https://github.com/ValveSoftware/halflife/blob/b1b5cf5892918535619b2937bb927e46cb097ba1/dlls/nodes.cpp) · [Valve scripted sequence code](https://github.com/ValveSoftware/halflife/blob/b1b5cf5892918535619b2937bb927e46cb097ba1/dlls/scripted.cpp)
 
+Source inspection found that several 32-bit directory calls could miss the game directory that Nexia uses for file opens. The fix routes graph-directory creation, file attributes and enumeration through the same guest filesystem. A synthetic mapped-directory test covers these calls. Whether this accounts for the guard on Series X is still open.
+
 The console acceptance check is to load a save from before arrival, let the tram reach the platform, and observe the guard opening the door and the player walking through into the next section. A successful map load, a working camera, or a later crash alone cannot establish that result. [Player observation](COMPATIBILITY.md#half-life-tram-arrival-on-xbox-series-x)
 
 ## Steam game sign-in and missing library details on Series X
