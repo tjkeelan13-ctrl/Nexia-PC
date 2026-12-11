@@ -2,6 +2,8 @@
 
 ## Experimental integration builds
 
+- Inside a game, open **Menu + View → Game controls** to select **Menu focus**, **Pointer**, or **Game profile**. In menu focus, A selects, B backs out, the D-pad or left stick moves the highlight, and LB/RB switch tabs in games with compatible keyboard controls. The recommended Half-Life, Garry’s Mod, Half-Life 2 and Portal layouts support automatic menu focus. You can save the bumper tab keys per game and player. [Using a controller in a game’s own menus](docs/launcher/input.md#using-a-controller-in-a-games-own-menus)
+
 - Nexia menus share one controller layout. A selects, B goes back, and the D-pad and left stick move the highlight. LB/RB switch tabs in Settings, library filters and the in-game controller guide, and jump between sections on game pages.
 - Game options, Workshop, Updates, crash recovery and the memory test now support selecting the displayed action with A. Reconnecting a controller or returning from a child menu suppresses inputs held during the transition.
 
