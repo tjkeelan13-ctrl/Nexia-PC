@@ -145,6 +145,16 @@ struct LuiTitleView {
             if (!listing.credits.empty()) listing.credits += L"\n";
             listing.credits += L"Publisher  ·  " + GhUtf8ToW(data.publisher);
         }
+        if (!listing.credits.empty()) listing.credits += L"\n";
+        if (page->saved) {
+            listing.credits += L"Details saved on this Xbox";
+            if (page->savedAge) {
+                const auto days = *page->savedAge;
+                if (!days) listing.credits += L"  ·  updated today";
+                else if (days == 1) listing.credits += L"  ·  updated yesterday";
+                else listing.credits += L"  ·  updated " + std::to_wstring(days) + L" days ago";
+            }
+        } else listing.credits += L"Latest details could not be saved on this Xbox";
         if (data.positive >= 0) {
             listing.rating = GhUtf8ToW(data.reviewLabel);
             if (!listing.rating.empty()) listing.rating += L"  ·  ";
