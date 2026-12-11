@@ -68,6 +68,20 @@ static bool LuiLaunchCaptureArm(bool enable) noexcept;
 static bool LuiResetCaptureForPreference(bool enable) noexcept;
 #endif
 
+static ghinput::PadSample LuiMenuPadSample()
+{
+    std::lock_guard<std::mutex> lock(g_padMutex);
+    return {g_padState.wButtons, g_padState.sThumbLX, g_padState.sThumbLY, g_padConnected || g_synSticky};
+}
+
+static WORD LuiMenuPressed(ghinput::MenuController& menu)
+{
+    if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+    PollGamepadOnUi();
+    PollSyntheticPad();
+    return menu.PollButtons(LuiMenuPadSample(), {}, GetTickCount());
+}
+
 static bool LuiDiagnosticsAvailable() noexcept
 {
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
@@ -3829,8 +3843,7 @@ static void LauncherMods(const GhTitle& title)
     std::vector<ghmods::CfgEntry> cfgEs;
     ghmods::Sort sort = ghmods::Sort::Downloads;
     static const wchar_t* kSortName[] = {L"Most downloaded", L"Top rated", L"Recently updated", L"Name"};
-    WORD prev = 0xFFFF;
-    DWORD lastNav = 0;
+    ghinput::MenuController menuInput;
     const std::wstring pickQuery = g_pickQuery;    // the picker's search, given back on the way out
 
     auto count = [&](int t) {
@@ -4331,21 +4344,7 @@ static void LauncherMods(const GhTitle& title)
     }
 
     for (;;) {
-        if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-        PollGamepadOnUi();
-        PollSyntheticPad();
-        WORD b, ly_hi = 0, ly_lo = 0;
-        { std::lock_guard<std::mutex> lk(g_padMutex);
-          b = g_padState.wButtons;
-          if (g_padState.sThumbLY >  16000) ly_hi = 1;
-          if (g_padState.sThumbLY < -16000) ly_lo = 1; }
-        const DWORD now = GetTickCount();
-        const bool navGate = (now - lastNav) > 160;
-        WORD synth = b;
-        if (ly_hi && navGate) synth |= XINPUT_GAMEPAD_DPAD_UP;
-        if (ly_lo && navGate) synth |= XINPUT_GAMEPAD_DPAD_DOWN;
-        const WORD pressed = synth & ~prev;
-        prev = b;
+        const WORD pressed = LuiMenuPressed(menuInput);
 
         if (txt != kTxtNone) {
             bool changed = false;
@@ -4393,10 +4392,10 @@ static void LauncherMods(const GhTitle& title)
             int ns = s + d;
             if (ns > n - 1) ns = n - 1;
             if (ns < 0) ns = 0;
-            if (ns != s) { s = ns; lastNav = now; }
+            s = ns;
         };
-        if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) jump(-1);
-        if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate)) jump(+1);
+        if (pressed & XINPUT_GAMEPAD_DPAD_UP) jump(-1);
+        if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) jump(+1);
         const bool editing = tab == kSettings && cfgOpen >= 0 && n > 0;
         if ((pressed & XINPUT_GAMEPAD_DPAD_LEFT) && !editing) jump(-5);
         if ((pressed & XINPUT_GAMEPAD_DPAD_RIGHT) && !editing) jump(+5);
@@ -6092,8 +6091,7 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
     int nfit = 1, scroll = 0;
     bool placed = false;
     int n = (int)lines.size();
-    WORD prev = 0xFFFF;
-    DWORD lastNav = 0;
+    ghinput::MenuController menuInput;
 
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
     const bool reportable = displayedSession && ghcollect::Reportable(*displayedSession);
@@ -6155,37 +6153,23 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
             if (d > beat->worst.load()) beat->worst = d;
             beat->t = nb;
         }
-        if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-        PollGamepadOnUi();
-        PollSyntheticPad();
-        WORD b, ly_hi = 0, ly_lo = 0;
-        { std::lock_guard<std::mutex> lk(g_padMutex);
-          b = g_padState.wButtons;
-          if (g_padState.sThumbLY >  16000) ly_hi = 1;
-          if (g_padState.sThumbLY < -16000) ly_lo = 1; }
-        DWORD now = GetTickCount();
-        bool navGate = (now - lastNav) > 120;
-        WORD synth = b;
-        if (ly_hi && navGate) synth |= XINPUT_GAMEPAD_DPAD_UP;
-        if (ly_lo && navGate) synth |= XINPUT_GAMEPAD_DPAD_DOWN;
-        WORD pressed = synth & ~prev;
-        prev = b;
+        const WORD pressed = LuiMenuPressed(menuInput);
         if ((pressed & XINPUT_GAMEPAD_BACK) && LuiDiagnosticsAvailable()) {
             LauncherDiagnostics(&beat->t);
-            prev = 0xFFFF;
+            menuInput.Reset();
             continue;
         }
-        if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) {
-            if (scroll > 0) { scroll--; lastNav = now; }
+        if (pressed & XINPUT_GAMEPAD_DPAD_UP) {
+            if (scroll > 0) --scroll;
         }
-        if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate)) {
+        if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) {
             int maxs = (n > nfit) ? n - nfit : 0;
-            if (scroll < maxs) { scroll++; lastNav = now; }
+            if (scroll < maxs) ++scroll;
         }
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
         if (pressed & XINPUT_GAMEPAD_Y) {
             LuiShowPrivateReport(&beat->t);
-            prev = 0xffff;
+            menuInput.Reset();
             continue;
         }
 #endif

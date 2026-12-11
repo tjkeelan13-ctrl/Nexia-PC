@@ -18,6 +18,7 @@ static_assert(ghinput::DpadUp == XINPUT_GAMEPAD_DPAD_UP &&
               ghinput::DpadDown == XINPUT_GAMEPAD_DPAD_DOWN &&
               ghinput::DpadLeft == XINPUT_GAMEPAD_DPAD_LEFT &&
               ghinput::DpadRight == XINPUT_GAMEPAD_DPAD_RIGHT &&
+              ghinput::LB == XINPUT_GAMEPAD_LEFT_SHOULDER && ghinput::RB == XINPUT_GAMEPAD_RIGHT_SHOULDER &&
               ghinput::A == XINPUT_GAMEPAD_A && ghinput::B == XINPUT_GAMEPAD_B &&
               ghinput::X == XINPUT_GAMEPAD_X && ghinput::Y == XINPUT_GAMEPAD_Y);
 

@@ -3,7 +3,7 @@
 
 #include "gh_json.h"
 
-#include <array>
+#include <cstdlib>
 #include <cstdint>
 #include <string_view>
 
@@ -27,11 +27,12 @@ inline std::wstring ProfileFileName(ProfileScope scope)
 // The Windows adapter checks these values against its XInput constants.
 enum Button : uint16_t {
     DpadUp = 0x0001, DpadDown = 0x0002, DpadLeft = 0x0004, DpadRight = 0x0008,
+    LB = 0x0100, RB = 0x0200,
     A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000,
 };
 
 enum Action : uint8_t {
-    Up = 1, Down = 2, Left = 4, Right = 8, Open = 16, Back = 32,
+    Up = 1, Down = 2, Left = 4, Right = 8, Open = 16, Back = 32, PreviousTab = 64, NextTab = 128,
 };
 
 struct MenuBindings {
@@ -89,66 +90,92 @@ public:
 
     uint8_t Poll(PadSample sample, const MenuBindings& bindings, uint32_t now)
     {
+        return Actions(PollButtons(sample, bindings, now));
+    }
+
+    static uint8_t Actions(uint16_t buttons)
+    {
+        uint8_t actions = buttons & Directions;
+        if (buttons & A) actions |= Open;
+        if (buttons & B) actions |= Back;
+        if (buttons & LB) actions |= PreviousTab;
+        if (buttons & RB) actions |= NextTab;
+        return actions;
+    }
+
+    // Raw XInput button positions allow existing screens to retain their
+    // contextual X/Y/View/Menu shortcuts. Only navigation directions repeat.
+    uint16_t PollButtons(PadSample sample, const MenuBindings& bindings, uint32_t now)
+    {
         if (!sample.connected) {
             Reset();
             return 0;
         }
-        uint8_t active = CurrentActions(sample, bindings);
+
+        const uint16_t raw = sample.buttons;
         if (!sampled) {
             sampled = true;
-            blocked = active;
+            blocked = raw;
+            blockedStick = StickDirection(sample) != 0;
         }
-        blocked &= active;
-        active &= uint8_t(~blocked);
-        uint8_t pulse = active & uint8_t(~held);
-
-        constexpr std::array<Action, 4> directions{Up, Down, Left, Right};
-        for (size_t i = 0; i < directions.size(); ++i) {
-            const auto action = directions[i];
-            if (!(active & action)) continue;
-            auto& repeat = navigation[i];
-            if (pulse & action) {
-                repeat = {now, 320};
-            } else if (now - repeat.lastPulse >= repeat.delay) {
-                pulse |= action;
-                repeat = {now, 140};
-            }
+        blocked &= raw;
+        uint16_t active = raw & ~blocked;
+        const uint16_t digital = active & Directions;
+        active &= ~Directions;
+        stick = StickDirection(sample);
+        if (!stick) blockedStick = false;
+        // The physical D-pad always wins, including when its opposing inputs
+        // cancel. A secondary axis must never move a second tile in one poll.
+        uint16_t direction = digital ? DigitalDirection(digital) : 0;
+        if (!(raw & Directions) && bindings.stickNavigation && !blockedStick)
+            direction = stick;
+        if (active & bindings.openAlternate) active = (active & ~bindings.openAlternate) | A;
+        if (active & bindings.backAlternate) active = (active & ~bindings.backAlternate) | B;
+        active |= direction;
+        uint16_t pulse = active & ~held;
+        if (direction && !(held & direction)) {
+            lastStep = now;
+            delay = 320;
+        } else if (direction && now - lastStep >= delay) {
+            pulse |= direction;
+            lastStep = now;
+            delay = 140;
         }
         held = active;
-        return pulse;
+        if ((active & (LB | RB)) == (LB | RB)) pulse &= ~(LB | RB);
+        // Simultaneously cancelling a dialog must not confirm its selection.
+        return (pulse & B) ? uint16_t(B) : pulse;
     }
 
 private:
-    struct Repeat {
-        uint32_t lastPulse = 0;
-        uint32_t delay = 0;
-    };
-    std::array<Repeat, 4> navigation{};
-    uint8_t held = 0;
-    uint8_t blocked = 0;
-    bool sampled = false;
+    static constexpr uint16_t Directions = DpadUp | DpadDown | DpadLeft | DpadRight;
+    uint16_t held = 0, blocked = 0, stick = 0;
+    uint32_t lastStep = 0, delay = 0;
+    bool sampled = false, blockedStick = false;
 
-    static uint8_t CurrentActions(PadSample sample, const MenuBindings& bindings)
+    uint16_t DigitalDirection(uint16_t bits) const
     {
-        const auto buttons = sample.buttons;
-        uint8_t actions = 0;
-        if (buttons & (DpadUp | DpadDown)) {
-            if (!(buttons & DpadDown)) actions |= Up;
-            if (!(buttons & DpadUp)) actions |= Down;
-        } else if (bindings.stickNavigation) {
-            if (sample.leftY > 16000) actions |= Up;
-            if (sample.leftY < -16000) actions |= Down;
-        }
-        if (buttons & (DpadLeft | DpadRight)) {
-            if (!(buttons & DpadRight)) actions |= Left;
-            if (!(buttons & DpadLeft)) actions |= Right;
-        } else if (bindings.stickNavigation) {
-            if (sample.leftX < -16000) actions |= Left;
-            if (sample.leftX > 16000) actions |= Right;
-        }
-        if (buttons & (A | bindings.openAlternate)) actions |= Open;
-        if (buttons & (B | bindings.backAlternate)) actions |= Back;
-        return actions;
+        if ((bits & (DpadUp | DpadDown)) == (DpadUp | DpadDown))
+            bits &= ~(DpadUp | DpadDown);
+        if ((bits & (DpadLeft | DpadRight)) == (DpadLeft | DpadRight))
+            bits &= ~(DpadLeft | DpadRight);
+        if (const uint16_t current = bits & held & Directions) return current;
+        return (bits & (DpadUp | DpadDown)) ? (bits & (DpadUp | DpadDown)) : bits;
+    }
+
+    uint16_t StickDirection(PadSample sample) const
+    {
+        // Hysteresis around neutral and the diagonal prevents repeated focus
+        // changes when the player holds a thumb at either threshold.
+        constexpr int engage = 14000, release = 10000, switchMargin = 2500;
+        const int x = sample.leftX, y = sample.leftY;
+        const int ax = std::abs(x), ay = std::abs(y);
+        const uint16_t horizontal = x < 0 ? DpadLeft : DpadRight;
+        const uint16_t vertical = y < 0 ? DpadDown : DpadUp;
+        if (stick == horizontal && ax >= release && ay <= ax + switchMargin) return horizontal;
+        if (stick == vertical && ay >= release && ax <= ay + switchMargin) return vertical;
+        if (ax < engage && ay < engage) return 0;
+        return ay >= ax ? vertical : horizontal;
     }
 };
 
