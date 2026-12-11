@@ -215,6 +215,7 @@ struct LauncherItem {
     std::wstring sub;        // source hint shown dim (e.g. "installed", "USB", "configured")
     uint32_t     app = 0;    // title id (Steam appid): SteamAppId env, input profiles, downloads
     std::wstring updateBranch; // prior install needs a verified switch to this Steam branch
+    bool         localSteamMedia = false; // managed install with a file-backed Steam ID and an executable
     bool         incomplete = false;  // gh_install.txt complete=0, or <64-byte PE
     enum Kind : uint8_t { kLaunch, kPlaceholder, kAcquire } kind = kLaunch;
     const char*  source = "";               // id of the LibrarySource that made the row
@@ -460,10 +461,11 @@ static bool LuiInit()
     // disk while the process runs on. Beside gh_games, never inside it: that
     // tree is mapped into the guest's VFS and this is ours. LocalState is the
     // fallback, with a cap small enough to be harmless there.
-    if (!ghart::Init(std::wstring(kDevRoot) + L"gh_art\\", ghart::kDiskCapDev,
-                     [](const std::string& s){ Diag("ART " + s); }))
-        ghart::Init(std::wstring(kLocalState) + L"gh_art\\", ghart::kDiskCapLocal,
-                    [](const std::string& s){ Diag("ART " + s); });
+    const auto devArt = std::wstring(kDevRoot) + L"gh_art\\";
+    const auto localArt = std::wstring(kLocalState) + L"gh_art\\";
+    auto artLog = [](const std::string& s){ Diag("ART " + s); };
+    if (!ghart::Init(devArt,localArt,ghart::kDiskCapDev,artLog))
+        ghart::Init(localArt,devArt,ghart::kDiskCapLocal,artLog);
 
     g_lui.ready = true;
     OverlayBakePanels();
@@ -584,12 +586,16 @@ static DWORD LuiFileSize(const std::wstring& path)
 // installed row by app id (LuiAddonCollect), so an id-less row never receives an
 // `acq` source, and the resume branch then reports "no library source can repair".
 // The one row that needs repairing was the only one that could not ask for it.
-static uint32_t LuiReadAppIdFile(const std::wstring& dir)
+static uint32_t LuiReadAppIdFile(const std::wstring& dir, bool* fromSteamIdFile = nullptr)
 {
+    if (fromSteamIdFile) *fromSteamIdFile = false;
     std::vector<uint8_t> b;
     if (ReadWholeFile(dir + L"steam_appid.txt", b, true) && !b.empty()) {
         std::string s(b.begin(), b.end());
-        if (uint32_t a = (uint32_t)strtoul(s.c_str(), nullptr, 10)) return a;
+        if (uint32_t a = (uint32_t)strtoul(s.c_str(), nullptr, 10)) {
+            if (fromSteamIdFile) *fromSteamIdFile = ghart::SteamPublicAppId(s) == a;
+            return a;
+        }
     }
     b.clear();
     if (ReadWholeFile(dir + L"gh_install.txt", b, true) && !b.empty()) {
@@ -1706,7 +1712,8 @@ static void LuiSrcInstalledScan(std::vector<LauncherItem>& out, const std::wstri
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
         std::wstring sub = fd.cFileName;
         if (sub == L"." || sub == L"..") continue;
-        uint32_t app = LuiReadAppIdFile(gameDir + sub + L"\\");
+        bool fromSteamIdFile = false;
+        uint32_t app = LuiReadAppIdFile(gameDir + sub + L"\\", &fromSteamIdFile);
         if (app) {
             bool dup = false;
             for (auto& it : out) if (it.app == app) { dup = true; break; }
@@ -1736,6 +1743,7 @@ static void LuiSrcInstalledScan(std::vector<LauncherItem>& out, const std::wstri
             wchar_t fb[48]; swprintf(fb, 48, L"Unnamed game %u", app); it.display = fb;
         }
         DWORD gsz = LuiFileSize(it.guest);
+        it.localSteamMedia = app && gsz >= 64 && (fromSteamIdFile || install == ghdl::InstallState::Complete);
         if (gsz < 64 && !trackBranch && (!app || install == ghdl::InstallState::Missing)) continue;    // Empty or abandoned folders are not games.
         if (updateBranch) {
             it.sub = L"branch update";
@@ -3104,14 +3112,22 @@ static std::vector<LauncherItem> LuiEnumerate()
     // ends and CoreApplication::Exit() closes the whole app (looked like "pressing A on the
     // launch button closes the launcher"). The picker supports an empty library.
 
-    // Hand the art layer the ownership set this enumeration established. Before
-    // this call it has none, so nothing has been fetched; after it, only these.
-    ghart::Allow(g_luiArtOwned);
-    // ...and then fetch all of them, rather than waiting for each one to be
-    // scrolled into view. Same list, so this adds no title the line above did
-    // not already permit; it only stops the fetch being tied to what happens to
-    // be on screen. Disk only -- the in-memory budget is unchanged.
-    ghart::Prefetch(g_luiArtOwned);
+    // Signed-in ownership and an actual managed Steam installation both identify
+    // public media. This scope is independent of game, runtime or download access.
+    std::vector<std::pair<uint32_t,uint32_t>> installed;
+    for (const auto& it : out)
+        if (it.localSteamMedia && !std::strcmp(it.source, "installed")) installed.emplace_back(it.lastPlayed,it.app);
+    std::stable_sort(installed.begin(), installed.end(), [](const auto& a, const auto& b) {
+        return a.first > b.first;
+    });
+    std::vector<uint32_t> local;
+    for (const auto& entry : installed) local.push_back(entry.second);
+    ghart::Allow(g_luiArtOwned,local);
+    const auto order = ghart::PrefetchOrder(g_luiArtOwned,local,ghart::kPrefetchMax);
+    ghart::Prefetch(order);
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    ghstore::Prefetch(order);
+#endif
     return out;
 }
 

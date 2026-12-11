@@ -1,33 +1,10 @@
 // gh_art.h -- Steam key art: fetch it once, keep it inside a budget, hand the
 // UI a D2D bitmap.
 //
-// THE RULE THIS FILE EXISTS TO ENFORCE
-// ------------------------------------
-// Game art lives in the launcher only, and only art downloaded through Steam:
-// Steam's own store CDN, by app id, for a title the signed-in account owns.
-// Never a substitute service, never a scrape, never a picture that ships with
-// the app, the corpus, a theme or a package. If Steam has no asset for a title,
-// the title has no art and the typographic plate is drawn instead -- the
-// fallback is never another picture.
-//
-// So the app id alone is not enough to ask for a fetch: Allow() is handed the
-// set of app ids the library actually reported for the signed-in account, and
-// anything else is answered "absent" without a request ever leaving the
-// console. That keeps the rule in the one place it cannot be bypassed by a page
-// that happens to know an app id.
-//
-// WHY A WORKER THREAD AND A THREE-STATE LADDER
-// --------------------------------------------
-// The expensive part of a wall of covers is not the GET, it is everything that
-// must NOT happen on the UI thread: a TLS handshake, a 90 KB download and a
-// JPEG decode, eighteen times, before the first frame. So:
-//
-//   UI thread            worker thread
-//   ---------            -------------
-//   Provide() ->  queue  ->  disk cache hit, else HTTPS GET + write to cache
-//                            -> WIC decode, scaled down, to BGRA pixels
-//   Provide() <- pixels  <-
-//   CreateBitmap (cheap), free the pixels, draw
+// Download public Steam assets on the console for a current library row or a
+// managed installation with an on-disk Steam ID and an executable. No account
+// or personal information is sent to the CDN. Art is never packaged with the app.
+// Disk reads and WIC decoding continue while a separate worker waits on HTTPS.
 //
 // A std::thread in a packaged app comes up MTA (see the UCRT/_beginthreadex
 // note in the project log), which is what makes WIC usable off the UI thread at
@@ -58,12 +35,14 @@
 #include <wincodec.h>
 #include <atomic>
 #include <condition_variable>
+#include <chrono>
 #include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "gh_art_cache.h"
 #include "gh_repo.h"   // ghrepo::HttpGet / ReadFileAll / Widen -- the loader's own WinHTTP path
 #include "gh_ui.h"     // GhCom, g_ghUi, GH_ART_COVER / GH_ART_HERO
 
@@ -105,14 +84,6 @@ inline const char* AssetName(int kind)
     return kind == GH_ART_HERO ? "library_hero.jpg" : "library_600x900.jpg";
 }
 
-// The same two assets, under the names the store API files them by. The API
-// gives the extension as part of the filename, so .png cases come out right
-// without us knowing which they are.
-inline const char* AssetKey(int kind)
-{
-    return kind == GH_ART_HERO ? "library_hero" : "library_capsule";
-}
-
 // What we decode to, NOT what Steam sends. A capsule is 600x900 and is drawn
 // about 240 wide on the wall and 250 wide on the title screen; decoding it at
 // 600 wide would cost 2.1 MB of video memory per title to throw five sixths of
@@ -126,7 +97,7 @@ inline int TargetW(int kind){ return kind == GH_ART_HERO ? kHeroW : kCoverW; }
 // Caps. The disk figure is the caller's (see the budget note above); these are
 // how many decoded bitmaps may be live at once -- a cover at 360x540 is 777 KB,
 // a hero at 1536x496 is 3.0 MB.
-constexpr uint64_t kDiskCapDev     = 48ull * 1024 * 1024;   // D:\DevelopmentFiles: no quota
+constexpr uint64_t kDiskCapDev     = 128ull * 1024 * 1024;   // D:\DevelopmentFiles: no quota
 constexpr uint64_t kDiskCapLocal   =  6ull * 1024 * 1024;   // LocalState: a shared 3.0 GB volume
 constexpr int      kMaxCovers      = 44;
 constexpr int      kMaxHeroes      = 3;
@@ -148,9 +119,7 @@ constexpr int      kWarmMax         = 64;
 // (which is most frames while reading the shelf) gets through a row in six
 // frames. Worst case the two budgets together are four uploads in a frame.
 constexpr int      kPromotePerFrame = 2;
-// The prefetch list is the whole owned library, not a screenful, so it gets a
-// bound of its own: 171 titles today, and a number big enough that growing the
-// library does not quietly truncate it.
+// Bound each background pass. A visible title outside this limit still loads on demand.
 constexpr int      kPrefetchMax    = 512;
 constexpr uint64_t kMaxFetchBytes  = 6ull * 1024 * 1024;   // a capsule is ~90 KB; a hero ~400 KB
 // A title Steam has no asset for is remembered, so the console does not ask
@@ -172,11 +141,12 @@ struct Item {
     GhCom<ID2D1Bitmap>   bmp;            // UI thread only
     std::vector<uint8_t> px;             // BGRA, worker -> UI thread
     uint32_t             w = 0, h = 0;
+    uint64_t             retryAt = 0;    // nonzero only for a transient failure
     uint64_t             used = 0;       // frame number of the last draw (LRU)
 };
 
 struct Ctx {
-    std::wstring dir;                         // where the fetched JPEGs live
+    std::wstring dir, alternate;              // writable cache and previous storage location
     uint64_t     diskCap = kDiskCapLocal;     // the smaller default: safe anywhere
     void (*log)(const std::string&) = nullptr;
 
@@ -188,23 +158,25 @@ struct Ctx {
     // drawn ones, but drained only when `queue` is empty, so a tile the user is
     // looking at is never behind one they might scroll to. See Warm().
     std::deque<std::pair<uint32_t, int>> warm;
-    std::vector<uint32_t>   allowed;          // app ids the library reported
+    LibraryAccess           access;
+    std::deque<std::pair<uint32_t,int>> fetch; // visible disk misses get network priority
+    uint64_t retryNetworkAt = 0;
+    std::condition_variable fetchCv;
     bool                    allowAll = false; // only the preview harness sets this
     // Covers to put on disk whether or not anything is drawing them, in the
     // order the library reported -- which is the order the wall is in. Drained
     // only when `queue` is empty, so a tile on screen is never behind a
     // prefetch. See Prefetch() for why this is separate from `queue`.
-    std::deque<uint32_t>    prefetch;
+    std::deque<std::pair<uint32_t,int>> prefetch;
+    std::vector<uint32_t> previousOrder;
 
-    std::thread      worker;
+    std::thread      worker, network;
     std::atomic<bool> stop{false};
     std::atomic<bool> running{false};
     uint64_t         frame = 0;
     int              decodedThisFrame = 0;
     std::atomic<int> fetched{0}, missing{0}, failed{0};
-    // Of `fetched`, how many only existed behind the store API's hashed path.
     std::atomic<int> resolved{0};
-    int              saidFetched = -1, saidMissing = -1, saidFailed = -1;  // worker thread only
     // FRAMES in which a cover was drawn as a typographic plate while its art
     // was still on its way -- one cover plated for ten frames counts ten. This
     // is the number the warming exists to hold still: it climbs once as a page
@@ -256,7 +228,7 @@ inline bool FileAgeDays(const std::wstring& p, uint64_t* days)
 // Returns how many files it deleted, which the prefetch below reads: a prune
 // during a prefetch means the cache is too small for the library, and carrying
 // on would delete the covers the same pass just wrote.
-inline int PruneDisk()
+inline int PruneDisk(uint64_t incoming = 0, bool evict = true)
 {
     struct F { std::wstring name; uint64_t bytes; uint64_t when; };
     std::vector<F> f;
@@ -273,7 +245,8 @@ inline int PruneDisk()
         total += sz.QuadPart;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
-    if (total <= g_art.diskCap) return 0;
+    if (incoming <= g_art.diskCap && total <= g_art.diskCap - incoming) return 0;
+    if (!evict) return -1;
 
     for (size_t i = 1; i < f.size(); ++i)          // insertion sort, oldest first
         for (size_t j = i; j > 0 && f[j - 1].when > f[j].when; --j) std::swap(f[j - 1], f[j]);
@@ -364,9 +337,12 @@ inline Item* Find(uint32_t app, int kind)        // caller holds the lock
 
 inline bool Allowed(uint32_t app)                // caller holds the lock
 {
-    if (g_art.allowAll) return true;
-    for (uint32_t a : g_art.allowed) if (a == app) return true;
-    return false;
+    return g_art.allowAll || g_art.access.Fetch(app);
+}
+
+inline bool Readable(uint32_t app)                 // caller holds the lock
+{
+    return Allowed(app);
 }
 
 // ---------------------------------------------------------------------------
@@ -399,7 +375,7 @@ inline std::string UrlEncode(const std::string& in)
 // bytes land in the disk cache and neither path is walked again. GetItems does
 // take a batch of ids, and if this ever runs at a size where that matters, the
 // place to batch it is the prefetch queue, not here.
-inline std::string ResolveAssetUrl(uint32_t app, int kind)
+inline std::string ResolveAssetUrl(uint32_t app, int kind, bool& absent)
 {
     const std::string body =
         "{\"ids\":[{\"appid\":" + std::to_string(app) + "}],"
@@ -412,26 +388,9 @@ inline std::string ResolveAssetUrl(uint32_t app, int kind)
                          &b, nullptr, nullptr, &got, why) || b.size() < 16)
         return {};
 
-    ghjson::Value j;
-    std::string err;
-    if (!ghjson::Parse((const char*)b.data(), b.size(), j, err)) return {};
-    const ghjson::Value* r  = j.get("response");            if (!r)  return {};
-    const ghjson::Value* si = r->get("store_items");
-    if (!si || !si->isArr() || si->arr.empty()) return {};
-    const ghjson::Value* as = si->arr[0].get("assets");     if (!as) return {};
-    const ghjson::Value* fm = as->get("asset_url_format");
-    const ghjson::Value* nm = as->get(AssetKey(kind));
-    if (!fm || !fm->isStr() || !nm || !nm->isStr() || nm->s.empty()) return {};
-
-    // asset_url_format is "steam/apps/<id>/${FILENAME}?t=<stamp>" and the asset
-    // name is "<hash>/<file>". The stamp is Steam's own cache buster: keep it,
-    // so a title that changes its capsule is not served the old one forever.
-    const std::string tok = "${FILENAME}";
-    std::string path = fm->s;
-    const size_t at = path.find(tok);
-    if (at == std::string::npos) return {};
-    path.replace(at, tok.size(), nm->s);
-    return std::string(kAssetHost) + path;
+    const auto path = StoreAssetPath(app,
+        std::string_view(reinterpret_cast<const char*>(b.data()),b.size()), kind == GH_ART_HERO, absent);
+    return path.empty() ? std::string{} : std::string(kAssetHost) + path;
 }
 
 // Fetch one asset: the flat path, then the hashed one, then give up.
@@ -452,231 +411,195 @@ inline bool FetchAsset(uint32_t app, int kind, std::vector<uint8_t>& bytes,
         return true;
 
     // Not a 4xx: the network, not the asset. Do not spend a second request on it.
-    if (why.compare(0, 6, "HTTP 4") != 0) return false;
+    if (!MissingAsset(why)) return false;
 
-    const std::string url = ResolveAssetUrl(app, kind);
-    if (url.empty()) { absent = true; return false; }
-
-    bytes.clear();
-    if (ghrepo::HttpGet(url, kMaxFetchBytes, &bytes, nullptr, nullptr, &got, why) &&
-        bytes.size() > 64) {
-        g_art.resolved.fetch_add(1);
-        return true;
+    const std::string url = ResolveAssetUrl(app, kind, absent);
+    if (!url.empty()) {
+        bytes.clear();
+        if (ghrepo::HttpGet(url, kMaxFetchBytes, &bytes, nullptr, nullptr, &got, why) && bytes.size() > 64) {
+            ++g_art.resolved;
+            return true;
+        }
+        absent = MissingAsset(why);
     }
-    absent = (why.compare(0, 6, "HTTP 4") == 0);
+    if (kind == GH_ART_HERO) {
+        // A valid public wide header is a useful banner for older games.
+        const auto header = std::string(kHost) + std::to_string(app) + "/header.jpg";
+        bytes.clear();
+        if (ghrepo::HttpGet(header, kMaxFetchBytes, &bytes, nullptr, nullptr, &got, why) && bytes.size() > 64)
+            return true;
+        absent = absent && MissingAsset(why);
+    }
     return false;
 }
 
-inline void WorkerOne(uint32_t app, int kind)
+using Asset = std::pair<uint32_t,int>;
+constexpr uint64_t kRetryMs = 30000;
+
+inline void FinishUnavailable(Asset asset, bool temporary)
 {
-    const std::wstring path = CachePath(app, kind);
-    std::vector<uint8_t> bytes;
-    bool fromDisk = ghrepo::ReadFileAll(path, bytes, kMaxFetchBytes) && bytes.size() > 64;
-
-    if (!fromDisk) {
-        // Remembered absence, while it is still fresh.
-        uint64_t days = 0;
-        if (FileAgeDays(AbsentPath(app, kind), &days) && days < kAbsentDays) {
-            std::lock_guard<std::mutex> lk(g_art.mu);
-            if (Item* it = Find(app, kind)) it->state = kAbsent;
-            return;
-        }
-        std::string why;
-        bool absent = false;
-        // The flat path, then the hashed one. "Steam has no such asset" and
-        // "the console could not reach Steam" are NOT the same answer, and
-        // treating them the same was a bug: a dropped Wi-Fi association wrote
-        // absent markers and blanked a wall for fourteen days.
-        const bool ok = FetchAsset(app, kind, bytes, absent, why);
-        if (!ok) {
-            if (absent) {
-                // A miss is normal (not every title has a capsule) and is not an
-                // error worth a line per title: count them and say so once.
-                g_art.missing.fetch_add(1);
-                HANDLE h = CreateFileW(AbsentPath(app, kind).c_str(), GENERIC_WRITE, 0, nullptr,
-                                       CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-            } else {
-                // A failure IS worth a line, but only the first one: the reason
-                // is the same for all 171 titles when the network is the cause.
-                if (g_art.failed.fetch_add(1) == 0)
-                    Log("fetch failed (app " + std::to_string(app) + "): " + why);
-            }
-            std::lock_guard<std::mutex> lk(g_art.mu);
-            if (Item* it = Find(app, kind)) it->state = kAbsent;
-            return;
-        }
-        g_art.fetched.fetch_add(1);
-        HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                               FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h != INVALID_HANDLE_VALUE) {
-            DWORD w = 0;
-            WriteFile(h, bytes.data(), (DWORD)bytes.size(), &w, nullptr);
-            CloseHandle(h);
-            DeleteFileW(AbsentPath(app, kind).c_str());
-            PruneDisk();
-        }
+    std::lock_guard lock(g_art.mu);
+    if (auto* it = Find(asset.first, asset.second); it && it->state == kQueued) {
+        it->state = kAbsent;
+        it->retryAt = temporary ? GetTickCount64() + kRetryMs : 0;
     }
+}
 
-    std::vector<uint8_t> px; uint32_t w = 0, h = 0;
-    if (!DecodeToPixels(bytes, TargetW(kind), px, w, h)) {
-        g_art.failed.fetch_add(1);
-        // A file that will not decode is worse than no file: delete it, so the
-        // next launch fetches again rather than reading the same bad bytes.
-        if (fromDisk) DeleteFileW(path.c_str());
-        std::lock_guard<std::mutex> lk(g_art.mu);
-        if (Item* it = Find(app, kind)) it->state = kAbsent;
-        return;
-    }
+inline bool DecodeAsset(const std::vector<uint8_t>& bytes, int kind,
+                        std::vector<uint8_t>& pixels, uint32_t& w, uint32_t& h)
+{
+    return DecodeToPixels(bytes, TargetW(kind), pixels, w, h, 8ull * 1024 * 1024);
+}
 
-    std::lock_guard<std::mutex> lk(g_art.mu);
-    if (Item* it = Find(app, kind)) {
-        it->px = std::move(px);
+inline void PublishPixels(Asset asset, std::vector<uint8_t> pixels, uint32_t w, uint32_t h)
+{
+    std::lock_guard lock(g_art.mu);
+    if (!Readable(asset.first)) return;
+    if (auto* it = Find(asset.first, asset.second); it && it->state == kQueued) {
         it->w = w; it->h = h;
+        it->px = std::move(pixels);
         it->state = kPixels;
     }
 }
 
-// ---------------------------------------------------------------------------
-// The prefetch (worker thread)
-// ---------------------------------------------------------------------------
-// One title's cover, and only as far as the disk.
-//
-// Deliberately NOT WorkerOne: this neither decodes nor creates an Item. The
-// whole library decoded at 360x540 would be 133 MB of pixel buffers with
-// nothing to consume them -- Provide() turns pixels into a bitmap only for rows
-// a layout is actually drawing, two a frame, and holds 44 of them at most. The
-// point of the prefetch is that the BYTES are local, so that when a row does
-// come on screen its fetch is a file read instead of a round trip to Steam.
-//
-// Everything that decides WHICH titles may be fetched has already happened:
-// Prefetch() is handed the list the library reported, which is the same list
-// Allowed() checks against.
-inline void StopPrefetch(const char* why)
+// Disk and network use separate workers. An unreachable Steam CDN must never
+// block reading the next already-local picture behind a DNS or HTTP timeout.
+inline void LoadLocal(Asset asset, bool visible)
 {
-    size_t left = 0;
-    {
-        std::lock_guard<std::mutex> lk(g_art.mu);
-        left = g_art.prefetch.size();
-        g_art.prefetch.clear();
-    }
-    if (left) Log(std::string(why) + ": prefetch stopped with " + std::to_string(left) +
-                  " title(s) left, which stay on demand");
-}
-
-inline void PrefetchOne(uint32_t app)
-{
-    const int kind = GH_ART_COVER;
-    // Already here, or a fresh "Steam has nothing for this one". Both are a
-    // file-attribute call and no network at all, which is what makes it safe to
-    // re-queue the whole library after every enumeration.
-    if (GetFileAttributesW(CachePath(app, kind).c_str()) != INVALID_FILE_ATTRIBUTES) return;
-    uint64_t days = 0;
-    if (FileAgeDays(AbsentPath(app, kind), &days) && days < kAbsentDays) return;
-
-    std::string why;
-    std::vector<uint8_t> bytes;
-    bool absent = false;
-    if (!FetchAsset(app, kind, bytes, absent, why)) {
-        if (absent) {
-            // A miss is normal and permanent-ish: remember it exactly as the
-            // on-demand path does, so neither path asks again for 14 days.
-            g_art.missing.fetch_add(1);
-            HANDLE h = CreateFileW(AbsentPath(app, kind).c_str(), GENERIC_WRITE, 0, nullptr,
-                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    const auto [app,kind] = asset;
+    std::vector<uint8_t> bytes, pixels;
+    uint32_t w = 0, h = 0;
+    const auto path = CachePath(app,kind);
+    for (const auto* dir : {&g_art.dir, &g_art.alternate}) {
+        if (dir->empty()) continue;
+        if (ghrepo::ReadFileAll(*dir + path.substr(g_art.dir.size()), bytes, kMaxFetchBytes) &&
+            DecodeAsset(bytes,kind,pixels,w,h)) {
+            PublishPixels(asset,std::move(pixels),w,h);
             return;
         }
-        // Not an absence -- the console could not reach Steam. One title
-        // failing this way means the rest will too, and a prefetch is a
-        // convenience: 171 doomed round trips on a dropped association would
-        // hold the worker for minutes and starve the tiles that ARE on screen.
-        if (g_art.failed.fetch_add(1) == 0)
-            Log("prefetch failed (app " + std::to_string(app) + "): " + why);
-        StopPrefetch("unreachable");
+    }
+    uint64_t days = 0;
+    if (FileAgeDays(AbsentPath(app,kind), &days) && days < kAbsentDays) {
+        FinishUnavailable(asset,false);
         return;
     }
-
-    HANDLE h = CreateFileW(CachePath(app, kind).c_str(), GENERIC_WRITE, 0, nullptr,
-                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return;
-    DWORD w = 0;
-    WriteFile(h, bytes.data(), (DWORD)bytes.size(), &w, nullptr);
-    CloseHandle(h);
-    DeleteFileW(AbsentPath(app, kind).c_str());
-    g_art.fetched.fetch_add(1);
-
-    // A prune here means the cache is smaller than the library, so the pass is
-    // now deleting its own head -- and the next launch would start the same
-    // treadmill. Stop instead, and let what is left be fetched on demand.
-    if (PruneDisk() > 0) StopPrefetch("cache full");
+    std::lock_guard lock(g_art.mu);
+    auto* it = Find(app,kind);
+    if (!it || it->state != kQueued) return;
+    if (!Allowed(app) || GetTickCount64() < g_art.retryNetworkAt ||
+        g_art.fetch.size() >= kQueueMax + kWarmMax) {
+        it->state = kAbsent;
+        it->retryAt = GetTickCount64() + kRetryMs;
+        return;
+    }
+    if (visible) g_art.fetch.push_back(asset);
+    else g_art.fetch.push_front(asset);
+    g_art.fetchCv.notify_one();
 }
 
 inline void WorkerLoop()
 {
     for (;;) {
-        uint32_t app = 0; int kind = 0; bool pre = false;
+        Asset asset;
+        bool visible;
         {
-            std::unique_lock<std::mutex> lk(g_art.mu);
-            g_art.cv.wait(lk, []{ return g_art.stop.load() || !g_art.queue.empty() ||
-                                         !g_art.warm.empty() || !g_art.prefetch.empty(); });
-            if (g_art.stop.load()) return;
-            if (!g_art.queue.empty()) {
-                // LIFO: the newest request is the one the user is looking at. A
-                // queue drained in order would spend its first second on the covers
-                // that scrolled off the top.
-                app = g_art.queue.back().first;
-                kind = g_art.queue.back().second;
-                g_art.queue.pop_back();
-            } else if (!g_art.warm.empty()) {
-                // Nothing on screen is waiting, so get ahead of the scroll.
-                // LIFO here too: the newest warm request is the margin beside
-                // where the user is NOW, and the oldest is beside where they
-                // were several rows ago.
-                app  = g_art.warm.back().first;
-                kind = g_art.warm.back().second;
-                g_art.warm.pop_back();
-            } else {
-                // Nothing is waiting to be drawn or scrolled to, so fill the
-                // disk cache.
-                // FIFO, because unlike the on-screen queue this list has no
-                // "most recent" end: it is the library in library order.
-                app = g_art.prefetch.front();
-                g_art.prefetch.pop_front();
-                pre = true;
-            }
+            std::unique_lock lock(g_art.mu);
+            g_art.cv.wait(lock, [] { return g_art.stop || !g_art.queue.empty() || !g_art.warm.empty(); });
+            if (g_art.stop) return;
+            visible = !g_art.queue.empty();
+            auto& queue = visible ? g_art.queue : g_art.warm;
+            asset = queue.back();
+            queue.pop_back();
+            if (!Readable(asset.first)) continue;
         }
-        if (pre) PrefetchOne(app);
-        else     WorkerOne(app, kind);
+        try { LoadLocal(asset,visible); }
+        catch (...) { FinishUnavailable(asset,true); }
+    }
+}
 
-        // Say once per drained queue what the wall is actually made of. Without
-        // this a plate on the TV has no explanation in the diag at all: nothing
-        // distinguished "Steam has no capsule for this title" from "the fetch
-        // failed", and the counters existed but were never printed.
-        bool drained = false;
-        size_t left = 0;
+template<class Fetch>
+inline void FetchOne(Asset asset, bool demanded, Fetch fetch)
+{
+    const auto [app,kind] = asset;
+    if (!demanded) {
+        WIN32_FILE_ATTRIBUTE_DATA fa{};
+        if (GetFileAttributesExW(CachePath(app,kind).c_str(), GetFileExInfoStandard, &fa) &&
+            !fa.nFileSizeHigh && fa.nFileSizeLow > 64 && fa.nFileSizeLow <= kMaxFetchBytes) return;
+        uint64_t days = 0;
+        if (FileAgeDays(AbsentPath(app,kind), &days) && days < kAbsentDays) return;
+    }
+    std::vector<uint8_t> bytes, pixels;
+    uint32_t w = 0, h = 0;
+    std::string why;
+    bool absent = false;
+    const bool fetched = fetch(app,kind,bytes,absent,why);
+    const bool decoded = fetched && DecodeAsset(bytes,kind,pixels,w,h);
+    {
+        std::lock_guard lock(g_art.mu);
+        if (!Allowed(app)) return;
+        if (!fetched && !absent) {
+            g_art.retryNetworkAt = GetTickCount64() + kRetryMs;
+            // The background pass resumes after backoff; local reads continue.
+        }
+    }
+    if (!decoded) {
+        if (absent) {
+            ghrepo::WriteFileAtomic(AbsentPath(app,kind), {});
+            ++g_art.missing;
+        } else {
+            if (g_art.failed.fetch_add(1) == 0) Log("art temporarily unavailable for app " + std::to_string(app));
+        }
+        if (demanded) FinishUnavailable(asset,!absent);
+        return;
+    }
+    // An interrupted transfer, bad payload, WIC failure or short write must
+    // leave the previous cache file intact. Only publish a complete image.
+    if (!demanded && PruneDisk(bytes.size(), false) < 0) {
+        // A library larger than the cache must never evict its first games just
+        // to prefetch its last. Only an on-screen request can displace old art.
+        std::lock_guard lock(g_art.mu);
+        g_art.prefetch.clear();
+        return;
+    }
+    const bool saved = ghrepo::WriteFileAtomic(CachePath(app,kind),
+        std::string(reinterpret_cast<const char*>(bytes.data()),bytes.size()));
+    if (saved) {
+        DeleteFileW(AbsentPath(app,kind).c_str());
+        if (demanded) PruneDisk();
+    }
+    ++g_art.fetched;
+    PublishPixels(asset,std::move(pixels),w,h);
+}
+
+inline void NetworkLoop()
+{
+    PruneDisk();
+    for (;;) {
+        Asset asset;
+        bool demanded;
         {
-            std::lock_guard<std::mutex> lk(g_art.mu);
-            drained = g_art.queue.empty();
-            left    = g_art.prefetch.size();
-        }
-        // The prefetch moves these counters on every title, and a line each
-        // would be 171 of them in a diag that has a size budget. Say it every
-        // 25th, and always on the last one.
-        if (drained && (left == 0 || (g_art.fetched.load() % 25) == 0)) {
-            const int f = g_art.fetched.load(), m = g_art.missing.load(),
-                      x = g_art.failed.load();
-            if (f != g_art.saidFetched || m != g_art.saidMissing || x != g_art.saidFailed) {
-                g_art.saidFetched = f; g_art.saidMissing = m; g_art.saidFailed = x;
-                const int rv = g_art.resolved.load();
-                Log("queue drained: " + std::to_string(f) + " fetched" +
-                    (rv ? (" (" + std::to_string(rv) + " via the store API)") : std::string()) +
-                    ", " + std::to_string(m) + " with no asset, " +
-                    std::to_string(x) + " failed" +
-                    (left ? (", " + std::to_string(left) + " still to prefetch")
-                          : std::string()));
+            std::unique_lock lock(g_art.mu);
+            g_art.fetchCv.wait(lock, [] { return g_art.stop || !g_art.fetch.empty() || !g_art.prefetch.empty(); });
+            if (g_art.stop) return;
+            const auto now = GetTickCount64();
+            if (now < g_art.retryNetworkAt) {
+                g_art.fetchCv.wait_for(lock, std::chrono::milliseconds(g_art.retryNetworkAt - now));
+                continue;
             }
+            demanded = !g_art.fetch.empty();
+            if (demanded) {
+                asset = g_art.fetch.back();
+                g_art.fetch.pop_back();
+                auto* it = Find(asset.first,asset.second);
+                if (!it || it->state != kQueued) continue;
+            } else {
+                asset = g_art.prefetch.front();
+                g_art.prefetch.pop_front();
+            }
+            if (!Allowed(asset.first)) continue;
         }
+        try { FetchOne(asset,demanded,FetchAsset); }
+        catch (...) { if (demanded) FinishUnavailable(asset,true); }
     }
 }
 
@@ -728,7 +651,7 @@ inline ID2D1Bitmap* MakeReady(Item* it, std::unique_lock<std::mutex>& lk)
     lk.lock();
     Item* again = Find(a, k);                 // the vector may have grown meanwhile
     if (!again) return nullptr;
-    if (FAILED(hr) || !bmp) { again->state = kAbsent; return nullptr; }
+    if (FAILED(hr) || !bmp) { again->state = kAbsent; again->retryAt = GetTickCount64() + kRetryMs; return nullptr; }
     again->bmp = bmp;
     again->state = kReady;
     again->used = g_art.frame;
@@ -809,14 +732,15 @@ inline ID2D1Bitmap* Provide(void* /*ctx*/, uint32_t app, int kind)
     if (kind < 0 || kind >= GH_ART_KINDS) return nullptr;
 
     std::unique_lock<std::mutex> lk(g_art.mu);
+    if (!Readable(app)) return nullptr;
     Item* it = Find(app, kind);
     if (!it) {
-        if (!Allowed(app)) return nullptr;        // not the signed-in account's: never fetched
         g_art.items.push_back(Item{});
         it = &g_art.items.back();
         it->app = app; it->kind = kind; it->state = kUnknown;
     }
     it->used = g_art.frame;
+    if (it->state == kAbsent && it->retryAt && GetTickCount64() >= it->retryAt) it->state = kUnknown;
 
     switch (it->state) {
     case kReady:
@@ -836,7 +760,6 @@ inline ID2D1Bitmap* Provide(void* /*ctx*/, uint32_t app, int kind)
     }
     case kUnknown:
     default:
-        if (!Allowed(app)) { it->state = kAbsent; return nullptr; }
         if ((int)g_art.queue.size() >= kQueueMax) {
             // The oldest request loses its place. Put it back to kUnknown as it
             // goes, or it would sit in kQueued for ever with nothing coming:
@@ -869,9 +792,9 @@ inline void Warm(void* /*ctx*/, uint32_t app, int kind)
     if (kind < 0 || kind >= GH_ART_KINDS) return;
 
     std::lock_guard<std::mutex> lk(g_art.mu);
+    if (!Readable(app)) return;
     Item* it = Find(app, kind);
     if (!it) {
-        if (!Allowed(app)) return;            // not the signed-in account's: never fetched
         g_art.items.push_back(Item{});
         it = &g_art.items.back();
         it->app = app; it->kind = kind; it->state = kUnknown;
@@ -882,7 +805,6 @@ inline void Warm(void* /*ctx*/, uint32_t app, int kind)
     it->used = g_art.frame;
     if (it->state != kUnknown) return;        // ready, queued, decoding, or absent
 
-    if (!Allowed(app)) { it->state = kAbsent; return; }
     if ((int)g_art.warm.size() >= kWarmMax) {
         // Oldest loses its place, exactly as in Provide: back to kUnknown as it
         // goes, or it would sit in kQueued for ever with nothing coming.
@@ -904,48 +826,35 @@ inline void Warm(void* /*ctx*/, uint32_t app, int kind)
 // `apps` is the app ids the library reported for the signed-in account. Called
 // again after every enumeration; a title that leaves the list keeps whatever is
 // already cached (it is still the same account's) but is not re-fetched.
-inline void Allow(const std::vector<uint32_t>& apps)
+inline void Allow(const std::vector<uint32_t>& apps, const std::vector<uint32_t>& local)
 {
     std::lock_guard<std::mutex> lk(g_art.mu);
-    g_art.allowed = apps;
+    LibraryAccess access{{apps.begin(),apps.end()}, {local.begin(),local.end()}};
+    if (g_art.access.owned == access.owned && g_art.access.local == access.local) return;
+    auto before = std::move(g_art.access);
+    g_art.access = std::move(access);
+    for (auto& item : g_art.items) {
+        if (!Readable(item.app)) { item.bmp.reset(); item.px.clear(); item.state = kUnknown; }
+        else if ((item.state == kAbsent && item.retryAt) ||
+                 (item.state == kQueued && before.Fetch(item.app) != Allowed(item.app))) item.state = kUnknown;
+    }
 }
 
-// Put every owned title's cover on disk, whether or not anything is drawing it.
-//
-// Provide() is demand-driven, and is only ever asked about the rows a layout is
-// DRAWING. That is right for memory -- 44 live bitmaps, not 171 -- but it meant
-// the BYTES were fetched at the moment a tile appeared, so scrolling the wall
-// showed a column of plates that filled in a beat later, and a title the user
-// never scrolled to had no art at all. Installed titles sort first, so what it
-// looked like from the sofa was "art only for the games that are installed".
-//
-// The disk is the right place to fix it and video memory is not: a capsule is
-// ~90 KB, so the whole library is ~17 MB against a 48 MB cap, while the same
-// library decoded would be 133 MB. So this fills the disk cache and stops
-// there; the in-memory LRU is untouched and still demand-driven.
-//
-// Called with the same list as Allow(), after every enumeration. Re-queueing a
-// title already on disk costs one file-attribute call and no network, which is
-// what makes calling it again cheap -- and is also how a title bought since the
-// last enumeration gets picked up.
-inline void Prefetch(const std::vector<uint32_t>& apps)
+// Lower-priority disk prefetch. A stable library enumeration should not
+// continually restart a bounded pass. Draw requests always take precedence.
+inline void Prefetch(const std::vector<uint32_t>& order)
 {
-    if (!g_art.running.load()) return;
-    size_t added = 0;
-    {
-        std::lock_guard<std::mutex> lk(g_art.mu);
-        for (uint32_t a : apps) {
-            if (!a) continue;
-            if ((int)g_art.prefetch.size() >= kPrefetchMax) break;
-            bool dup = false;
-            for (uint32_t q : g_art.prefetch) if (q == a) { dup = true; break; }
-            if (!dup) { g_art.prefetch.push_back(a); ++added; }
-        }
+    if (!g_art.running) return;
+    std::lock_guard lock(g_art.mu);
+    if (order == g_art.previousOrder) return;
+    g_art.previousOrder = order;
+    g_art.prefetch.clear();
+    for (uint32_t app : order) {
+        if (!Allowed(app)) continue;
+        g_art.prefetch.emplace_back(app,GH_ART_COVER);
+        g_art.prefetch.emplace_back(app,GH_ART_HERO);
     }
-    if (added) {
-        Log("prefetching " + std::to_string(added) + " cover(s) to disk");
-        g_art.cv.notify_one();
-    }
+    g_art.fetchCv.notify_one();
 }
 
 inline void AllowAll(bool on)                      // the preview harness only
@@ -966,7 +875,7 @@ inline void AllowAll(bool on)                      // the preview harness only
 // this decision concerns: delete the cache directory and the question is moot.
 inline void ForgetStaleAbsences()
 {
-    const std::wstring stamp = g_art.dir + L"absence.rule2";
+    const std::wstring stamp = g_art.dir + L"absence.rule3";
     if (GetFileAttributesW(stamp.c_str()) != INVALID_FILE_ATTRIBUTES) return;
 
     int gone = 0;
@@ -984,18 +893,19 @@ inline void ForgetStaleAbsences()
     if (t != INVALID_HANDLE_VALUE) CloseHandle(t);
     if (gone)
         Log("forgot " + std::to_string(gone) + " remembered absence(s): they were "
-            "recorded before the store API path existed");
+            "recorded before transient store errors were distinguished");
 }
 
 // `dir` is a directory for the cache, with its trailing separator; `diskCap` is
 // what it may occupy (kDiskCapDev on D:\DevelopmentFiles, kDiskCapLocal in
 // LocalState -- see the budget note at the top). Failing to make the directory
 // is not fatal to anything: art is simply off, and every title draws its plate.
-inline bool Init(const std::wstring& dir, uint64_t diskCap, void (*log)(const std::string&))
+inline bool Init(const std::wstring& dir, const std::wstring& alternate, uint64_t diskCap, void (*log)(const std::string&))
 {
     if (g_art.running.load()) return true;
     g_art.log = log;
     g_art.dir = dir;
+    g_art.alternate = alternate;
     g_art.diskCap = diskCap;
     {   // CreateDirectoryW wants the path without its trailing separator.
         std::wstring d = dir;
@@ -1007,11 +917,21 @@ inline bool Init(const std::wstring& dir, uint64_t diskCap, void (*log)(const st
             return false;
         }
     }
+    const auto probe = dir + L"writable." + std::to_wstring(GetCurrentProcessId());
+    if (!ghrepo::WriteFileAtomic(probe, {})) return false;
+    DeleteFileW(probe.c_str());
     ForgetStaleAbsences();
-    PruneDisk();
-    g_art.stop.store(false);
-    g_art.running.store(true);
-    g_art.worker = std::thread(&WorkerLoop);
+    g_art.stop = false;
+    try {
+        g_art.worker = std::thread(&WorkerLoop);
+        g_art.network = std::thread(&NetworkLoop);
+    } catch (...) {
+        g_art.stop = true;
+        g_art.cv.notify_all();
+        if (g_art.worker.joinable()) g_art.worker.join();
+        return false;
+    }
+    g_art.running = true;
     GhUiSetArtProvider(&Provide, nullptr);
     GhUiSetArtWarmer(&Warm, nullptr);
     Log("ready, cache cap " + std::to_string(diskCap / (1024 * 1024)) + " MB");
@@ -1023,6 +943,8 @@ inline void Shutdown()
     if (!g_art.running.load()) return;
     g_art.stop.store(true);
     g_art.cv.notify_all();
+    g_art.fetchCv.notify_all();
+    if (g_art.network.joinable()) g_art.network.join();
     if (g_art.worker.joinable()) g_art.worker.join();
     g_art.running.store(false);
     GhUiSetArtProvider(nullptr, nullptr);
@@ -1032,6 +954,10 @@ inline void Shutdown()
     g_art.queue.clear();
     g_art.warm.clear();
     g_art.prefetch.clear();
+    g_art.fetch.clear();
+    g_art.previousOrder.clear();
+    g_art.access = {};
+    g_art.retryNetworkAt = 0;
 }
 
 // One line for the diag, on demand: what the session actually fetched.
@@ -1051,8 +977,9 @@ inline std::string Stats()
     return "live=" + std::to_string(ready) + " pending=" + std::to_string(queued) +
            " prefetch=" + std::to_string(pre) +
            " none=" + std::to_string(absent) + " fetched=" + std::to_string(g_art.fetched.load()) +
+           " resolved=" + std::to_string(g_art.resolved.load()) +
            " miss=" + std::to_string(g_art.missing.load()) +
-           " baddecode=" + std::to_string(g_art.failed.load()) +
+           " failed=" + std::to_string(g_art.failed.load()) +
            " late=" + std::to_string(g_art.late.load());
 }
 

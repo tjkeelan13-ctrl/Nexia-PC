@@ -70,14 +70,20 @@ Custom rows are deliberately second-class:
 
 ## Art (`gh_art.h`)
 
-Art is only ever fetched from Steam's public CDN, by app id, and only for app ids on the allow list (`ghart::Allow`), which the launcher fills with the app ids the signed-in account owns (`LuiArtOwn`). There is no other art source and no user-supplied art.
+The console requests public Steam media by app ID for titles in the current account’s saved library and for installed Steam games in the managed game directories. Installed entries need an executable and a file-backed app ID. A folder name, a title configuration, a custom executable or an existing artwork file cannot authorize a request. Opening a game and starting Steam are independent of this cache.
 
-- Two kinds: a cover (portrait, used on the wall) and a hero (wide banner, used on the title screen).
-- Lookup tries the flat per-app path first (`library_600x900.jpg`, `library_hero.jpg`). Newer titles keep art under hashed asset paths, so on a miss the store's item-browse service is asked for the real path.
-- A worker thread downloads and decodes with WIC (covers to 360 px wide, heroes to 1536). Creating the Direct2D bitmap happens on the UI thread, at most two per frame, so scrolling never hitches.
-- Memory is capped (44 covers, 3 heroes). The wall warms art two rows ahead of what is visible (`kGhUiArtWarmRows`).
-- Disk cache: `D:\DevelopmentFiles\gh_art\` capped at 48 MB, or LocalState capped at 6 MB if that is unavailable. Oldest files are pruned first. A title with no art gets a small marker file so it is not asked for again for 14 days.
+- Library tiles use portrait capsules. The dashboard and game pages use wide banners, with Steam’s own wide header as a fallback.
+- Disk reads and WIC decoding run independently of network requests. A Steam timeout leaves previously saved pictures available. New pictures replace files atomically after decoding.
+- Visible entries get priority, followed by nearby covers. A background pass downloads covers and banners for up to 512 eligible games, starting with recently played local installations. It pauses when Steam is unreachable and stops when the disk budget is full.
+- The development-drive cache at `D:\DevelopmentFiles\gh_art\` holds up to 128 MiB. The fallback in package LocalState holds up to 6 MiB. The launcher reads the existing artwork filenames from either directory after an update. Xbox storage cleanup, removing package data and budget eviction can remove cached art. Recently drawn bitmaps stay within a separate 44-cover, three-banner GPU budget.
+- A confirmed missing asset can be remembered for 14 days. Network errors, rate limits and malformed replies remain retryable. Uncached assets need an internet connection to download.
+
+Game pages store public details per app in LocalState, including descriptions, review summaries, developer and publisher names, and trailer links. Saved details show offline. Refresh starts after seven days when the service is reachable. Trailer video still needs a connection.
+
+A title with no art gets a small marker file so it is not asked for again for 14 days.
 - `ghart::Prefetch` downloads the whole owned library to disk in the background and stops if the network fails or the cache is full.
+
+Game pages store public details per app in LocalState, including descriptions, review summaries, developer and publisher names, and trailer links. Saved details show offline. Refresh starts after seven days when the service is reachable. Trailer video still needs a connection.
 
 A title with no art gets a typographic plate drawn from its name. It never gets another title's picture or a generic placeholder image.
 

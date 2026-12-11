@@ -11,3 +11,7 @@ g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -fno-sanitize-recover=all toolchain/test_gh_server_directory_session.cpp -o "$work/directory"
 "$work/directory"
+
+g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -fno-sanitize-recover=all -I src/loader toolchain/test_gh_art_cache.cpp -o "$work/art"
+"$work/art"

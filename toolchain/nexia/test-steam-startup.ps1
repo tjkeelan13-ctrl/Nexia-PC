@@ -16,6 +16,10 @@ $id = [guid]::NewGuid().ToString()
 $work = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) $id)
 Push-Location $work.FullName
 try {
+    & cl.exe /nologo /std:c++20 /utf-8 /EHsc /MT /O1 "/I$repo/src/loader" `
+        "$repo/toolchain/test_gh_art_cache_win.cpp" /Fe:offline-art.exe /link `
+        ole32.lib uuid.lib windowscodecs.lib d2d1.lib dwrite.lib winhttp.lib bcrypt.lib
+    & .\offline-art.exe
     & cl.exe /nologo /std:c++20 /utf-8 /EHsc /MT /O1 "/I$repo/src/loader" "/I$repo/corpus/downloader" `
         "$repo/toolchain/test_gh_steam_startup.cpp" /Fe:startup.exe
     $exe = (Resolve-Path startup.exe).Path
