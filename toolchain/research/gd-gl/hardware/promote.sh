@@ -22,16 +22,18 @@ Download the MSIX. If Device Portal requests a dependency, select the accompanyi
 
 [Verified build and three platform checks](https://github.com/$repo/actions/runs/$run) · [Source](https://github.com/$repo/tree/$commit)
 NOTES
-if ! state=$(gh release view "$tag" -R "$repo" --json databaseId,isDraft,isPrerelease); then
+if ! state=$(gh release view "$tag" -R "$repo" --json apiUrl,isDraft,isPrerelease); then
     gh release create "$tag" -R "$repo" --draft --prerelease --latest=false --verify-tag --target "$commit" \
         --title "Nexia PC OpenGL hardware test $version" --notes-file "$notes"
-    state=$(gh release view "$tag" -R "$repo" --json databaseId,isDraft,isPrerelease)
+    state=$(gh release view "$tag" -R "$repo" --json apiUrl,isDraft,isPrerelease)
 fi
 jq -e '.isPrerelease' <<< "$state" >/dev/null
 if [[ $(jq -r '.isDraft' <<< "$state") == true ]]; then
     gh release upload "$tag" -R "$repo" --clobber "$folder"/*
 fi
-id=$(jq -r .databaseId <<< "$state")
+url=$(jq -r .apiUrl <<< "$state")
+id=${url##*/}
+[[ $id =~ ^[1-9][0-9]*$ ]]
 assets="$RUNNER_TEMP/gl-release-assets.json"
 gh api "repos/$repo/releases/$id/assets?per_page=100" > "$assets"
 files=("$folder"/*)
