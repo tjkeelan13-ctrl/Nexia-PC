@@ -191,6 +191,7 @@ struct LuiTitleView {
             movie->Update();
             video.trailer = scroll.Current().trailer;
             video.time = movie->ClockLabel().c_str();
+            video.canSkip = movie->CanSkip();
             if (movie->Failed()) {
                 video.action = L"Open Steam store";
                 video.status = browser->load() < 0 ? L"Browser unavailable" : L"Playback unavailable";

@@ -1282,6 +1282,7 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
                 video.trailer = scroll.Current().trailer;
                 video.action = fullscreen ? L"Pause" : L"Fullscreen";
                 video.time = page == "trailer-fullscreen-unknown" ? L"0:37 / --:--" : L"0:37 / 2:13";
+                video.canSkip = page == "trailer-fullscreen";
                 video.context = &frameDrawn;
                 video.draw = [](void* flag, const D2D1_RECT_F& bounds) {
                     const float w = (std::min)(GhUiW(bounds), GhUiH(bounds) * 16.f / 9.f);

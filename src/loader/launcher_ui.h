@@ -10512,6 +10512,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                 if (titleView.fullscreen) {
                     if (pressed & XINPUT_GAMEPAD_B) { titleView.Back(); transition(); }
                     else if (pressed & XINPUT_GAMEPAD_A) titleView.Activate();
+                    else if (navLeft != navRight && titleView.movie) titleView.movie->Skip(navRight ? 1 : -1);
                     if (pressed || !titleView.fullscreen || titleView.NeedsFullscreenPaint()) {
                         LuiDrawTitlePage(items[sel], titleView, 0, nullptr);
                         LuiPresent();

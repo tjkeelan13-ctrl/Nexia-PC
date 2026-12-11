@@ -2,9 +2,49 @@
 #include "gh_title_scroll.h"
 #include "gh_trailer_playback.h"
 #include <cassert>
+#include <chrono>
 #include <iostream>
 
+static void TestTrailerSeeking()
+{
+    using Span = std::chrono::duration<int64_t, std::ratio<1, ghtrailer::ticksPerSecond>>;
+    using namespace std::chrono_literals;
+    struct Range { Span Start, End; };
+    struct Session {
+        Span position{};
+        int seeks = 0;
+        Span Position() const { return position; }
+        void Position(Span target) { ++seeks; position = target; }
+        // A paused session also supports Position. No play/pause call is needed.
+    } session;
+    const std::vector<Range> file;
+    auto skip = [&](int direction, const std::vector<Range>& ranges, Span duration) {
+        const auto pos = session.Position().count();
+        ghtrailer::Skip(session, ghtrailer::WindowAt(ranges, pos, duration.count()), pos, direction);
+    };
+    session.position = 13375ms;
+    skip(1,file,24s); assert(session.position == 23375ms);
+    skip(1,file,24s); assert(session.position == 24s);
+    skip(1,file,24s); assert(session.seeks == 2);
+    skip(-1,file,24s); assert(session.position == 14s);
+    skip(-1,file,24s); skip(-1,file,24s); assert(session.position == 0s);
+    skip(-1,file,24s); assert(session.seeks == 5);
+    // Non-seekable/unknown-length sources have no valid window. A DVR
+    // playlist with an unknown duration can still supply seekable ranges.
+    ghtrailer::Skip(session, {}, 0, 1);
+    skip(1,file,Span::max()); skip(1,file,0s); assert(session.seeks == 5);
+    const std::vector<Range> windows{{5s,12s}, {16s,40s}};
+    session.position = 8s; skip(-1,windows,0s); assert(session.position == 5s);
+    skip(1,windows,0s); assert(session.position == 12s);
+    session.position = 14s; skip(1,windows,50s); assert(session.seeks == 7);
+    // Reject ambiguous input and saturate even at the upper TimeSpan bound.
+    session.position = Span::max()-Span{2};
+    skip(0,file,Span::max()-Span{1}); assert(session.seeks == 7);
+    skip(1,file,Span::max()-Span{1}); assert(session.position == Span::max()-Span{1});
+}
+
 int main(int argc, char** argv) {
+    TestTrailerSeeking();
     using ghtrailer::Action;
     assert(ghtrailer::Select(false,false,false,false)==Action::Start);
     assert(ghtrailer::Select(true,false,false,false)==Action::Fullscreen);

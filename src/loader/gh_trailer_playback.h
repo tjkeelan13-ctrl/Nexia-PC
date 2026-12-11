@@ -14,8 +14,43 @@ inline Action Select(bool playing, bool failed, bool ended, bool fullscreen)
     return fullscreen ? Action::Toggle : Action::Fullscreen;
 }
 
+inline constexpr int64_t ticksPerSecond = 10000000; // Windows.Foundation.TimeSpan
+
+struct SeekWindow {
+    int64_t first = 0, last = 0;
+    bool Valid() const {
+        return first >= 0 && last > first && last != (std::numeric_limits<int64_t>::max)();
+    }
+};
+
+// An adaptive source can expose several playable ranges. An empty range
+// list on a finite file means the full timeline is available.
+template<class Ranges>
+inline SeekWindow WindowAt(const Ranges& ranges, int64_t position, int64_t duration)
+{
+    bool hasRanges = false;
+    for (const auto& range : ranges) {
+        hasRanges = true;
+        SeekWindow window{range.Start.count(), range.End.count()};
+        if (window.Valid() && position >= window.first && position <= window.last) return window;
+    }
+    return hasRanges ? SeekWindow{} : SeekWindow{0, duration};
+}
+
+// Position is the only session property changed by a skip. In particular, a
+// paused trailer must stay paused even if fetching the target frame takes time.
+template<class Session>
+inline void Skip(Session& session, SeekWindow window, int64_t position, int direction)
+{
+    if (!window.Valid() || position < window.first || position > window.last || !direction) return;
+    constexpr int64_t step = 10 * ticksPerSecond;
+    const int64_t target = direction < 0
+        ? position - (std::min)(step, position - window.first)
+        : position + (std::min)(step, window.last - position);
+    if (target != position) session.Position(decltype(session.Position()){target});
+}
+
 class Clock {
-    static constexpr int64_t ticksPerSecond = 10000000; // Windows.Foundation.TimeSpan
     int64_t elapsed = -1, duration = -1;
     std::wstring label = L"--:-- / --:--";
 

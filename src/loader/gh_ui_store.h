@@ -23,6 +23,7 @@ struct GhTitleVideo {
     const wchar_t* action = L"Watch trailer";
     const wchar_t* status = L"";
     const wchar_t* time = L"";
+    bool canSkip = false;
     void* context = nullptr;
     void (*draw)(void*, const D2D1_RECT_F&) = nullptr;
 };
@@ -37,18 +38,21 @@ inline void GhUiFullscreenTrailer(const GhTitleVideo& video)
     if (video.draw) video.draw(video.context, screen);
     else GhUiTextDraw(video.status, GH_TYPE_ITEM, safe, GH_ROLE_WHITE, DWRITE_TEXT_ALIGNMENT_CENTER);
 
-    GhUiHint hints[2]{};
+    GhUiHint hints[3]{};
     hints[0].glyph = GH_GLYPH_A;
     hints[0].label.set(video.action);
     hints[1].glyph = GH_GLYPH_B;
     hints[1].label.set(L"Back");
+    hints[2].glyph = GH_GLYPH_LEFTRIGHT;
+    hints[2].label.set(L"Skip 10s");
+    const int count = video.canSkip ? 3 : 2;
     const float line = GhUiLineHeight(GH_TYPE_SMALL) + 12.f*g_ghUi.textScale;
     const auto bar = D2D1::RectF(safe.left,safe.bottom-line,safe.right,safe.bottom);
     const float timeWidth = GhUiMeasure(video.time, GH_TYPE_SMALL);
-    const bool wrap = GhUiHintsWidth(hints,2) + timeWidth + 24.f*g_ghUi.textScale > GhUiW(bar);
+    const bool wrap = GhUiHintsWidth(hints,count) + timeWidth + 24.f*g_ghUi.textScale > GhUiW(bar);
     const float timeBottom = wrap ? bar.top : bar.bottom;
     GhUiScrimUp(D2D1::RectF(screen.left,timeBottom-2.f*line,screen.right,screen.bottom),.95f);
-    GhUiHintBar(hints,2,bar,DWRITE_TEXT_ALIGNMENT_LEADING,GH_ROLE_WHITE);
+    GhUiHintBar(hints,count,bar,DWRITE_TEXT_ALIGNMENT_LEADING,GH_ROLE_WHITE);
     GhUiTextDraw(video.time, GH_TYPE_SMALL, D2D1::RectF(safe.left,timeBottom-line,safe.right,timeBottom),
                  GH_ROLE_WHITE,DWRITE_TEXT_ALIGNMENT_TRAILING);
 }

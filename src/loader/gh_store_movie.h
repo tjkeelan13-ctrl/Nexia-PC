@@ -20,17 +20,35 @@ class Movie {
     ghtrailer::Clock clock;
     ULONGLONG nextClockRead = 0;
     bool finalClockRead = false;
+    bool seekable = false;
+
+    using PlaybackSession = winrt::Windows::Media::Playback::MediaPlaybackSession;
+    static ghtrailer::SeekWindow SeekWindowAt(const PlaybackSession& session, int64_t position, int64_t duration) {
+        if (position < 0 || !session.CanSeek()) return {};
+        // Adaptive video can have a moving seek window or gaps, even when
+        // NaturalDuration is unknown. Stay inside the range being watched.
+        try {
+            const auto ranges = session.GetSeekableRanges();
+            if (ranges) return ghtrailer::WindowAt(ranges, position, duration);
+        } catch (const winrt::hresult_error& error) {
+            // Older media sessions expose only CanSeek and NaturalDuration.
+            if (error.code() != E_NOINTERFACE && error.code() != E_NOTIMPL) return {};
+        }
+        return {0, duration};
+    }
 
     void UpdateClock(ULONGLONG now) {
         const bool ended = Ended();
         if (finalClockRead || (!ended && now < nextClockRead)) return;
         nextClockRead = now + 250;
         int64_t position = -1, duration = 0;
+        seekable = false;
         try {
             const auto session = player.PlaybackSession();
             // Some streams provide a position before they publish a duration.
             try { position = session.Position().count(); } catch (...) {}
             try { duration = session.NaturalDuration().count(); } catch (...) {}
+            if (!ended) seekable = SeekWindowAt(session, position, duration).Valid();
         } catch (...) {}
         clock.Observe(position, duration, ended);
         finalClockRead = ended;
@@ -59,6 +77,23 @@ public:
     Movie& operator=(const Movie&) = delete;
     bool Failed() const { return events->failed; }
     bool Ended() const { return events->ended; }
+    bool CanSkip() const { return seekable && !Failed() && !Ended(); }
+    void Skip(int direction)
+    {
+        if (!player || !CanSkip()) return;
+        nextClockRead = 0;
+        try {
+            auto session = player.PlaybackSession();
+            const auto position = session.Position().count();
+            int64_t duration = 0;
+            try { duration = session.NaturalDuration().count(); } catch (...) {}
+            const auto window = SeekWindowAt(session, position, duration);
+            ghtrailer::Skip(session, window, position, direction);
+        } catch (...) {
+            // A stream can stop accepting seeks as its playlist changes.
+            seekable = false;
+        }
+    }
     void Toggle()
     {
         if (!player || Failed()) return;
