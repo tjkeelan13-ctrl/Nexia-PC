@@ -4,6 +4,19 @@
 #include "gh_store_product_io.h"
 #include "gh_ui_page_store.h"
 
+// Browsing is anonymous. Keep the launcher's existing signed-in session check
+// ticking while a Store page owns the UI loop, including after browser return.
+static WORD LuiStorePressed(ghinput::MenuController& input) {
+    static ULONGLONG nextCheck = 0;
+    const auto pressed = LuiMenuPressed(input);
+    const auto now = GetTickCount64();
+    if (now >= nextCheck) {
+        LuiCheckSteamAccount();
+        nextCheck = now + 1000;
+    }
+    return pressed;
+}
+
 static const wchar_t* LuiStoreOwnershipMessage(ghstorelink::Ownership result) {
     using enum ghstorelink::Ownership;
     switch (result) {
@@ -42,7 +55,7 @@ static uint32_t LuiSteamCatalogProduct(const GhStoreCard& card) {
     bool qr=false, showLicense=false;
     ghinput::MenuController input;
     for (;;) {
-        const WORD pressed=LuiMenuPressed(input);
+        const WORD pressed=LuiStorePressed(input);
         if (pressed & ghinput::B) {
             if (!qr) return 0;
             qr=false;
@@ -106,7 +119,7 @@ static bool LuiSteamStoreSearch(std::wstring& term) {
     const bool libraryChanged=g_pickQueryChanged;
     ghinput::MenuController input;
     for (;;) {
-        const WORD key=LuiMenuPressed(input);
+        const WORD key=LuiStorePressed(input);
         if (system) {
             if ((key & XINPUT_GAMEPAD_START) || !g_pickOskOpen || (key & ghinput::B)) {
                 edit=g_pickQuery.substr(0,64);
@@ -167,7 +180,7 @@ static uint32_t LuiOpenSteamStore(bool resume = false) {
     ghinput::MenuController input;
     GhStoreBrowseVM vm;
     for (;;) {
-        const WORD key=LuiMenuPressed(input);
+        const WORD key=LuiStorePressed(input);
         if (key & ghinput::B) {
             if (cursor.rail) return 0;
             cursor.rail=true;
