@@ -68,6 +68,30 @@ int wmain(int argc, wchar_t** argv)
     std::ofstream(working, std::ios::binary) << "current";
     assert(perform(Action::Restore) == Result::Done && read(working) == "current");
 
+    // Steam's refusal fences a backup immediately, including if another
+    // handle prevents its deletion. B or a restart cannot revive those bytes.
+    const auto marker = slot.parent_path() / L"rescan.required";
+    winrt::file_handle locked(CreateFileW(slot.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr));
+    assert(locked && perform(Action::Reject) == Result::Done);
+    assert(QrRequired(local.wstring()) && fs::exists(marker));
+    assert(perform(Action::Save) == Result::QrRequired && perform(Action::Restore) == Result::QrRequired);
+    assert(Run(Action::Restore, local.c_str(), dev.c_str()) == Result::QrRequired); // even without package APIs
+    assert(fs::remove(QrPath(local.wstring()))); // failed local marker with an undeletable working credential
+    assert(perform(Action::Restore) == Result::QrRequired && QrRequired(local.wstring()));
+    assert(fs::remove_all(local) >= 2 && fs::create_directory(local)); // reinstall loses the local marker
+    assert(perform(Action::Restore) == Result::QrRequired && !fs::exists(working));
+    locked.close();
+    assert(perform(Action::Restore) == Result::QrRequired && !fs::exists(working));
+
+    // Model a completed QR approval: commit a new working session, clear the
+    // local marker, then re-enable reinstall recovery with a replacement backup.
+    std::ofstream(working, std::ios::binary) << replacement;
+    assert(fs::remove(QrPath(local.wstring())));
+    assert(perform(Action::Save) == Result::Done && !fs::exists(marker));
+    assert(fs::remove_all(local) >= 2 && fs::create_directory(local));
+    assert(perform(Action::Restore) == Result::Done && read(working) == replacement);
+    assert(!QrRequired(local.wstring()));
+
     winrt::file_handle busy(CreateFileW(slot.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr));
     assert(fs::remove_all(local) >= 2 && fs::create_directory(local));
     assert(busy && perform(Action::Restore) == Result::Unavailable && HasReceipt(local.wstring()));
@@ -94,5 +118,5 @@ int wmain(int argc, wchar_t** argv)
     assert(perform(Action::Restore) == Result::Unavailable && HasReceipt(local.wstring()));
     assert(!CanSignOut(perform(Action::Forget), true) && read(slot) == "opaque-fixture");
     FreeSid(sid);
-    std::puts("Console-local sign-in encryption, reinstall recovery, sign-out and ACL rejection passed");
+    std::puts("Console-local sign-in, revocation, reinstall recovery and ACL checks passed");
 }

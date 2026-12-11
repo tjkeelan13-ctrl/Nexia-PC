@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -224,7 +225,7 @@ inline bool Transform(bool protect, const Bytes& input, Bytes& output)
     return ok;
 }
 
-enum class Action { Restore, Save, Forget };
+enum class Action { Restore, Save, Forget, Reject };
 
 // App-local receipt distinguishes a previously created recovery copy from a
 // console whose filesystem or OS never supported one. Record it before publish.
@@ -232,6 +233,15 @@ inline std::wstring Receipt(const std::wstring& local)
 {
     return local + ((!local.empty() && local.back() == L'\\') ? L"" : L"\\") + L"NexiaSteamRecovery.active";
 }
+inline std::wstring QrPath(const std::wstring& local)
+{
+    return local + ((!local.empty() && local.back() == L'\\') ? L"" : L"\\") + kQrRequiredFile;
+}
+inline bool PresentOrInaccessible(const std::wstring& path)
+{
+    return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES || !Missing(GetLastError());
+}
+inline bool QrRequired(const std::wstring& local) { return PresentOrInaccessible(QrPath(local)); }
 inline bool Mark(const std::wstring& receipt)
 {
     winrt::file_handle h(CreateFileW(receipt.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
@@ -241,22 +251,37 @@ inline bool Mark(const std::wstring& receipt)
 inline bool HasReceipt(const std::wstring& local)
 {
     // A locked or unreadable receipt requires a confirmed clear.
-    const auto path = Receipt(local);
-    return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES || !Missing(GetLastError());
+    return PresentOrInaccessible(Receipt(local));
 }
 
 inline Result RunBound(Action action, std::wstring local, std::wstring root, PrivateAccess& access) noexcept
 {
     try {
         if (local.empty() || root.size() < 4) return Result::Unavailable;
+        // The rejection callback can run on a Steam worker. Keep restore and
+        // backup publication in order with its deletion of the old envelope.
+        static std::mutex serial;
+        std::lock_guard lock(serial);
+        const auto qrPath = QrPath(local);
+        if ((action == Action::Restore || action == Action::Save) && PresentOrInaccessible(qrPath))
+            return Result::QrRequired;
+        if (action == Action::Reject) Mark(qrPath);
         const auto receipt = Receipt(local);
         if (local.back() != L'\\') local += L'\\';
         local += L"gh_cred.txt";
-        if (action == Action::Restore) {
-            if (GetFileAttributesW(local.c_str()) != INVALID_FILE_ATTRIBUTES) return Result::Done;
-            if (!Missing(GetLastError())) return Result::Unavailable;
-        }
         while (root.size() > 3 && root.back() == L'\\') root.pop_back();
+        const auto path = root + L"\\" + access.slot;
+        const auto rejected = path + L"\\rescan.required";
+        bool working = false;
+        if (action == Action::Restore) {
+            working = GetFileAttributesW(local.c_str()) != INVALID_FILE_ATTRIBUTES;
+            if (!working && !Missing(GetLastError())) return Result::Unavailable;
+            // Ordinary restarts can use the existing working file while the
+            // development drive is offline. A visible fence needs an ACL check
+            // in case LocalState was too full to record the same rejection.
+            if (working && GetFileAttributesW(rejected.c_str()) == INVALID_FILE_ATTRIBUTES)
+                return Result::Done;
+        }
         constexpr DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
         // Pin each directory against rename/deletion and reject junctions.
         winrt::file_handle dev(CreateFileW(root.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -272,7 +297,6 @@ inline Result RunBound(Action action, std::wstring local, std::wstring root, Pri
             return Result::Unavailable;
         }
         GH_RECOVERY_FIXTURE_STEP("make_private_directory");
-        const auto path = root + L"\\" + access.slot;
         if (action == Action::Save && !CreateDirectoryW(path.c_str(), &access.attributes) &&
             GetLastError() != ERROR_ALREADY_EXISTS) return Result::Unavailable;
         // Pin without DELETE access. Windows opens this parent during a
@@ -291,6 +315,7 @@ inline Result RunBound(Action action, std::wstring local, std::wstring root, Pri
         }
         const auto saved = path + L"\\session.bin", temp = path + L"\\pending.bin";
         if (!access.Check(dir.get())) {
+            if (working) return Result::Done;
             // A filesystem can ignore an explicit DACL even when creating an
             // empty directory succeeds. Never open its contents. A previous
             // receipt still requires confirmed cleanup before sign-out.
@@ -309,8 +334,25 @@ inline Result RunBound(Action action, std::wstring local, std::wstring root, Pri
             FILE_DISPOSITION_INFO disp{TRUE};
             return !!SetFileInformationByHandle(h.get(), FileDispositionInfo, &disp, sizeof(disp));
         };
+        if (action == Action::Reject) {
+            // Record revocation before touching the old envelope. A locked file
+            // can survive app removal, when LocalState and its marker are lost.
+            winrt::file_handle marker(CreateFileW(rejected.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL,
+                FILE_SHARE_READ, &access.attributes, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            const bool fenced = marker && Regular(marker.get(), false) && access.Check(marker.get()) && FlushFileBuffers(marker.get());
+            const bool noTemp = remove(temp);
+            const bool noSaved = remove(saved);
+            return fenced || (noTemp && noSaved) ? Result::Done : Result::Unavailable;
+        }
         if (action == Action::Forget)
-            return remove(temp) && remove(saved) ? Result::Done : Result::Unavailable;
+            return remove(temp) && remove(saved) && remove(rejected) ? Result::Done : Result::Unavailable;
+        if (action == Action::Restore) {
+            if (PresentOrInaccessible(rejected)) {
+                Mark(qrPath);
+                return Result::QrRequired;
+            }
+            if (working) return Result::Done;
+        }
         Bytes plain, encrypted;
         if (action == Action::Save) {
             GH_RECOVERY_FIXTURE_STEP("read_working_session");
@@ -336,8 +378,10 @@ inline Result RunBound(Action action, std::wstring local, std::wstring root, Pri
             const bool written = Write(target.get(), encrypted);
             target.close();
             const bool receiptReady = written && Mark(receipt);
-            if (receiptReady && MoveFileExW(temp.c_str(), saved.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-                return Result::Done;
+            if (receiptReady && MoveFileExW(temp.c_str(), saved.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                // Only a fully committed replacement can re-enable recovery.
+                return remove(rejected) ? Result::Done : Result::Unavailable;
+            }
             remove(temp);
             GH_RECOVERY_FIXTURE_STEP(!written ? "write_temporary" : !receiptReady ? "record_receipt" : "publish_backup");
             return Result::Unavailable;
@@ -366,10 +410,18 @@ inline Result RunBound(Action action, std::wstring local, std::wstring root, Pri
 inline Result Run(Action action, const wchar_t* local, const wchar_t* root) noexcept
 {
     try {
+        if (!local || !*local || !root) return Result::Unavailable;
+        if ((action == Action::Restore || action == Action::Save) && QrRequired(local)) return Result::QrRequired;
         PrivateAccess access;
         if (access.Init()) return RunBound(action, local, root, access);
+        if (action == Action::Reject) Mark(QrPath(local));
         return Result::Unsupported;
     } catch (...) {}
     return Result::Unavailable;
 }
+inline Result RejectRecovery(const wchar_t* local, const wchar_t* root) noexcept
+{
+    return Run(Action::Reject, local, root);
+}
+
 }
