@@ -145,6 +145,12 @@ The three initial user-reported game baselines are complete:
 Their findings remain user-reported until reproduced with the required build and
 diagnostic evidence.
 
+## Half-Life tram arrival on Xbox Series X
+
+On December 11, a player reported reaching the end of the opening tram ride and being able to walk and look around while the guard or door stopped responding. Campaign progression was blocked at the station. The package version and save used for this specific occurrence are unknown. The sequence has not been independently reproduced.
+
+An inbox report from build 0.1.2.93 also recorded a native x86 access violation (`0xC0000005`) after a frame was presented. Its fields identify neither a map nor an NPC. Earlier reports on the same build ended during Steam account confirmation before gameplay. Track those outcomes separately. [Tram investigation](KNOWN_ISSUES.md#hl-006--guard-or-door-stalls-at-tram-arrival)
+
 ## Half-Life session-end report
 
 | Field | Reported result |

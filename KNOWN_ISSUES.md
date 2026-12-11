@@ -256,6 +256,12 @@ Private 0.1.2.18 and 0.1.2.21 reports recorded native x86 exit code 3 after a fr
 
 The player reported that in-game Quit could either crash Half-Life or leave it frozen until Nexia was reset. The 0.1.2.28 reports recorded a post-frame access violation and a separate exit code 3. The triggering actions and whether Nexia completed teardown are unknown. Verify a return to the original game selection from the in-game Quit button separately from a quit initiated from the Nexia guide.
 
+### HL-006 — Guard or door stalls at tram arrival
+
+**Open. Campaign progression blocked, player movement and camera still responsive.** A prior upstream run crossed two opening map transitions. Its notes end before confirming that the guard opens the door. Valve's published game code uses map-specific navigation graphs and coordinates scripted movement and animation before firing a sequence's targets. Those are investigation targets. The reports received so far do not identify the exact entity or trigger in the retail map. [Original x86 run](docs/writeups/x86-native.md) · [Valve navigation code](https://github.com/ValveSoftware/halflife/blob/b1b5cf5892918535619b2937bb927e46cb097ba1/dlls/nodes.cpp) · [Valve scripted sequence code](https://github.com/ValveSoftware/halflife/blob/b1b5cf5892918535619b2937bb927e46cb097ba1/dlls/scripted.cpp)
+
+The console acceptance check is to load a save from before arrival, let the tram reach the platform, and observe the guard opening the door and the player walking through into the next section. A successful map load, a working camera, or a later crash alone cannot establish that result. [Player observation](COMPATIBILITY.md#half-life-tram-arrival-on-xbox-series-x)
+
 ## Steam game sign-in and missing library details on Series X
 
 On December 11 the player reported seeing **Steam did not confirm the saved account in time**. The player also reported that their games lacked descriptions and artwork. The build number and account state at the time are unknown. That message identifies a wait during the game runtime’s account confirmation. The library’s separate Steam connection and public store requests can be checked independently.
