@@ -46,6 +46,7 @@
 #include "gh_ui_page_settings.h"
 #include "gh_ui_page_bindings.h"
 #include "gh_ui_store.h"
+#include "gh_ui_page_store.h"
 #include "gh_ui_page_report.h"
 #include "gh_ui_workshop_detail.h"
 #include "gh_ui_themegrid.h"   // the Themes page's wall of live previews
@@ -151,9 +152,8 @@ static Host g_host;
 // both come from gh_art.h: a worker thread, WinHTTP, Steam's CDN and a disk
 // cache under D:\DevelopmentFiles. None of that can exist here, and none of it
 // should: a harness render is a file that gets looked at and passed around, and
-// REAL GAME ART MUST NEVER BE IN ONE. Art lives in the launcher, on the
-// console, downloaded through the signed-in account's own Steam -- never in the
-// repo, never in a preview, never in anything we publish.
+// REAL GAME ART MUST NEVER BE IN ONE. The console loads game art from Steam. The host
+// generates its own fixtures for the library and the public catalog.
 //
 // So the harness plugs its own provider into the same seam the launcher uses
 // (GhUiSetArtProvider, gh_ui.h), keyed by the same app ids the fixture rows
@@ -224,7 +224,7 @@ static void ArtPixels(uint32_t app, int kind, int w, int h, std::vector<uint32_t
 
 // Steam's own asset sizes, so the crop the layout performs here is the crop it
 // performs on the console: library_600x900.jpg is 600x900, library_hero.jpg is
-// 1920x620.
+// 1920x620, and a Steam store header is 460x215.
 struct ArtEntry { uint32_t app; int kind; GhCom<ID2D1Bitmap> bm; };
 static std::vector<ArtEntry> g_art;
 
@@ -239,8 +239,8 @@ static ID2D1Bitmap* SynthArt(void*, uint32_t app, int kind)
     for (ArtEntry& e : g_art)
         if (e.app == app && e.kind == kind) return e.bm.get();
 
-    const int w = (kind == GH_ART_HERO) ? 1920 : 600;
-    const int h = (kind == GH_ART_HERO) ?  620 : 900;
+    const int w = kind == GH_ART_HERO ? 1920 : kind == GH_ART_STORE ? 460 : 600;
+    const int h = kind == GH_ART_HERO ? 620 : kind == GH_ART_STORE ? 215 : 900;
     std::vector<uint32_t> px;
     ArtPixels(app, kind, w, h, px);
 
@@ -1097,6 +1097,7 @@ static void PaintTokenSheet(const GhTheme& t)
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
     "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-transition", "dashboard-transition-home", "dashboard-system", "dashboard-library", "settings", "settings-dropdown", "settings-diagnostics", "bindings", "bindings-player", "bindings-local", "title", "title-owned", "title-wall",
+    "store", "store-search", "store-empty", "store-product", "store-owned",
     "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "trailer-fullscreen", "trailer-fullscreen-unknown", "title-install", "title-install-trailer", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "workshop-item", "entry", "crash", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
@@ -1159,6 +1160,38 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     // list shows ten. GhUiPageGrid falls back to the list renderer for `list`
     // and `blades`, which have no tile view, so one call covers all three.
     if (page == "picker" || page == "wall") { GhUiPageGrid(MakePickerFixture()); return true; }
+    if (page == "store" || page == "store-search" || page == "store-empty" ||
+        page == "store-product" || page == "store-owned") {
+        GhStoreBrowseVM vm;
+        vm.cards = {
+            {17,L"Orbital Relay",L"$19.99",0},
+            {41,L"The Surveyor’s Guide to the Outer Harbors",L"$12.49",50},
+            {31,L"Night Circuit",L"Free",0}, {37,L"Valley Crossing",L"$9.99",0},
+            {3809440,L"Signal House",L"",0}, {26,L"Chroma Run",L"$24.99",0},
+            {49,L"Cloud Forest",L"$5.99",60}, {13,L"Glass Meridian",L"$14.99",0},
+            {11,L"Port Light",L"$16.79",30}
+        };
+        if (page == "store-product" || page == "store-owned") {
+            GhStoreProductVM game;
+            game.card = vm.cards[1];
+            game.description = L"Follow a survey crew across the harbors. Repair signal beacons, "
+                               L"trace the vanished expedition and decide which routes to open for the next ship.";
+            game.meta = L"Exploration  ·  Single-player";
+            game.confirmed = page == "store-owned";
+            GhUiPageStoreProduct(game);
+            return true;
+        }
+        if (page == "store-search" || page == "store-empty") {
+            vm.category = 0; vm.query = page == "store-empty" ? L"Empty harbor" : L"Survey";
+            vm.selected = 1; vm.rail = false;
+            if (page == "store-empty") {
+                vm.cards.clear(); vm.selected = 0; vm.rail = true;
+                vm.status = L"No games found.";
+            }
+        }
+        GhUiPageStore(vm);
+        return true;
+    }
     if (page == "settings" || page == "settings-dropdown" || page == "settings-diagnostics") {
         ghsettings::Menu menu(true,true,ghsettings::Tab::Display,true);
         const std::vector<std::wstring> options{L"Theme default", L"80%", L"100%", L"120%", L"140%"};
