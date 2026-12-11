@@ -3223,6 +3223,75 @@ static void LuiRefreshLibrary(int slot)
         g_luiLibraryStatus = L"Refreshing Steam library";
     } catch (...) { g_luiLibraryStatus = L"Steam offline · showing saved library"; }
 }
+
+static void LuiSaveConsoleSteamSignIn(wchar_t (&label)[128])
+{
+    if (ghconsolelogin::Run(ghconsolelogin::Action::Save, kLocalState, kDevRoot) == ghconsolelogin::Result::Done)
+        return;
+    const auto cleared = ghconsolelogin::Run(ghconsolelogin::Action::Forget, kLocalState, kDevRoot);
+    const bool oldCopyPossible = !ghconsolelogin::CanSignOut(cleared, ghconsolelogin::HasReceipt(kLocalState));
+    Diag("STEAM reinstall recovery unavailable; sign-in retained in app storage");
+    wcsncat_s(label, oldCopyPossible ? L" · check recovery in Updates" : L" · saved for updates only", _TRUNCATE);
+}
+
+static int LuiSteamRenewSlot()
+{
+    for (int k = 0; k < g_luiAddonN; ++k) {
+        const auto* library = g_luiAddons[k].library;
+        if (g_luiAddons[k].signedIn && library && GH_ADDON_HAS(library, renewLibrarySession)) return k;
+    }
+    return -1;
+}
+
+static ghsteamlogin::RenewAction LuiSteamRenewAction()
+{
+    const auto login = g_luiGameLogin.load();
+    if (!login) return ghsteamlogin::RenewAction::Unavailable;
+    return ghsteamlogin::AccountRenewal(login->Status(), login->phase.load(), login->stage.load(),
+                                        g_luiTransfer.Active(), LuiSteamRenewSlot() >= 0);
+}
+
+// On success return to the owned library. A newly approved account can own a
+// different title set; only the next explicit Play may restart its game runtime.
+static bool LuiRenewGameAccount(std::wstring& status)
+{
+    const int slot = LuiSteamRenewSlot();
+    std::unique_lock session(g_luiSteamMetadataMutex, std::try_to_lock);
+    if (!session.owns_lock() || slot < 0 || LuiSteamRenewAction() != ghsteamlogin::RenewAction::Offer) {
+        status = L"Another Steam request is still running. Try again when it finishes.";
+        return false;
+    }
+    auto& addon = g_luiAddons[slot];
+    wchar_t label[128]{};
+    g_luiSignInInput.Reset();
+    g_luiAddonAcqTid = GetCurrentThreadId();
+    g_luiAddonAcquiring = true;
+    const int result = addon.library->renewLibrarySession(label, 127);
+    g_luiAddonAcquiring = false;
+    if (!result) {
+        status = L"Sign-in did not complete. Your previous account and library are still available.";
+        return false;
+    }
+    // Generation invalidation guards both delayed library refreshes and the
+    // game module already loaded with the old session, even for the same user.
+    ++g_luiSteamAccountGeneration;
+    g_luiGameLogin.store(nullptr);
+    g_luiLibraryRestorePending = false;
+    g_luiLibraryNeedsQr = false;
+    addon.signedIn = result > 0;
+    g_remSignedIn = std::any_of(g_luiAddons, g_luiAddons + g_luiAddonN,
+                               [](const LuiAddon& entry) { return entry.signedIn; });
+    LuiSaveConsoleSteamSignIn(label);
+    if (label[0]) ghcrash::AddSensitive(LuiNarrow(label));
+    g_luiSteamAccountLabel = label;
+    status = result > 0 ? L"Steam sign-in approved. Choose an owned game to play."
+                        : L"Sign-in approved. Reopen the Steam library in Updates.";
+    g_luiLibraryStatus = status;
+    if (addon.signedIn) LuiRefreshLibrary(slot);
+    g_webLibDirty.store(true);
+    return true;
+}
+
 #endif
 
 static std::wstring LauncherAddonsSignIn(bool steamOnly = false, bool renew = false)
@@ -3258,7 +3327,8 @@ static std::wstring LauncherAddonsSignIn(bool steamOnly = false, bool renew = fa
         }
         if (steam) {
             if (ghsteamlib::CanRefreshLibrary(a.api)) a.library = &a.api;
-            else if (ghsteamlib::IsSteamPackage("addon", a.pkg)) {
+            if ((!a.library || !GH_ADDON_HAS(a.library, renewLibrarySession)) &&
+                ghsteamlib::IsSteamPackage("addon", a.pkg)) {
                 // Older signed packages use the same local account format. Keep
                 // their runtime, downloads and Workshop; delegate just library UI.
                 auto* packaged = LuiPackagedTransfer();
@@ -3275,13 +3345,7 @@ static std::wstring LauncherAddonsSignIn(bool steamOnly = false, bool renew = fa
         const int ok = a.api.signIn(label, 127);
 #endif
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-        if (steam && ok && ghconsolelogin::Run(ghconsolelogin::Action::Save, kLocalState, kDevRoot)
-                                != ghconsolelogin::Result::Done) {
-            const auto cleared = ghconsolelogin::Run(ghconsolelogin::Action::Forget, kLocalState, kDevRoot);
-            const bool oldCopyPossible = !ghconsolelogin::CanSignOut(cleared, ghconsolelogin::HasReceipt(kLocalState));
-            Diag("STEAM reinstall recovery unavailable; sign-in retained in app storage");
-            wcsncat_s(label, oldCopyPossible ? L" · check recovery in Updates" : L" · saved for updates only", _TRUNCATE);
-        }
+        if (steam && ok) LuiSaveConsoleSteamSignIn(label);
 #endif
         a.signedIn = ok != 0;
         g_luiAddonAcquiring = false;
@@ -3793,7 +3857,7 @@ static const GhTitle* LuiWorkshopTitle(const LauncherItem& it)
 }
 
 enum class LuiMenuAction {
-    None, Install, Refresh, Repair, Account, Remove, SignOut, FastDownloads,
+    None, Install, Refresh, Repair, Account, RenewSteam, Remove, SignOut, FastDownloads,
     Mods, Workshop, Subscription, Mount, Verify, Uninstall, Updates, Settings, FromPc
 };
 struct LuiActionRow { LuiMenuAction action; const wchar_t* label; };
@@ -5605,6 +5669,8 @@ static bool LauncherPackages(bool forSteamPlay = false)
 #ifdef GH_PACKAGED_STEAM_LIBRARY
             if (row && row->steam) {
                 options.push_back({LuiMenuAction::Repair,L"Repair Steam runtime"});
+                if (LuiSteamRenewAction() == ghsteamlogin::RenewAction::Offer)
+                    options.push_back({LuiMenuAction::RenewSteam,L"Sign in again on Xbox"});
                 if (row->addon >= 0) options.push_back({LuiMenuAction::Account,
                     g_luiAddons[row->addon].signedIn ? L"Refresh Steam library" : L"Sign in to Steam"});
             }
@@ -5631,6 +5697,10 @@ static bool LauncherPackages(bool forSteamPlay = false)
         }
         if (option == LuiMenuAction::Refresh || (pressed & XINPUT_GAMEPAD_Y)) { cfg = LuiRepoConfig(); fetch(); }
 #ifdef GH_PACKAGED_STEAM_LIBRARY
+        if (option == LuiMenuAction::RenewSteam) {
+            LuiRenewGameAccount(status);
+            bad = false; buildRows(); nav.Reset(); continue;
+        }
         if ((option == LuiMenuAction::Account || (pressed & XINPUT_GAMEPAD_BACK)) && n > 0 && rows[sel].steam && rows[sel].addon >= 0) {
             auto& provider = g_luiAddons[rows[sel].addon];
             if (!provider.signedIn) status = LauncherAddonsSignIn(true, g_luiLibraryNeedsQr);
@@ -5746,6 +5816,8 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
     Phase last = Phase::Cancelled;
     auto lastStage = static_cast<ghsteamlogin::Stage>(0);
     bool restartRequested = false, restartReturned = false;
+    std::wstring renewalNotice;
+    bool renewalShown = false;
     for (;;) {
         if (!attempt || attempt->phase == Phase::Cancelled) {
             // The engine reads these at load, before the selected guest's CRT
@@ -5814,15 +5886,36 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
             const bool retryHere = busy || (phase == Phase::Failed && stage == ghsteamlogin::Stage::LocalRecord);
             const bool offline = ghsteamlogin::OfferOffline(phase, required, stage);
             const bool canRetry = !update && !restartRequested;
-            const int offlineRow = canRetry ? 1 : 0;
+            auto renewal = ghsteamlogin::RenewAction::Unavailable;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+            renewal = LuiSteamRenewAction();
+#endif
+            const int renewRow = int(canRetry);
+            const bool canRenew = !restartRequested && renewal == ghsteamlogin::RenewAction::Offer;
+            const int offlineRow = renewRow + int(canRenew);
             const int backRow = offlineRow + int(offline);
-            const auto cmd = focus.Apply(ghinput::MenuController::Actions(key), backRow + 1);
+            const bool choicesChanged = renewalShown != canRenew;
+            if (choicesChanged) {
+                // A finishing login/transfer can insert a row while Back is focused.
+                // Draw the new choices before accepting a press at that position.
+                renewalShown = canRenew;
+                focus = {};
+                nav.Reset();
+            }
+            const auto cmd = focus.Apply(choicesChanged ? 0 : ghinput::MenuController::Actions(key), backRow + 1);
             const bool selected = cmd == ghdialog::Command::Select;
             if (selected && focus.Row() == backRow) {
                 attempt->CancelIfQueued();
                 if (busy) g_luiGameLogin.store(nullptr);
                 return false;
             }
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+            if (selected && canRenew && focus.Row() == renewRow) {
+                if (LuiRenewGameAccount(renewalNotice)) return false;
+                nav.Reset();
+                continue;
+            }
+#endif
             if (selected && canRetry && focus.Row() == 0) {
                 if (retryHere) { attempt.reset(); continue; }
                 restartRequested = true;
@@ -5843,9 +5936,13 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
             }
             GhUiModalVM vm;
             vm.overPage = false;
-            vm.heading.set(L"Steam sign-in");
+            vm.heading.set(L"Steam game sign-in");
             vm.body.set(text);
             vm.note.set(recovery == ghsteamlogin::RetryAction::WaitForInstalls ? L"Your installs are still running. Retry will start when they finish." :
+                        !renewalNotice.empty() ? renewalNotice.c_str() :
+                        renewal == ghsteamlogin::RenewAction::WorkerRunning ? L"The game runtime is still waiting. You can return to your owned library." :
+                        renewal == ghsteamlogin::RenewAction::TransfersRunning ? L"Let your installs finish before signing in again. Your owned library is available." :
+                        canRenew ? L"Your library is available. Sign in again with the Steam mobile app to refresh the game account." :
                         restartReturned ? L"Nexia PC is still open. You can retry or return to your library." :
                         busy ? L"Your saved account is unchanged. Check again when the other request finishes." :
                         update ? L"Return to the library and open System, then Updates." :
@@ -5853,8 +5950,9 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
                         steamRestarted ? L"Steam already restarted once. Retry or return to the library." :
                         L"Retry restarts the game runtime. Your account and installed games stay on this console.");
             if (canRetry) vm.addChoice(busy ? L"Check again" : L"Retry Steam");
+            if (canRenew) vm.addChoice(L"Sign in again on Xbox");
             if (offline) vm.addChoice(L"Play offline");
-            vm.addChoice(L"Back");
+            vm.addChoice(L"Back to library");
             vm.sel = focus.Row();
             vm.addHint(GH_GLYPH_A, L"Select");
             vm.addHint(GH_GLYPH_B, L"Back");

@@ -94,10 +94,12 @@ static bool CredRead(Cred& c)
     return false;
 }
 
+static bool WritePrivateFileAtomic(const std::wstring& path, const std::string& data);
+
 static bool CredWrite(const Cred& c)
 {
     std::string s = c.account + "\n" + std::to_string((unsigned long long)c.sid) + "\n" + c.token + "\n";
-    bool ok = WriteFileBytes(g_ls + L"gh_cred.txt", s);
+    bool ok = WritePrivateFileAtomic(g_ls + L"gh_cred.txt", s);
     Scrub(s);
     return ok;
 }
@@ -177,7 +179,7 @@ static void OwnedReplace(std::string_view s)
     g_owned.swap(v);
 }
 
-static bool WriteLibraryFile(const std::wstring& path, const std::string& data)
+static bool WritePrivateFileAtomic(const std::wstring& path, const std::string& data)
 {
     const auto temporary = path + L".tmp." + std::to_wstring(GetCurrentProcessId()) +
                            L"." + std::to_wstring(GetCurrentThreadId());
@@ -197,7 +199,7 @@ static bool OwnedLoad(uint64_t accountId, bool publishRuntime = false)
     const auto rows = ghdl::cached_library_rows(accountId, cache);
     if (publishRuntime) {
         const auto path = g_ls + L"gh_owned.txt";
-        if (!WriteLibraryFile(path, std::string(rows)) &&
+        if (!WritePrivateFileAtomic(path, std::string(rows)) &&
             !DeleteFileW(path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) {
             OwnedReplace({});
             return false;
@@ -238,9 +240,9 @@ static int FetchLibrary(const Cred& c)
     // library comes from the reply even when the local cache cannot be saved.
     OwnedReplace(out);
     const auto scoped = g_ls + L"gh_owned_library.cache";
-    if (!WriteLibraryFile(scoped, ghdl::owned_library_header(c.sid) + out))
+    if (!WritePrivateFileAtomic(scoped, ghdl::owned_library_header(c.sid) + out))
         DeleteFileW(scoped.c_str());
-    if (WriteLibraryFile(g_ls + L"gh_owned.txt", out))
+    if (WritePrivateFileAtomic(g_ls + L"gh_owned.txt", out))
         Log("updated runtime owned list (" + std::to_string(games.size()) + " games)");
     return 0;
 }
@@ -340,6 +342,18 @@ static int QrSignIn(Cred& out, int timeoutSec)
     return 0;
 }
 
+static int UseLocalLibrary(Cred& c, wchar_t* label, uint32_t cap)
+{
+    const bool ready = OwnedLoad(c.sid, true);
+    Scrub(c.token);
+    if (!ready) {
+        if (label && cap) wcsncpy_s(label, cap, L"Steam library cache is unavailable", _TRUNCATE);
+        return 0;
+    }
+    if (label && cap) wcsncpy_s(label, cap, (L"signed in · " + W(c.account)).c_str(), _TRUNCATE);
+    return 1;
+}
+
 static int BeginLibrarySession(wchar_t* label, uint32_t cap, int renew)
 {
     OwnedReplace({});
@@ -350,14 +364,16 @@ static int BeginLibrarySession(wchar_t* label, uint32_t cap, int renew)
             return 0;
         }
     }
-    const bool ready = OwnedLoad(c.sid, true);
-    Scrub(c.token);
-    if (!ready) {
-        if (label && cap) wcsncpy_s(label, cap, L"Steam library cache is unavailable", _TRUNCATE);
-        return 0;
-    }
-    if (label && cap) wcsncpy_s(label, cap, (L"signed in · " + W(c.account)).c_str(), _TRUNCATE);
-    return 1;
+    return UseLocalLibrary(c, label, cap);
+}
+
+// Opening a QR is not a sign-out. Only an approved replacement changes the
+// account, the published owned list or the launcher's recovery copy.
+static int RenewLibrarySession(wchar_t* label, uint32_t cap)
+{
+    Cred c;
+    if (!QrSignIn(c, 600)) return 0;
+    return UseLocalLibrary(c, label, cap) ? 1 : -1;
 }
 
 static int RefreshLibrary()
@@ -742,6 +758,8 @@ extern "C" __declspec(dllexport) int GhAddonInit(const GhHostApi* host, uint32_t
         out->beginLibrarySession = BeginLibrarySession;
         out->refreshLibrary = RefreshLibrary;
     }
+    if (out->size >= offsetof(GhAddonApi, renewLibrarySession) + sizeof(out->renewLibrarySession))
+        out->renewLibrarySession = RenewLibrarySession;
     Log(std::string("GhAddonInit ok (host ") + (GH_HOST_HAS(host, signInScreen) ? "has" : "LACKS") + " signInScreen)");
     if (out->size >= offsetof(GhAddonApi, workshopBatch) + sizeof(out->workshopBatch)) {
         out->workshopSubscriptions = WorkshopSubscriptions;

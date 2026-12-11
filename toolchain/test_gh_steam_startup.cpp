@@ -306,6 +306,13 @@ static void checkBackgroundLibraryRefresh()
 static void checkGameLoginWait() {
     using namespace std::chrono_literals;
     using namespace ghsteamlogin;
+    assert(AccountRenewal(Phase::TimedOut, Phase::SigningIn, Stage::Confirming, false, true) == RenewAction::WorkerRunning);
+    assert(AccountRenewal(Phase::Failed, Phase::Failed, Stage::ConfirmTimeout, true, true) == RenewAction::TransfersRunning);
+    assert(AccountRenewal(Phase::Failed, Phase::Failed, Stage::ConfirmTimeout, false, true) == RenewAction::Offer);
+    assert(AccountRenewal(Phase::Failed, Phase::Failed, Stage::ConfirmTimeout, false, false) == RenewAction::Unavailable);
+    assert(AccountRenewal(Phase::Failed, Phase::Failed, Stage::AccountMismatch, false, true) == RenewAction::Unavailable);
+    assert(AccountRenewal(Phase::TimedOut, Phase::Ready, Stage::Confirming, false, true) == RenewAction::Unavailable);
+
     static std::timed_mutex metadata;
     auto await = [](const auto& condition) {
         const auto until = Attempt::Clock::now() + 3s;
@@ -459,6 +466,14 @@ int wmain(int argc, wchar_t** argv) {
     api.enumerate(&app, [](void* p, const GhAddonRow* row) { assert(!*static_cast<uint32_t*>(p)); *static_cast<uint32_t*>(p) = row->app; });
     assert(contents(legacy) == "43\tOther account\n");
     assert(app == 43); // the test session's local snapshot, no network lookup
+    assert(GH_ADDON_HAS(&api, renewLibrarySession));
+    frames = 0; // cancel the fresh QR at its first controller frame
+    assert(api.renewLibrarySession(label, 128) == 0 && frames == 1);
+    assert(api.account(label, 128) && std::wcscmp(label, L"fixture") == 0);
+    assert(contents(legacy) == "43\tOther account\n");
+    app = 0;
+    api.enumerate(&app, [](void* p, const GhAddonRow* row) { *static_cast<uint32_t*>(p) = row->app; });
+    assert(app == 43); // cancelling preserved the actual provider's active rows
     assert(DeleteFileW(synthetic.c_str()));
     seed(synthetic, "second-fixture\n13\nnot-a-valid-credential\n");
     assert(api.beginLibrarySession(label, 128, 0) == 1 && frames == 1);

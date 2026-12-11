@@ -232,6 +232,10 @@ typedef struct GhAddonApi {
     /* Worker-safe. No status/QR UI. 0 = refreshed, -1 = temporarily offline,
      * -2 = sign-in refused, -3 = account changed before publication. */
     int (*refreshLibrary)(void);
+    /* Explicit mobile QR renewal on the UI thread. 0 = no approval, prior
+     * session retained; 1 = new sign-in and its local library are ready;
+     * -1 = new sign-in saved but its local library could not be opened. */
+    int (*renewLibrarySession)(wchar_t* label, uint32_t cap);
 } GhAddonApi;
 
 enum { GH_WS_SORT_POPULAR = 0, GH_WS_SORT_NEWEST = 1, GH_WS_SORT_TRENDING = 3, GH_WS_SORT_SUBSCRIBED = 9 };

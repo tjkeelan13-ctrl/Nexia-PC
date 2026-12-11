@@ -49,6 +49,17 @@ inline ghsession::Reason FailureReason(Phase phase, Stage stage) {
     }
 }
 
+enum class RenewAction { Unavailable, WorkerRunning, TransfersRunning, Offer };
+
+inline RenewAction AccountRenewal(Phase displayed, Phase worker, Stage stage, bool transfers, bool provider)
+{
+    if (!provider || FailureReason(displayed, stage) != ghsession::Reason::SteamLoginConfirmation)
+        return RenewAction::Unavailable;
+    if (Active(worker)) return RenewAction::WorkerRunning;
+    if (worker != Phase::Failed) return RenewAction::Unavailable;
+    return transfers ? RenewAction::TransfersRunning : RenewAction::Offer;
+}
+
 inline const wchar_t* FailureMessage(ghsession::Reason reason) {
     using ghsession::Reason;
     switch (reason) {
