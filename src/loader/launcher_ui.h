@@ -2890,7 +2890,7 @@ static void LuiShowTransfer(uint32_t app)
         { std::lock_guard lock(g_padMutex); buttons = g_padState.wButtons; }
         const WORD pressed = buttons & ~previous;
         previous = buttons;
-        if (pressed & XINPUT_GAMEPAD_B) return;
+        if (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_A)) return;
         auto [result, p] = job->Read();
         if (result == ghdownload::Result::Installed) return; // The caller refreshes the library.
         if (result == ghdownload::Result::Running || result == ghdownload::Result::Queued) {
@@ -2899,7 +2899,7 @@ static void LuiShowTransfer(uint32_t app)
                 // Never automatically restart an explicitly stopped download.
                 LuiCancelTransfer(app);
             }
-            p.hint = job->stop.load() ? L"Stopping…   B  Back" : L"B  Continue in background     X  Stop download";
+            p.hint = job->stop.load() ? L"Stopping…   B  Back" : L"A  Continue in background     X  Stop download     B  Back";
         } else {
             p.hint = L"B  Back";
             if (result == ghdownload::Result::Stopped) p.phase = L"Stopped · resume from the library";
@@ -3783,6 +3783,36 @@ static const GhTitle* LuiWorkshopTitle(const LauncherItem& it)
 {
     const GhTitle* t = LuiModsTitle(it);
     return t && t->workshop && LuiWorkshopAddon() ? t : nullptr;
+}
+
+enum class LuiMenuAction {
+    None, Install, Refresh, Repair, Account, Remove, SignOut, FastDownloads,
+    Mods, Workshop, Subscription, Mount, Verify, Uninstall, Updates, Settings, FromPc
+};
+struct LuiActionRow { LuiMenuAction action; const wchar_t* label; };
+
+static LuiMenuAction LuiChooseAction(const wchar_t* title, std::vector<LuiActionRow> choices)
+{
+    if (choices.empty()) return LuiMenuAction::None;
+    ghinput::MenuController nav;
+    GhUiListVM vm;
+    vm.chrome.title.setElided(title);
+    vm.chrome.addHint(GH_GLYPH_A, L"Select");
+    vm.chrome.addHint(GH_GLYPH_B, L"Back");
+    vm.ctx = choices.data();
+    vm.count = static_cast<int>(choices.size());
+    vm.fill = [](void* context, int row, GhUiRow& out) {
+        out.title.setElided(static_cast<const LuiActionRow*>(context)[row].label);
+    };
+    for (;;) {
+        const WORD pressed = LuiMenuPressed(nav);
+        if (pressed & XINPUT_GAMEPAD_B) return LuiMenuAction::None;
+        if (pressed & XINPUT_GAMEPAD_A) return choices[vm.sel].action;
+        if ((pressed & XINPUT_GAMEPAD_DPAD_UP) && vm.sel > 0) --vm.sel;
+        if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) && vm.sel + 1 < vm.count) ++vm.sel;
+        g_lui.dc->BeginDraw(); GhUiPageList(vm); g_lui.dc->EndDraw();
+        LuiPresent(); Sleep(16);
+    }
 }
 
 #include "gh_workshop_page.h"
@@ -5306,36 +5336,6 @@ static bool LuiCheckOrPrepareSteamRuntime(LuiSteamRuntime& runtime);
 static void LuiReportSteamSetupFailure(uint32_t app, ghsession::Reason reason) noexcept;
 static ghsession::Reason LuiSteamSetupReason(ghsteamrt::Failure failure);
 #endif
-
-enum class LuiMenuAction {
-    None, Install, Refresh, Repair, Account, Remove, SignOut, FastDownloads,
-    Mods, Workshop, Verify, Uninstall, Updates, Settings, FromPc
-};
-struct LuiActionRow { LuiMenuAction action; const wchar_t* label; };
-
-static LuiMenuAction LuiChooseAction(const wchar_t* title, std::vector<LuiActionRow> choices)
-{
-    if (choices.empty()) return LuiMenuAction::None;
-    ghinput::MenuController nav;
-    GhUiListVM vm;
-    vm.chrome.title.setElided(title);
-    vm.chrome.addHint(GH_GLYPH_A, L"Select");
-    vm.chrome.addHint(GH_GLYPH_B, L"Back");
-    vm.ctx = choices.data();
-    vm.count = static_cast<int>(choices.size());
-    vm.fill = [](void* context, int row, GhUiRow& out) {
-        out.title.setElided(static_cast<const LuiActionRow*>(context)[row].label);
-    };
-    for (;;) {
-        const WORD pressed = LuiMenuPressed(nav);
-        if (pressed & XINPUT_GAMEPAD_B) return LuiMenuAction::None;
-        if (pressed & XINPUT_GAMEPAD_A) return choices[vm.sel].action;
-        if ((pressed & XINPUT_GAMEPAD_DPAD_UP) && vm.sel > 0) --vm.sel;
-        if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) && vm.sel + 1 < vm.count) ++vm.sel;
-        g_lui.dc->BeginDraw(); GhUiPageList(vm); g_lui.dc->EndDraw();
-        LuiPresent(); Sleep(16);
-    }
-}
 
 static bool LauncherPackages(bool forSteamPlay = false)
 {
@@ -10363,8 +10363,16 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                         (state == ghdownload::Result::Installed && titleView.scroll.index == 0)) {
                         closeTitle(); g_webLibDirty = true; continue;
                     }
+                    const bool canStop = transfer->Running() && !transfer->stop.load();
+                    if (titleView.scroll.index == 0) {
+                        if (navLeft || !canStop) titleView.actionIndex = 0;
+                        else if (navRight) titleView.actionIndex = 1;
+                    }
                     if (pressed & XINPUT_GAMEPAD_A) {
-                        if (retry) {
+                        if (canStop && titleView.actionIndex == 1) {
+                            LuiCancelTransfer(transfer->app);
+                            titleView.actionIndex = 0;
+                        } else if (retry) {
                             const auto source = std::find_if(all.begin(), all.end(), [&](const auto& row) {
                                 return row.app == transfer->app && row.acq && row.acq->acquire;
                             });

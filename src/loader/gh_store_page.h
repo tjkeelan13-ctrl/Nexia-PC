@@ -36,6 +36,7 @@ struct LuiTitleView {
         auto job = g_luiTransfer.Find(sourceApp);
         if (!job || job->signedOut.load()) return false;
         transfer = std::move(job);
+        actionIndex = 0;
         nextTransferRefresh = 0;
         return true;
     }
@@ -89,11 +90,16 @@ struct LuiTitleView {
         }
         lastFrame = frame;
         vm.hasChip = false;
-        vm.sel = vm.choiceCount = vm.hintCount = 0;
+        vm.choiceCount = vm.hintCount = 0;
         vm.addChoice(transferAction.c_str());
+        if (canStop) vm.addChoice(L"Stop download");
+        vm.sel = canStop ? actionIndex : 0;
         vm.note.setElided(transferNote.c_str());
         vm.addHint(GH_GLYPH_UPDOWN, L"Scroll");
-        if (canStop) vm.addHint(GH_GLYPH_X, L"Stop");
+        if (canStop) {
+            vm.addHint(GH_GLYPH_LEFTRIGHT, L"Choose action");
+            vm.addHint(GH_GLYPH_X, L"Stop");
+        }
         vm.addHint(GH_GLYPH_B, L"Back");
     }
     void Refresh(const LauncherItem& it) {

@@ -345,8 +345,16 @@ static void LauncherWorkshop(const GhTitle& title)
                 if (pressed&XINPUT_GAMEPAD_DPAD_LEFT) picture=(picture+count-1)%count;
                 if (pressed&XINPUT_GAMEPAD_DPAD_RIGHT) picture=(picture+1)%count;
             }
-            if (pressed&XINPUT_GAMEPAD_A) request({it->id},!(it->flags&GH_WS_SUBSCRIBED));
-            if (pressed&XINPUT_GAMEPAD_X) {
+            LuiMenuAction chosen = LuiMenuAction::None;
+            if (pressed&XINPUT_GAMEPAD_A) {
+                chosen = LuiChooseAction(it->title.c_str(), {
+                    {LuiMenuAction::Subscription, (it->flags&GH_WS_SUBSCRIBED) ? L"Unsubscribe" : L"Subscribe"},
+                    {LuiMenuAction::Mount, policy.disabled.count(it->id) ? L"Enable on launch" : L"Disable on launch"}
+                });
+                nav.Reset();
+            }
+            if (chosen == LuiMenuAction::Subscription) request({it->id},!(it->flags&GH_WS_SUBSCRIBED));
+            if (chosen == LuiMenuAction::Mount || (pressed&XINPUT_GAMEPAD_X)) {
                 auto changed=policy;
                 if (!changed.disabled.erase(it->id)) changed.disabled.insert(it->id);
                 save(std::move(changed));

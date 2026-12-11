@@ -18,7 +18,7 @@ inline void GhUiWorkshopDetail(const GhWorkshopDetailView& vm, float& offset)
     GhUiChrome chrome;
     chrome.title.set(L"Workshop");
     chrome.subline.setElided(vm.state);
-    chrome.addHint(GH_GLYPH_A, vm.subscribed ? L"Unsubscribe" : L"Subscribe");
+    chrome.addHint(GH_GLYPH_A, L"Item options");
     chrome.addHint(GH_GLYPH_X, vm.enabled ? L"Disable" : L"Enable");
     if (vm.pictures > 1) chrome.addHint(GH_GLYPH_LEFTRIGHT,L"Pictures");
     chrome.addHint(GH_GLYPH_UPDOWN,L"Scroll"); chrome.addHint(GH_GLYPH_B,L"Back");
