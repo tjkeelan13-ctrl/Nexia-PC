@@ -91,6 +91,10 @@ def build(directory, app):
             run("cmake", "--build", routing, "--config", "Release")
             run("ctest", "--test-dir", routing, "-C", "Release", "--output-on-failure")
     else:
+        hud_test = directory / "hud_pixels"
+        run("c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+            ROOT/"hardware/test_hud_pixels.cpp", "-o", hud_test)
+        run(hud_test)
         run("c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{src/'include'}",
             ROOT/"osmesa_probe.cpp", f"-L{target}", "-lOSMesa", f"-Wl,-rpath,{target}", "-o", directory/"probe")
         run(directory/"probe")
