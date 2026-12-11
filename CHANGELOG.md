@@ -2,6 +2,9 @@
 
 ## Experimental integration builds
 
+- The Xbox Steam client can try another connection server during sign-in and downloads. An interrupted owned-library refresh retries automatically with the saved account. [Install an owned game with the Xbox alone](docs/steam/README.md#install-an-owned-game-with-the-xbox-alone)
+- Games using the x64 Steam networking interface can now pass direct-IP listen and connect requests to their signed-in client. Garry’s Mod discovery, joining and Xbox hosting still need two-device tests. [In-game Steam support](docs/steam/in-game.md)
+
 - Inside a game, open **Menu + View → Game controls** to select **Menu focus**, **Pointer**, or **Game profile**. In menu focus, A selects, B backs out, the D-pad or left stick moves the highlight, and LB/RB switch tabs in games with compatible keyboard controls. The recommended Half-Life, Garry’s Mod, Half-Life 2 and Portal layouts support automatic menu focus. You can save the bumper tab keys per game and player. [Using a controller in a game’s own menus](docs/launcher/input.md#using-a-controller-in-a-games-own-menus)
 
 - Nexia menus share one controller layout. A selects, B goes back, and the D-pad and left stick move the highlight. LB/RB switch tabs in Settings, library filters and the in-game controller guide, and jump between sections on game pages.

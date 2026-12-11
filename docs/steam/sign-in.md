@@ -9,7 +9,7 @@ Where the code is: `QrSignIn` and `SignIn` in `corpus/addons/steam/steam_addon.c
 `CmClient::connect_and_secure()`:
 
 1. Fetches the server list from Steam's public Web API (`ISteamDirectory/GetCMList/v1/`).
-2. Opens a TCP connection to the first server. Messages are length-prefixed with a `VT01` magic.
+2. Tries up to four distinct connection servers advertised by Valve over verified HTTPS. Connection failures move on to the next candidate. Account sign-in begins once a server completes the secure connection. Messages are length-prefixed with a `VT01` magic.
 3. Completes the channel-encryption handshake. The client generates a session key, sends it
    RSA-OAEP-encrypted to Steam's public key, and from then on every message is AES-256-CBC encrypted
    with an HMAC-derived IV.
