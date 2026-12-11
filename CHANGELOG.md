@@ -2,6 +2,8 @@
 
 ## Experimental integration builds
 
+- Half-Life 2, Portal, Garry’s Mod, original Counter-Strike and the WASD + mouse preset share Half-Life’s right-stick aiming curve. For other games that accept controller and mouse input together, **Native + Half-Life look** gives the right stick the same response while keeping the game’s analog movement and buttons. [Controller presets](docs/launcher/input.md)
+
 - When Steam rejects the current saved sign-in, Nexia signs out that session on the Xbox and requests a new QR approval. A network interruption or game account-confirmation timeout keeps the saved login available while the launcher rechecks. [Steam sign-in](docs/steam/sign-in.md#later-launches)
 - In Half-Life, hold **Menu + View**, press **Y** and select **Send sequence report** to report a stalled guard or door while still in the game. The private report records fixed map, navigation-graph and frame observations and displays a delivery receipt. [Private sequence reports](docs/launcher/crash-report.md)
 - Fixed 32-bit directory lookups that could disagree with file opens in the game's mapped folders, including navigation graph directories. The Half-Life tram arrival remains open for a Series X retest. [Guard and door investigation](KNOWN_ISSUES.md#hl-006--guard-or-door-stalls-at-tram-arrival)
