@@ -89,6 +89,30 @@ int main()
     assert(ghart::FetchOne({99,GH_ART_HERO},false,counted) == ghart::SaveResult::Fetched);
     assert(requests == 1 && GetFileAttributesW(ghart::CachePath(99,GH_ART_HERO).c_str()) != INVALID_FILE_ATTRIBUTES);
 
+    // Different free-space floors emulate a development volume at its reserve
+    // and an independent LocalState with room. New pages use the second path.
+    ghart::Allow({99,100,101},{70});
+    ctx.reserve = UINT64_MAX;
+    ctx.alternateReserve = 1;
+    assert(ghart::FetchOne({100,GH_ART_COVER},false,counted) == ghart::SaveResult::Fetched);
+    auto fallback = ctx.alternate + ghart::LocalName(100,GH_ART_COVER);
+    assert(ghrepo::ReadFileAll(fallback,bytes,1024) && std::string(bytes.begin(),bytes.end()) == bitmap);
+    assert(GetFileAttributesW(ghart::CachePath(100,GH_ART_COVER).c_str()) == INVALID_FILE_ATTRIBUTES);
+    reset(100,GH_ART_COVER);
+    ghart::LoadLocal({100,GH_ART_COVER},true);
+    verify(100,GH_ART_COVER);
+
+    // An atomic rename can fail after a successful free-space check. An
+    // unrelated directory at the intended destination forces that case.
+    ctx.reserve = 1;
+    const auto lockedDestination = ghart::CachePath(101,GH_ART_HERO);
+    assert(CreateDirectoryW(lockedDestination.c_str(),nullptr));
+    assert(ghart::FetchOne({101,GH_ART_HERO},false,counted) == ghart::SaveResult::Fetched);
+    assert(ghrepo::ReadFileAll(ctx.alternate + ghart::LocalName(101,GH_ART_HERO),bytes,1024));
+    assert(std::string(bytes.begin(),bytes.end()) == bitmap);
+    assert(RemoveDirectoryW(lockedDestination.c_str()));
+    ctx.alternateReserve = 0;
+
     // Exercise the actual background worker without any on-screen requests.
     // A transient failure gets another turn after the other games have saved.
     ghart::Allow({700,701},{});
@@ -150,6 +174,12 @@ int main()
     ctx.fetchCv.notify_one();
     network.join();
     ctx.running = false;
+    // These two directories share a real volume. The lower floor of the
+    // alternate must never let writes consume the primary reserve.
+    assert(ghart::Init(ctx.dir,ctx.alternate,UINT64_MAX,nullptr,nullptr,1));
+    assert(ctx.sharedReserve.load() == UINT64_MAX);
+    assert(!ghart::HasTravelSpace(ctx.alternate,ctx.alternateReserve,70));
+    ghart::Shutdown();
     // Both idle workers must observe an immediate shutdown after startup.
     for (int i=0; i<8; ++i) {
         assert(ghart::Init(ctx.dir,ctx.alternate,6ull << 20,nullptr));

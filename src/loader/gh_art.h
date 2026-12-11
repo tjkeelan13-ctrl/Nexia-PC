@@ -136,8 +136,11 @@ struct Item {
 using Asset = std::pair<uint32_t,int>;
 struct TravelRequest { Asset asset; uint64_t readyAt = 0; };
 struct Ctx {
-    std::wstring dir, alternate;              // writable cache and previous storage location
-    uint64_t     reserve = kTravelReserveLocal; // zero opens the archive read-only
+    std::wstring dir, alternate;              // primary and fallback archives, both readable
+    uint64_t     reserve = kTravelReserveLocal, alternateReserve = 0;
+    // A volume may have more than one mount path. Keep the stricter reserve
+    // for metadata and artwork alike when both paths draw on the same bytes.
+    std::atomic<uint64_t> sharedReserve{0};
     void (*log)(const std::string&) = nullptr;
     std::atomic<bool(*)()> transfersActive{nullptr};
 
@@ -192,15 +195,11 @@ inline void Log(const std::string& s){ if (g_art.log) g_art.log(s); }
 // ---------------------------------------------------------------------------
 // Paths
 // ---------------------------------------------------------------------------
-inline std::wstring CachePath(uint32_t app, int kind)
+inline std::wstring LocalName(uint32_t app, int kind, bool absent = false)
 {
-    return g_art.dir + std::to_wstring(app) + (kind == GH_ART_HERO ? L".hero.jpg" : L".cover.jpg");
+    return std::to_wstring(app) + (kind == GH_ART_HERO ? L".hero" : L".cover") + (absent ? L".none" : L".jpg");
 }
-// An empty marker beside the asset: "asked, Steam has nothing".
-inline std::wstring AbsentPath(uint32_t app, int kind)
-{
-    return g_art.dir + std::to_wstring(app) + (kind == GH_ART_HERO ? L".hero.none" : L".cover.none");
-}
+inline std::wstring CachePath(uint32_t app, int kind) { return g_art.dir + LocalName(app,kind); }
 
 inline bool FileAgeDays(const std::wstring& p, uint64_t* days, uint64_t* modified = nullptr)
 {
@@ -220,9 +219,25 @@ inline bool FileAgeDays(const std::wstring& p, uint64_t* days, uint64_t* modifie
 // Check free space available to this app before publishing a new atomic file.
 inline bool HasTravelSpace(const std::wstring& dir, uint64_t reserve, uint64_t incoming)
 {
+    if (!reserve) return false; // read-only location
+    reserve = (std::max)(reserve,g_art.sharedReserve.load());
     ULARGE_INTEGER available{};
-    return reserve && GetDiskFreeSpaceExW(dir.c_str(), &available, nullptr, nullptr) &&
+    return !dir.empty() && GetDiskFreeSpaceExW(dir.c_str(), &available, nullptr, nullptr) &&
            available.QuadPart >= reserve && incoming <= available.QuadPart - reserve;
+}
+
+inline bool CurrentAbsence(uint32_t app, int kind)
+{
+    const auto name = LocalName(app,kind,true);
+    // Earlier builds recorded transient failures as missing. Trust a marker
+    // only when its directory has been migrated, including on read-only roots.
+    for (const auto* dir : {&g_art.dir,&g_art.alternate}) {
+        uint64_t days = 0;
+        if (!dir->empty() && FileAgeDays(*dir + name,&days) && days < kAbsentDays &&
+            GetFileAttributesW((*dir + L"absence.rule3").c_str()) != INVALID_FILE_ATTRIBUTES)
+            return true;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -435,17 +450,16 @@ inline void LoadLocal(Asset asset, bool visible)
     const auto [app,kind] = asset;
     std::vector<uint8_t> bytes, pixels;
     uint32_t w = 0, h = 0;
-    const auto path = CachePath(app,kind);
+    const auto name = LocalName(app,kind);
     for (const auto* dir : {&g_art.dir, &g_art.alternate}) {
         if (dir->empty()) continue;
-        if (ghrepo::ReadFileAll(*dir + path.substr(g_art.dir.size()), bytes, kMaxFetchBytes) &&
+        if (ghrepo::ReadFileAll(*dir + name, bytes, kMaxFetchBytes) &&
             DecodeAsset(bytes,kind,pixels,w,h)) {
             PublishPixels(asset,std::move(pixels),w,h);
             return;
         }
     }
-    uint64_t days = 0;
-    if (FileAgeDays(AbsentPath(app,kind), &days) && days < kAbsentDays) {
+    if (CurrentAbsence(app,kind)) {
         FinishUnavailable(asset,false);
         return;
     }
@@ -485,6 +499,21 @@ inline void WorkerLoop()
 
 enum class SaveResult { AlreadyLocal, Fetched, Retry, Storage, TransferActive };
 
+// Try each writable volume once for this file. File-specific failures such
+// as a locked destination must not cancel the rest of the library pass.
+inline SaveResult WriteArchiveFile(const std::wstring& name, const std::string& data)
+{
+    bool hadRoom = false;
+    for (const auto* dir : {&g_art.dir, &g_art.alternate}) {
+        const auto reserve = dir == &g_art.dir ? g_art.reserve : g_art.alternateReserve;
+        if (dir->empty() || !HasTravelSpace(*dir,reserve,data.size())) continue;
+        hadRoom = true;
+        if (TransfersActive()) return SaveResult::TransferActive;
+        if (ghrepo::WriteFileAtomic(*dir + name,data)) return SaveResult::Fetched;
+    }
+    return hadRoom ? SaveResult::Retry : SaveResult::Storage;
+}
+
 inline bool StoredImage(const std::wstring& path)
 {
     WIN32_FILE_ATTRIBUTE_DATA fa{};
@@ -497,14 +526,14 @@ template<class Fetch>
 inline SaveResult FetchOne(Asset asset, bool demanded, Fetch fetch)
 {
     const auto [app,kind] = asset;
-    const auto path = CachePath(app,kind);
+    const auto name = LocalName(app,kind);
     if (!demanded) {
-        if (StoredImage(path) || (!g_art.alternate.empty() &&
-            StoredImage(g_art.alternate + path.substr(g_art.dir.size())))) return SaveResult::AlreadyLocal;
-        uint64_t days = 0;
-        if (FileAgeDays(AbsentPath(app,kind), &days) && days < kAbsentDays) return SaveResult::AlreadyLocal;
+        if (StoredImage(g_art.dir + name) || (!g_art.alternate.empty() &&
+            StoredImage(g_art.alternate + name))) return SaveResult::AlreadyLocal;
+        if (CurrentAbsence(app,kind)) return SaveResult::AlreadyLocal;
         if (TransfersActive()) return SaveResult::TransferActive;
-        if (!HasTravelSpace(g_art.dir,g_art.reserve,1)) return SaveResult::Storage;
+        if (!HasTravelSpace(g_art.dir,g_art.reserve,1) &&
+            !HasTravelSpace(g_art.alternate,g_art.alternateReserve,1)) return SaveResult::Storage;
     }
     std::vector<uint8_t> bytes, pixels;
     uint32_t w = 0, h = 0;
@@ -523,8 +552,7 @@ inline SaveResult FetchOne(Asset asset, bool demanded, Fetch fetch)
     }
     if (!decoded) {
         if (absent) {
-            if (!TransfersActive() && HasTravelSpace(g_art.dir,g_art.reserve,1))
-                ghrepo::WriteFileAtomic(AbsentPath(app,kind), {});
+            WriteArchiveFile(LocalName(app,kind,true),{});
             ++g_art.missing;
         } else if (g_art.failed.fetch_add(1) == 0) {
             Log("art temporarily unavailable for app " + std::to_string(app));
@@ -534,16 +562,17 @@ inline SaveResult FetchOne(Asset asset, bool demanded, Fetch fetch)
     }
     // A visible game can display the image even if its atomic write fails.
     // Keep all existing offline pages and leave failed saves eligible to retry.
-    const bool transferring = TransfersActive();
-    const bool room = !transferring && HasTravelSpace(g_art.dir,g_art.reserve,bytes.size());
-    const bool saved = room && ghrepo::WriteFileAtomic(path,
-        std::string(reinterpret_cast<const char*>(bytes.data()),bytes.size()));
-    if (saved) DeleteFileW(AbsentPath(app,kind).c_str());
+    SaveResult result = SaveResult::TransferActive;
+    if (!TransfersActive())
+        result = WriteArchiveFile(name,std::string(reinterpret_cast<const char*>(bytes.data()),bytes.size()));
+    if (result == SaveResult::Fetched) {
+        const auto marker = LocalName(app,kind,true);
+        DeleteFileW((g_art.dir + marker).c_str());
+        if (!g_art.alternate.empty()) DeleteFileW((g_art.alternate + marker).c_str());
+    }
     ++g_art.fetched;
     PublishPixels(asset,std::move(pixels),w,h);
-    if (transferring) return SaveResult::TransferActive;
-    if (!room) return SaveResult::Storage;
-    return saved ? SaveResult::Fetched : SaveResult::Retry;
+    return result;
 }
 
 template<class Fetch>
@@ -872,18 +901,18 @@ inline void AllowAll(bool on)                      // the preview harness only
 //
 // The stamp is a file and not a setting because the cache is the only state
 // this decision concerns: delete the cache directory and the question is moot.
-inline void ForgetStaleAbsences()
+inline void ForgetStaleAbsences(const std::wstring& dir)
 {
-    const std::wstring stamp = g_art.dir + L"absence.rule3";
+    const std::wstring stamp = dir + L"absence.rule3";
     if (GetFileAttributesW(stamp.c_str()) != INVALID_FILE_ATTRIBUTES) return;
 
     int gone = 0;
     WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW((g_art.dir + L"*.none").c_str(), &fd);
+    HANDLE h = FindFirstFileW((dir + L"*.none").c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do {
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-            if (DeleteFileW((g_art.dir + fd.cFileName).c_str())) ++gone;
+            if (DeleteFileW((dir + fd.cFileName).c_str())) ++gone;
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
@@ -895,9 +924,37 @@ inline void ForgetStaleAbsences()
             "recorded before transient store errors were distinguished");
 }
 
+inline bool PrepareArchive(const std::wstring& dir)
+{
+    if (dir.empty()) return false;
+    auto path = dir;
+    while (!path.empty() && path.back() == L'\\') path.pop_back();
+    CreateDirectoryW(path.c_str(),nullptr);
+    const auto probe = dir + L"writable." + std::to_wstring(GetCurrentProcessId());
+    if (!ghrepo::WriteFileAtomic(probe,{})) return false;
+    DeleteFileW(probe.c_str());
+    ForgetStaleAbsences(dir);
+    return true;
+}
+
+inline bool VolumeSerial(std::wstring path, uint64_t& serial)
+{
+    while (!path.empty() && path.back() == L'\\') path.pop_back();
+    HANDLE dir = CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+    if (dir == INVALID_HANDLE_VALUE) return false;
+    FILE_ID_INFO id{};
+    const bool known = GetFileInformationByHandleEx(dir,FileIdInfo,&id,sizeof(id)) != 0;
+    if (known) serial = id.VolumeSerialNumber;
+    CloseHandle(dir);
+    return known;
+}
+
 // dir ends in a separator. A zero reserve enables reading previously saved
 // images from either location even when both volumes are read-only.
-inline bool Init(const std::wstring& dir, const std::wstring& alternate, uint64_t reserve, void (*log)(const std::string&), bool (*transfersActive)() = nullptr)
+inline bool Init(const std::wstring& dir, const std::wstring& alternate, uint64_t reserve, void (*log)(const std::string&),
+                 bool (*transfersActive)() = nullptr, uint64_t alternateReserve = 0)
 {
     if (g_art.running.load()) return true;
     g_art.log = log;
@@ -905,14 +962,16 @@ inline bool Init(const std::wstring& dir, const std::wstring& alternate, uint64_
     g_art.dir = dir;
     g_art.alternate = alternate;
     g_art.reserve = reserve;
+    g_art.alternateReserve = 0;
+    g_art.sharedReserve = 0;
     if (reserve) {
-        std::wstring d = dir;
-        while (!d.empty() && d.back() == L'\\') d.pop_back();
-        CreateDirectoryW(d.c_str(), nullptr);
-        const auto probe = dir + L"writable." + std::to_wstring(GetCurrentProcessId());
-        if (!ghrepo::WriteFileAtomic(probe, {})) return false;
-        DeleteFileW(probe.c_str());
-        ForgetStaleAbsences();
+        if (!PrepareArchive(dir)) return false;
+        if (alternateReserve && PrepareArchive(alternate)) {
+            g_art.alternateReserve = alternateReserve;
+            uint64_t first = 0, second = 0;
+            if (!VolumeSerial(dir,first) || !VolumeSerial(alternate,second) || first == second)
+                g_art.sharedReserve = (std::max)(reserve,alternateReserve);
+        }
     }
     g_art.stop = false;
     try {

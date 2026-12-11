@@ -463,8 +463,8 @@ static bool LuiInit()
     const auto devArt = std::wstring(kDevRoot) + L"gh_art\\";
     const auto localArt = std::wstring(kLocalState) + L"gh_art\\";
     auto artLog = [](const std::string& s){ Diag("ART " + s); };
-    if (!ghart::Init(devArt,localArt,ghart::kTravelReserveDev,artLog,LuiHasActiveGameDownloads) &&
-        !ghart::Init(localArt,devArt,ghart::kTravelReserveLocal,artLog,LuiHasActiveGameDownloads))
+    if (!ghart::Init(devArt,localArt,ghart::kTravelReserveDev,artLog,LuiHasActiveGameDownloads,ghart::kTravelReserveLocal) &&
+        !ghart::Init(localArt,devArt,ghart::kTravelReserveLocal,artLog,LuiHasActiveGameDownloads,ghart::kTravelReserveDev))
         ghart::Init(devArt,localArt,0,artLog,LuiHasActiveGameDownloads); // Full/read-only volumes can still serve old images.
 
     g_lui.ready = true;
