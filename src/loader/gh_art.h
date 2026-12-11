@@ -545,7 +545,7 @@ inline void FetchOne(Asset asset, bool demanded, Fetch fetch)
     }
     if (!decoded) {
         if (absent) {
-            ghrepo::WriteFileAtomic(AbsentPath(app,kind), {});
+            if (g_art.diskCap) ghrepo::WriteFileAtomic(AbsentPath(app,kind), {});
             ++g_art.missing;
         } else {
             if (g_art.failed.fetch_add(1) == 0) Log("art temporarily unavailable for app " + std::to_string(app));
@@ -562,7 +562,7 @@ inline void FetchOne(Asset asset, bool demanded, Fetch fetch)
         g_art.prefetch.clear();
         return;
     }
-    const bool saved = ghrepo::WriteFileAtomic(CachePath(app,kind),
+    const bool saved = g_art.diskCap && ghrepo::WriteFileAtomic(CachePath(app,kind),
         std::string(reinterpret_cast<const char*>(bytes.data()),bytes.size()));
     if (saved) {
         DeleteFileW(AbsentPath(app,kind).c_str());
@@ -574,7 +574,7 @@ inline void FetchOne(Asset asset, bool demanded, Fetch fetch)
 
 inline void NetworkLoop()
 {
-    PruneDisk();
+    if (g_art.diskCap) PruneDisk();
     for (;;) {
         Asset asset;
         bool demanded;
@@ -844,7 +844,7 @@ inline void Allow(const std::vector<uint32_t>& apps, const std::vector<uint32_t>
 // continually restart a bounded pass. Draw requests always take precedence.
 inline void Prefetch(const std::vector<uint32_t>& order)
 {
-    if (!g_art.running) return;
+    if (!g_art.running || !g_art.diskCap) return;
     std::lock_guard lock(g_art.mu);
     if (order == g_art.previousOrder) return;
     g_art.previousOrder = order;
@@ -907,20 +907,15 @@ inline bool Init(const std::wstring& dir, const std::wstring& alternate, uint64_
     g_art.dir = dir;
     g_art.alternate = alternate;
     g_art.diskCap = diskCap;
-    {   // CreateDirectoryW wants the path without its trailing separator.
+    if (diskCap) {
         std::wstring d = dir;
         while (!d.empty() && d.back() == L'\\') d.pop_back();
         CreateDirectoryW(d.c_str(), nullptr);
-        const DWORD at = GetFileAttributesW(d.c_str());
-        if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) {
-            Log("no cache directory (" + std::to_string(GetLastError()) + "); art is off");
-            return false;
-        }
+        const auto probe = dir + L"writable." + std::to_wstring(GetCurrentProcessId());
+        if (!ghrepo::WriteFileAtomic(probe, {})) return false;
+        DeleteFileW(probe.c_str());
+        ForgetStaleAbsences();
     }
-    const auto probe = dir + L"writable." + std::to_wstring(GetCurrentProcessId());
-    if (!ghrepo::WriteFileAtomic(probe, {})) return false;
-    DeleteFileW(probe.c_str());
-    ForgetStaleAbsences();
     g_art.stop = false;
     try {
         g_art.worker = std::thread(&WorkerLoop);

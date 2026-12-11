@@ -464,8 +464,9 @@ static bool LuiInit()
     const auto devArt = std::wstring(kDevRoot) + L"gh_art\\";
     const auto localArt = std::wstring(kLocalState) + L"gh_art\\";
     auto artLog = [](const std::string& s){ Diag("ART " + s); };
-    if (!ghart::Init(devArt,localArt,ghart::kDiskCapDev,artLog))
-        ghart::Init(localArt,devArt,ghart::kDiskCapLocal,artLog);
+    if (!ghart::Init(devArt,localArt,ghart::kDiskCapDev,artLog) &&
+        !ghart::Init(localArt,devArt,ghart::kDiskCapLocal,artLog))
+        ghart::Init(devArt,localArt,0,artLog); // Full/read-only volumes can still serve old images.
 
     g_lui.ready = true;
     OverlayBakePanels();
@@ -590,7 +591,7 @@ static uint32_t LuiReadAppIdFile(const std::wstring& dir, bool* fromSteamIdFile 
 {
     if (fromSteamIdFile) *fromSteamIdFile = false;
     std::vector<uint8_t> b;
-    if (ReadWholeFile(dir + L"steam_appid.txt", b, true) && !b.empty()) {
+    if (ghrepo::ReadFileAll(dir + L"steam_appid.txt", b, 4096) && !b.empty()) {
         std::string s(b.begin(), b.end());
         if (const auto id = ghart::SteamPublicAppId(s)) {
             if (fromSteamIdFile) *fromSteamIdFile = true;
@@ -601,7 +602,7 @@ static uint32_t LuiReadAppIdFile(const std::wstring& dir, bool* fromSteamIdFile 
         if (uint32_t a = (uint32_t)strtoul(s.c_str(), nullptr, 10)) return a;
     }
     b.clear();
-    if (ReadWholeFile(dir + L"gh_install.txt", b, true) && !b.empty()) {
+    if (ghrepo::ReadFileAll(dir + L"gh_install.txt", b, 4096) && !b.empty()) {
         std::string s(b.begin(), b.end());
         size_t k = s.find("app=");
         if (k != std::string::npos)

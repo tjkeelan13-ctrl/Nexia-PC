@@ -80,6 +80,15 @@ int main()
         assert(ghart::Init(ctx.dir,ctx.alternate,6ull << 20,nullptr));
         ghart::Shutdown();
     }
+    assert(ghart::Init(ctx.dir,ctx.alternate,0,nullptr));
+    ghart::Allow({42},{});
+    reset(42,GH_ART_HERO);
+    ghart::LoadLocal({42,GH_ART_HERO},true);
+    verify(42,GH_ART_HERO);
+    ghart::Prefetch({42});
+    { std::lock_guard lock(ctx.mu); assert(ctx.prefetch.empty()); }
+    ghart::Shutdown();
+    assert(GetFileAttributesW(hero.c_str()) != INVALID_FILE_ATTRIBUTES);
     std::filesystem::remove_all(dir);
     CoUninitialize();
     std::cout << "Offline WIC cache reads, legacy location, fallback scope, atomic writes and budget passed\n";
