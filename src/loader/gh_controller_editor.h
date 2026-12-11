@@ -258,10 +258,11 @@ static void LuiEditPlayerBindings(LuiBindingContext& context, const LauncherItem
             {L"Save without switching players",L""}},choice);
         if (choice<0) return;
         if (choice==0) {
-            const char* presets[] = {"title-default","builtin-off","builtin-source","builtin-equipment","builtin-wasd","builtin-mouse","builtin-wasd-vgui"};
+            const char* presets[] = {"title-default","builtin-off","builtin-source","builtin-equipment","builtin-wasd","builtin-mouse","builtin-wasd-vgui","builtin-native-look"};
             const int p=LuiBindingChoice(context,L"Controller preset",L"Choose Recommended to follow this game's title profile.",{
                 {L"Recommended for this game",L""},{L"Native game controls",L""},{L"Classic FPS + menus",L""},
-                {L"Native + bumper wheel",L""},{L"WASD + mouse",L""},{L"Pointer",L""},{L"WASD + Source menus",L""}});
+                {L"Native + bumper wheel",L""},{L"WASD + mouse",L""},{L"Pointer",L""},{L"WASD + Source menus",L""},
+                {L"Native + Half-Life look",L"Right stick as mouse"}});
             if (p>=0) {
                 recommended=p==0;
                 if (recommended) loadRecommended();

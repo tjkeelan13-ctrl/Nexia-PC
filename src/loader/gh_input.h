@@ -246,6 +246,7 @@ static bool GhInputIsBuiltinId(const char* id)
                   strcmp(id, "builtin-mouse") == 0 ||
                   strcmp(id, "builtin-wasd") == 0 || strcmp(id, "builtin-wasd-vgui") == 0 ||
                   strcmp(id, "builtin-source") == 0 || strcmp(id, "builtin-equipment") == 0 ||
+                  strcmp(id, "builtin-native-look") == 0 ||
                   strcmp(id,"builtin-goldsrc")==0 || strcmp(id,"builtin-gmod")==0);
 }
 
@@ -275,9 +276,19 @@ static void GhInputMakeMouse(GhInputProfile& p)
     p.bind[GH_SRC_RS].kind = GH_TGT_MOUSE;
 }
 
-static void GhInputMakeWasd(GhInputProfile& p)
+static void GhInputMakeNativeLook(GhInputProfile& p)
 {
     GhInputMakeOff(p);
+    strcpy_s(p.id, "builtin-native-look");
+    wcscpy_s(p.name, L"Native + Half-Life look");
+    // Every built-in gameplay mouse-look layout shares the Half-Life threshold.
+    p.lookDead = 3000;
+    p.bind[GH_SRC_RS].kind = GH_TGT_MOUSE;
+}
+
+static void GhInputMakeWasd(GhInputProfile& p)
+{
+    GhInputMakeNativeLook(p);
     strncpy(p.id, "builtin-wasd", 31);
     wcsncpy(p.name, L"WASD + Mouse", 31);
     p.bind[GH_SRC_A].kind  = GH_TGT_MOUSE_LEFT;
@@ -293,7 +304,6 @@ static void GhInputMakeWasd(GhInputProfile& p)
     p.bind[GH_SRC_START].kind = GH_TGT_KEY; p.bind[GH_SRC_START].vk = VK_ESCAPE;
     p.bind[GH_SRC_BACK].kind  = GH_TGT_KEY; p.bind[GH_SRC_BACK].vk  = VK_TAB;
     p.bind[GH_SRC_LS].kind = GH_TGT_WASD;
-    p.bind[GH_SRC_RS].kind = GH_TGT_MOUSE;
 }
 
 static void GhInputMakeSource(GhInputProfile& p)
@@ -317,7 +327,6 @@ static void GhInputMakeClassicTitle(GhInputProfile& p,bool gmod)
     strcpy(p.id,gmod ? "builtin-gmod" : "builtin-goldsrc");
     wcscpy(p.name,gmod ? L"Garry's Mod" : L"Half-Life");
     p.dead=8000;      // full-strength digital walking from an intentional left-stick movement
-    p.lookDead=3000;  // independent radial camera deadzone
     if (!gmod) {
         p.bind[GH_SRC_LS]={GH_TGT_GAME_MOVE,0};
         p.bind[GH_SRC_RT]={GH_TGT_GAME_JUMP,0};
@@ -344,6 +353,7 @@ static bool GhInputBuiltinById(const char* id, GhInputProfile& p)
     }
     if (strcmp(id, "builtin-source") == 0) { GhInputMakeSource(p); return true; }
     if (strcmp(id, "builtin-equipment") == 0) { GhInputMakeEquipment(p); return true; }
+    if (strcmp(id, "builtin-native-look") == 0) { GhInputMakeNativeLook(p); return true; }
     if (strcmp(id, "builtin-off") == 0)   { GhInputMakeOff(p);   return true; }
     if (strcmp(id, "builtin-mouse") == 0) { GhInputMakeMouse(p); return true; }
     if (strcmp(id, "builtin-wasd-vgui") == 0) {
@@ -1335,6 +1345,7 @@ static int GhInputList(GhProfileInfo* out, int cap)
     add("builtin-goldsrc",L"Half-Life",true);
     add("builtin-gmod",L"Garry's Mod",true);
     add("builtin-equipment", L"Native + bumper wheel", true);
+    add("builtin-native-look", L"Native + Half-Life look", true);
 
     const auto localProfile = GhInputScope{g_ghGameKey.load(),g_inputIsSteam,g_inputPlayer}.ProfileId();
     WIN32_FIND_DATAW fd{};

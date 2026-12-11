@@ -62,7 +62,7 @@ int wmain(int argc,wchar_t** argv)
 {
     if (argc!=2 || !std::filesystem::create_directory(argv[1])) return 2;
     std::filesystem::current_path(argv[1]);
-    GhTitle hl{70,"builtin-goldsrc"}, gmod{4000,"builtin-gmod"}, hl2{220,"builtin-wasd"};
+    GhTitle hl{70,"builtin-goldsrc"}, gmod{4000,"builtin-gmod"}, hl2{220,"builtin-wasd-vgui"};
     EnsureRealDir(L"valve");
     assert(ghrepo::WriteFileAtomic(L"valve\\config.cfg","unbindall\nbind W +forward\nbind D +moveright\nbind SPACE +moveleft\nbind J +jump\n"));
     launch(hl);
@@ -154,7 +154,30 @@ int wmain(int argc,wchar_t** argv)
     GhInputSetSens(150);
     assert(g_ghProf.sens==150 && !GhInputIsBuiltinId(g_ghProf.id));
     launch(hl); assert(g_ghProf.sens==150 && g_ghProf.bind[GH_SRC_RT].kind==GH_TGT_GAME_JUMP);
-    launch(hl2); assert(!GhInputFilterMerged()); assert(!strcmp(g_ghProf.id,"builtin-wasd") && g_ghProf.lookDead==-1);
+    // Shipped FPS presets share Half-Life's right-stick threshold without
+    // replacing a game's own button layout or an existing player's settings.
+    for (const char* id : {"builtin-goldsrc","builtin-gmod","builtin-wasd-vgui","builtin-source","builtin-wasd"}) {
+        GhInputProfile fps{};
+        assert(GhInputBuiltinById(id,fps) && fps.lookDead==3000 && fps.bind[GH_SRC_RS].kind==GH_TGT_MOUSE);
+    }
+    launch(hl2);
+    assert(!strcmp(g_ghProf.id,"builtin-wasd-vgui") && g_ghProf.dead==8000 &&
+        g_ghProf.menuArrowTabs && g_ghProf.bind[GH_SRC_LB].vk=='Q');
+    GhInputScope sourcePlayer{220,true,2};
+    const std::string legacyProfile="id old-wasd\nname Local layout\nsens 135\ninvert 1\ndead 11000\nbind RS mouse\nbind LS wasd\n";
+    assert(GhInputWriteBytes(GhInputProfPath("old-wasd"),legacyProfile) &&
+        sourcePlayer.Store("old-wasd",true) && sourcePlayer.Activate());
+    launch(hl2);
+    assert(g_inputPlayer==2 && !strcmp(g_ghProf.id,"old-wasd") && g_ghProf.sens==135 &&
+        g_ghProf.invertY && g_ghProf.dead==11000 && g_ghProf.lookDead==-1);
+    GhProfileInfo layouts[64]{};
+    const auto end=layouts+GhInputList(layouts,64);
+    const auto hybrid=std::find_if(layouts,end,[](const GhProfileInfo& info) {
+        return !strcmp(info.id,"builtin-native-look");
+    });
+    assert(hybrid!=end && hybrid->builtin && !wcscmp(hybrid->name,L"Native + Half-Life look"));
+    GhInputProfile pointer{};
+    assert(GhInputBuiltinById("builtin-mouse",pointer) && pointer.precisionPointer && pointer.lookDead==-1);
     GhTitle native{123,"builtin-off"};
     launch(native); tick(XINPUT_GAMEPAD_A,0,27000);
     // Picking focus with A and a tilted stick cannot operate the guest.
