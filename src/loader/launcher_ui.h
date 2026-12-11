@@ -43,6 +43,7 @@
 #include "gh_pak.h"          // record packs (§44): the shader corpus
 #include "gh_mods.h"         // §51 M1: Thunderstore mods into r2modman-layout profiles
 #include "qrcodegen.h"       // QR codes on the TV (corpus/vendor/qrcodegen, MIT)
+#include "gh_library_match.h"
 #include "gh_addon_abi.h"    // add-on DLL ABI (Step 4): an installed add-on is one more library source
 // Theming (U0/U1). gh_theme.h is the token model, gh_ui.h the primitives that
 // read it, gh_ui_layout*.h the renderers. A page built on these draws through
@@ -481,22 +482,6 @@ static bool LuiInit()
 // USB root, so auto-discovery there is not reliable). Always ends with a
 // "Continue" fallback that launches the default guest.
 // ---------------------------------------------------------------------------
-static std::wstring LuiExeBase(const std::wstring& path)
-{
-    size_t s = path.find_last_of(L"\\/");
-    std::wstring name = (s == std::wstring::npos) ? path : path.substr(s + 1);
-    size_t d = name.find_last_of(L'.');
-    return (d == std::wstring::npos) ? name : name.substr(0, d);
-}
-
-// Folder name of a guest path ("20XX\\20XX.exe" -> "20XX"). Used for display
-// and for de-duping the owned library against an install.
-static std::wstring LuiFolderOf(const std::wstring& guest)
-{
-    size_t s = guest.find_last_of(L"\\/");
-    return (s == std::wstring::npos) ? std::wstring() : guest.substr(0, s);
-}
-
 // The title's whole install: under a Greenhouse root (gh_games\ or LocalState\game\)
 // that is the FIRST folder below the root, wherever the exe sits inside it. It used
 // to be the exe's own folder, which for a game that keeps its exe in a subfolder
@@ -1668,7 +1653,7 @@ static std::wstring LuiRowName(const LauncherItem& it)
         }
     if (const GhTitle* t = LuiTitleFor(it))
         if (!t->name.empty()) return GhUtf8ToW(t->name);
-    return LuiExeBase(it.guest);
+    return ghlibrary::ExeBase(it.guest);
 }
 
 static bool LuiSeenGuest(const std::vector<LauncherItem>& out, const std::wstring& g)
@@ -1782,7 +1767,7 @@ static void LuiSrcConfigured(std::vector<LauncherItem>& out)
     if (LuiSeenGuest(out, cfg) || !LuiGuestOnDisk(cfg)) return;
     LauncherItem it;
     it.guest = cfg;
-    it.display = LuiExeBase(cfg);
+    it.display = ghlibrary::ExeBase(cfg);
     it.sub = (cfg.size() >= 2 && cfg[1] == L':') ? L"USB" : L"configured";
     it.source = "configured";
     out.push_back(it);
@@ -1803,7 +1788,7 @@ static void LuiSrcUsb(std::vector<LauncherItem>& out)
         while (!line.empty() && (line.back()==L' '||line.back()==L'\t')) line.pop_back();
         while (!line.empty() && (line.front()==L' '||line.front()==L'\t')) line.erase(line.begin());
         if (LuiSeenGuest(out, line) || !LuiGuestOnDisk(line)) continue;
-        LauncherItem it; it.guest = line; it.display = LuiExeBase(line); it.sub = L"USB";
+        LauncherItem it; it.guest = line; it.display = ghlibrary::ExeBase(line); it.sub = L"USB";
         it.source = "usb";
         out.push_back(it);
     }
@@ -1918,26 +1903,26 @@ static GhAddonRow LuiItemToAddonRow(const LauncherItem& it)
 
 static const LibrarySource* LuiAddonSource(int k);
 
-// The app ids the signed-in account's library reported in this enumeration, and
-// the ONLY ids art may ever be fetched for (gh_art.h). It is collected here, in
-// the one place rows come off an add-on's library, rather than inferred from the
-// finished list: the console's own installed-games scan knows nothing about
-// ownership. Owned games without art still keep their typographic tile.
-static std::vector<uint32_t> g_luiArtOwned;
+// Preserve the signed-in provider's order for media prefetch. Managed installs
+// qualify separately for public art and never grant account download access.
+static std::vector<uint32_t> g_luiArtOwned;    // Steam's original enumeration order
+static std::unordered_set<uint32_t> g_luiOwnedApps;
 static void LuiArtOwn(uint32_t app)
 {
-    if (!app) return;
-    for (uint32_t a : g_luiArtOwned) if (a == app) return;
-    g_luiArtOwned.push_back(app);
+    if (app && g_luiOwnedApps.insert(app).second) g_luiArtOwned.push_back(app);
 }
 
-struct LuiAddonEmitCtx { int k; std::vector<LauncherItem>* out; };
+struct LuiAddonEmitCtx {
+    int k;
+    std::vector<LauncherItem>& out;
+    ghlibrary::MergeIndex index;
+};
 template <int K> static void LuiAddonEnum(std::vector<LauncherItem>& out)
 {
     LuiAddon& a = g_luiAddons[K];
     const auto& library = a.library ? *a.library : a.api;
     if (!library.enumerate) return;
-    LuiAddonEmitCtx ctx{ K, &out };
+    LuiAddonEmitCtx ctx{K, out, {}};
     library.enumerate(&ctx, [](void* c, const GhAddonRow* r) {
         auto* x = (LuiAddonEmitCtx*)c;
         // The ABI's rule is "read only the fields the other side's size covers", so the
@@ -1954,15 +1939,9 @@ template <int K> static void LuiAddonEnum(std::vector<LauncherItem>& out)
         // the row, its folder or its exe) is not listed twice: the earlier row gets the
         // id and name instead, and the source claims it for resume / verify.
         if (it.kind == LauncherItem::kAcquire) {
-            for (auto& e : *x->out) {
-                if (!strcmp(e.source, "custom") || (e.app && it.app && e.app != it.app)) continue;
-                bool same = (it.app && e.app == it.app);
-                if (_wcsicmp(e.display.c_str(), it.display.c_str()) == 0) same = true;
-                std::wstring folder = LuiFolderOf(e.guest);
-                if (!folder.empty() && _wcsicmp(folder.c_str(), it.display.c_str()) == 0) same = true;
-                if (_wcsicmp(LuiExeBase(e.guest).c_str(), it.display.c_str()) == 0) same = true;
-                if (!same) continue;
-                if (!e.app) e.app = it.app;
+            const size_t i = x->index.Claim(x->out, it.app, it.display);
+            if (i < x->out.size()) {
+                auto& e = x->out[i];
                 if (e.display.empty()) e.display = it.display;
                 if (!e.acq) e.acq = LuiAddonSource(x->k);
                 // The play record only the library knows, onto the row that is kept.
@@ -1975,7 +1954,7 @@ template <int K> static void LuiAddonEnum(std::vector<LauncherItem>& out)
             }
         }
         if (it.kind == LauncherItem::kAcquire || g_luiAddons[x->k].api.canVerify) it.acq = LuiAddonSource(x->k);
-        x->out->push_back(std::move(it));
+        x->out.push_back(std::move(it));
     });
 }
 // GhAddonApi::claims: rows other sources reported that this add-on can resume / verify.
@@ -2730,7 +2709,7 @@ static const GhAddonApi* LuiPackagedTransfer()
 static const GhAddonApi* LuiBackgroundProvider(const LauncherItem& it, std::string& accountHash)
 {
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-    if (!it.app || std::find(g_luiArtOwned.begin(), g_luiArtOwned.end(), it.app) == g_luiArtOwned.end())
+    if (!it.app || !g_luiOwnedApps.count(it.app))
         return nullptr;
     for (int k = 0; k < g_luiAddonN; ++k) {
         const auto& source = g_luiAddons[k];
@@ -3131,6 +3110,7 @@ static bool LuiCanVerify(const LauncherItem& it)
 static std::vector<LauncherItem> LuiEnumerate()
 {
     std::vector<LauncherItem> out;
+    g_luiOwnedApps.clear();
     g_luiArtOwned.clear();          // refilled by LuiAddonEnum as the library reports
     size_t n = 0; const LibrarySource* src = LuiSources(n);
     for (size_t k = 0; k < n; ++k) src[k].enumerate(out);
@@ -3214,7 +3194,7 @@ static void LuiRestoreTransfer(uint32_t launching, const std::vector<LauncherIte
             continue;
         }
         if (app == launching || g_luiTransfer.Active(app)) continue;
-        if (std::find(g_luiArtOwned.begin(), g_luiArtOwned.end(), app) == g_luiArtOwned.end()) continue;
+        if (!g_luiOwnedApps.count(app)) continue;
         for (const auto& it : all) {
             if (it.app != app || !it.acq) continue;
             if (!verify && it.kind == LauncherItem::kLaunch && !it.incomplete) DeleteFileW(saved.path.c_str());
@@ -3760,7 +3740,7 @@ static const GhTitle* LuiModsTitle(const LauncherItem& it)
 {
     if (it.kind != LauncherItem::kLaunch || it.guest.empty()) return nullptr;
     if (0 == strcmp(it.source, "custom")) return nullptr;   // §65: an uploaded exe is nobody's title
-    const std::wstring exe = LuiExeBase(it.guest) + L".exe";
+    const std::wstring exe = ghlibrary::ExeBase(it.guest) + L".exe";
     const GhTitle* t = GhTitleMatch(exe, it.app);
     return (t && t->steamAppId) ? t : nullptr;
 }

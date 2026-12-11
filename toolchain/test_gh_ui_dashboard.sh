@@ -16,3 +16,6 @@ echo "Dashboard navigation, status and labels: passed"
   "$here/test_gh_library_focus.cpp" -o "$out/test-library-focus"
 "$out/test-library-focus"
 echo "Library focus restoration and held controls: passed"
+"${CXX:-g++}" -std=c++20 -Wall -Wextra -Werror -pedantic \
+  "$here/test_gh_library_match.cpp" -o "$out/test-library-match"
+"$out/test-library-match"
