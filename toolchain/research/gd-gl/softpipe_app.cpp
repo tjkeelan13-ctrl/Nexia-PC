@@ -27,7 +27,7 @@ struct View : winrt::implements<View, app::IFrameworkViewSource, app::IFramework
         const auto window = ui::CoreWindow::GetForCurrentThread();
         window.Activate();
         window.Dispatcher().ProcessEvents(ui::CoreProcessEventsOption::ProcessAllIfPresent);
-        const std::wstring file = std::wstring(winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path()) + L"\\softpipe-result.txt";
+        const std::wstring folder(winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path());
         nexiagl::CoreWindowPresenter presenter;
         char detail[64]{};
         const char* status = softwareFrame();
@@ -46,11 +46,15 @@ struct View : winrt::implements<View, app::IFrameworkViewSource, app::IFramework
             }
         }
         std::FILE* stream = nullptr;
-        if (!_wfopen_s(&stream, file.c_str(), L"wb")) {
+        if (!_wfopen_s(&stream, (folder + L"\\graphics-capabilities.txt").c_str(), L"wb")) {
+            std::fprintf(stream, "adapter=%s\nshader-model=%s\n", presenter.AdapterType(), presenter.ShaderModel());
+            std::fclose(stream);
+        }
+        if (!_wfopen_s(&stream, (folder + L"\\softpipe-result.txt").c_str(), L"wb")) {
             std::fputs(status, stream);
             std::fclose(stream);
         }
-        nexiagl::ShowXboxResult(status);
+        nexiagl::ShowXboxResult(status, presenter.AdapterType(), presenter.ShaderModel());
     }
     void Uninitialize() {}
 };

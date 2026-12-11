@@ -8,7 +8,7 @@
 #include <string>
 
 namespace nexiagl {
-inline void ShowXboxResult(const char* status) {
+inline void ShowXboxResult(const char* status, const char* adapter, const char* shaderModel) {
     using namespace winrt::Windows;
     if (System::Profile::AnalyticsInfo::VersionInfo().DeviceFamily() != L"Windows.Xbox") return;
 
@@ -20,6 +20,10 @@ inline void ShowXboxResult(const char* status) {
         text.append(winrt::to_hstring(status));
         text += L". Please include this code when reporting the result.";
     }
+    text += L"\nD3D presenter: ";
+    text.append(winrt::to_hstring(adapter));
+    text += L"\nReported shader model: ";
+    text.append(winrt::to_hstring(shaderModel));
     UI::Popups::MessageDialog dialog(text, L"Nexia PC OpenGL test");
     dialog.Commands().Append(UI::Popups::UICommand(L"Close"));
     auto dispatcher = UI::Core::CoreWindow::GetForCurrentThread().Dispatcher();

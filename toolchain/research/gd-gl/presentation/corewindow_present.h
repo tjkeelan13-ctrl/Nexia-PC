@@ -24,6 +24,9 @@ class CoreWindowPresenter {
     Uploader uploader;
     HRESULT last = E_UNEXPECTED;
     bool ready = false;
+    // These describe the D3D presenter. Mesa softpipe itself runs on the CPU.
+    const char* adapterType = "unknown";
+    const char* shaderModel = "unavailable";
 public:
     CoreWindowPresenter() = default;
     CoreWindowPresenter(const CoreWindowPresenter&) = delete;
@@ -37,6 +40,8 @@ public:
     }
 
     HRESULT LastStatus() const { return last; }
+    const char* AdapterType() const { return adapterType; }
+    const char* ShaderModel() const { return shaderModel; }
     HRESULT Initialize(IUnknown* coreWindow, UINT width, UINT height) {
         if (device12 || !coreWindow || !width || !height || width > maxEdge || height > maxEdge)
             return last = E_INVALIDARG;
@@ -66,6 +71,19 @@ private:
             if (FAILED(hr)) return hr;
             hr = D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device12));
             if (FAILED(hr)) return hr;
+        }
+        ComPtr<IDXGIAdapter1> selected;
+        DXGI_ADAPTER_DESC1 adapter{};
+        if (SUCCEEDED(factory->EnumAdapterByLuid(device12->GetAdapterLuid(), IID_PPV_ARGS(&selected))) &&
+            SUCCEEDED(selected->GetDesc1(&adapter)))
+            adapterType = adapter.Flags & DXGI_ADAPTER_FLAG_SOFTWARE ? "software" : "hardware";
+        // Request only the minimum needed by Mesa's D3D12 driver. A positive
+        // result still needs a real shader compile and draw on the console.
+        D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_0};
+        if (SUCCEEDED(device12->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof model))) {
+            if (model.HighestShaderModel >= D3D_SHADER_MODEL_6_0) shaderModel = "6.0 or later";
+            else if (model.HighestShaderModel == D3D_SHADER_MODEL_5_1) shaderModel = "5.1";
+            else shaderModel = "below 5.1";
         }
         D3D12_COMMAND_QUEUE_DESC q{};
         q.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
