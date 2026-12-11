@@ -8,6 +8,7 @@
 
 #include <chrono>
 
+#include "gh_keyboard_delivery.h"
 #include "gh_universal_input.h"
 #include "gh_pro_controls.h"
 #include "gh_guest_menu.h"
@@ -82,7 +83,6 @@ struct GhPadSwallow {
 static GhInputProfile g_ghProf{};
 static std::atomic<uint32_t> g_ghGameKey = 0;
 static bool           g_ghProfOn  = false;  // applied this session (mirrors g_kmRemapOn)
-static bool           g_synVk[256] = {};
 static unsigned       g_synMouse   = 0;
 static_assert(GH_SRC_LS == ghcontrols::ButtonCount);
 static ghcontrols::Chords g_inputChords;
@@ -732,35 +732,13 @@ static UINT GhVkToScan(int vk, bool* extended)
 
 static void GhInputSetSynKey(int vk, bool down)
 {
-    if (vk <= 0 || vk > 255) return;
-    bool ext = false;
-    const UINT scan = GhVkToScan(vk, &ext);
-    LPARAM lp = 1 | ((LPARAM)scan << 16) | (ext ? ((LPARAM)1 << 24) : 0);
-    if (down) {
-        if (g_synVk[vk]) return;
-        bool was = false;
-        {
-            std::lock_guard<std::mutex> lk(g_kmMutex);
-            was = g_vkDown[vk];
-            g_vkDown[vk] = true;
-            g_kmActive = true;
-        }
-        g_synVk[vk] = true;
-        if (!was) {
-            KM_Push(WM_KEYDOWN, (WPARAM)vk, lp);
-            if (GhRawInput() & 4) PushRawKeyboard((USHORT)vk, (USHORT)scan, true, ext);
-        }
-    } else {
-        if (!g_synVk[vk]) return;
-        g_synVk[vk] = false;
-        {
-            std::lock_guard<std::mutex> lk(g_kmMutex);
-            g_vkDown[vk] = false;
-        }
-        lp |= ((LPARAM)1 << 30) | ((LPARAM)1 << 31);
-        KM_Push(WM_KEYUP, (WPARAM)vk, lp);
-        if (GhRawInput() & 4) PushRawKeyboard((USHORT)vk, (USHORT)scan, false, ext);
-    }
+    if (vk <= 0 || vk > 255 || g_synVk[vk].load(std::memory_order_relaxed) == down) return;
+    bool extended = false;
+    const UINT scan = GhVkToScan(vk, &extended);
+    LPARAM lp = 1 | ((LPARAM)scan << 16);
+    if (extended) lp |= (LPARAM)1 << 24;
+    if (!down) lp |= ((LPARAM)1 << 30) | ((LPARAM)1 << 31);
+    KM_DeliverKey(GhKeySource::Controller, vk, down, lp);
 }
 
 static short GhInputClampS(int v)

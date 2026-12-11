@@ -38882,6 +38882,7 @@ static void  WINAPI Bed_XInputEnable(BOOL){}
 // straight to a virtual-key index. Each handler updates the shared polled state
 // AND queues the equivalent window message for the guest's WndProc.
 // ---------------------------------------------------------------------------
+#include "gh_keyboard_delivery.h"
 static void KM_OnKey(winrt::Windows::UI::Core::KeyEventArgs const& e, bool down){
     int vk = (int)e.VirtualKey();
     if (vk <= 0 || vk > 255) return;
@@ -38899,7 +38900,6 @@ static void KM_OnKey(winrt::Windows::UI::Core::KeyEventArgs const& e, bool down)
     auto st = e.KeyStatus();
     {
         std::lock_guard<std::mutex> lk(g_kmMutex);
-        g_vkDown[vk] = down; g_kmActive = true;
         if (++g_kmKeyEvents == 1) Diag("INPUT km: first keyboard event vk=" + std::to_string(vk));
     }
 #ifdef GH_LAUNCHER
@@ -38914,11 +38914,7 @@ static void KM_OnKey(winrt::Windows::UI::Core::KeyEventArgs const& e, bool down)
     if (st.IsExtendedKey)   lp |= (LPARAM)1 << 24;   // value-struct fields, not methods
     if (down){ if (st.WasKeyDown) lp |= (LPARAM)1 << 30; }
     else     { lp |= ((LPARAM)1 << 30) | ((LPARAM)1 << 31); }
-    KM_Push(down ? WM_KEYDOWN : WM_KEYUP, (WPARAM)vk, lp);
-    // #199 bit 4. Mirror the key as a raw packet too, the way KM_OnPointer has
-    // always mirrored buttons via PushRawFromButtons.
-    if (GhRawInput() & 4)
-        PushRawKeyboard((USHORT)vk, (USHORT)(st.ScanCode & 0xFF), down, st.IsExtendedKey);
+    KM_DeliverKey(GhKeySource::Keyboard, vk, down, lp);
 }
 static void KM_OnPointer(winrt::Windows::UI::Core::PointerEventArgs const& e){
     // Log on entry, before any property read, so "handler never fired" (no line)

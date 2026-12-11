@@ -15,3 +15,6 @@ g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -fno-sanitize-recover=all -I src/loader toolchain/test_gh_guest_menu.cpp -o "$work/guest"
 "$work/guest"
+g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -fno-sanitize-recover=all -I src/loader toolchain/test_gh_keyboard_delivery.cpp -o "$work/keyboard"
+"$work/keyboard"
