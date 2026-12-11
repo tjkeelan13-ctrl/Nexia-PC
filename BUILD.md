@@ -64,4 +64,4 @@ The workflow also publishes the bundled DLL, its checksum, corresponding sources
 
 The documented fetch flag accepts the Microsoft SDK terms used by xwin. The fetch scripts check vendor archive SHA-256 values and put licensed build inputs and generated binaries in ignored paths. Use the official Microsoft packages under their terms. See [third-party notices](THIRD-PARTY-NOTICES.md) for redistribution and [known issues](KNOWN_ISSUES.md) for the legacy build gaps.
 
-The experimental signing pipeline builds the bundled Steam provider a second time from a differently named checkout and compares both DLLs byte for byte. The second build reuses the SHA-256-verified zlib source archive. Signing runs after the comparison succeeds.
+The experimental signing pipeline fetches the pinned zlib 1.3.1 source from the upstream GitHub release, with the upstream fossil archive as a fallback. Each candidate must match the pinned SHA-256 before extraction. The pipeline rebuilds the bundled Steam provider in a differently named checkout, tests recovery from a corrupt source using the verified archive, and compares both DLLs byte for byte before signing.
