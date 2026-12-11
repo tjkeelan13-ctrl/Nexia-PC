@@ -1,6 +1,8 @@
 # Nexia PC OpenGL Test for Series X Developer Mode
 
-Deploy the signed x64 `Nexia-PC-OpenGL-Test-*.msix` through Xbox Device Portal. The matching `.cer` is the public test certificate. The package uses the standard Microsoft.VCLibs.140.00 x64 UWP framework. If the portal asks for that dependency, Microsoft supplies `Microsoft.VCLibs.x64.14.00.appx` in the Windows SDK's `ExtensionSDKs/Microsoft.VCLibs/14.0/AppX/Retail/x64` directory. The probe installs alongside Nexia PC under a separate identity and uses its own local storage. It requires no Steam sign-in or game files.
+Deploy the signed x64 `Nexia-PC-OpenGL-Test-*.msix` through Xbox Device Portal. The matching `.cer` is the public test certificate. If Device Portal asks for a dependency, select the accompanying `Microsoft.VCLibs.x64.14.00.appx`. Microsoft lists this signed retail framework for unmodified distribution with sideloaded UWP apps. [Microsoft redistribution list](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution)
+
+The probe installs alongside Nexia PC under a separate identity and uses its own local storage. It requires no Steam sign-in or game files.
 
 Launch **Nexia PC OpenGL Test** from Dev Home. The app checks a desktop GLSL shader, creates a WGL context and checks a blue frame with a small green rectangle. The native result dialog displays the outcome or the failed stage. Use the controller to close it. Device Portal also exposes the receipt in this test app's `LocalState/softpipe-result.txt`. A pass applies to this software renderer and test scene on that device. Geometry Dash gameplay, hardware-accelerated rendering and frame rate require separate measurements.
 
