@@ -608,38 +608,125 @@ struct CmClient {
         return 1;
     }
     bool winsockStarted = false;
-    bool connect_and_secure(){
+    static bool wait_socket(SOCKET fd, bool writing, ULONGLONG deadline) {
+        while (!cancelled()) {
+            const auto now = GetTickCount64();
+            if (now >= deadline) return false;
+            const auto ms = (std::min)(deadline - now, ULONGLONG{200});
+            timeval interval{0, long(ms * 1000)};
+            fd_set ready, errors;
+            FD_ZERO(&ready); FD_SET(fd, &ready);
+            FD_ZERO(&errors); FD_SET(fd, &errors);
+            const int n = select(0, writing ? nullptr : &ready, writing ? &ready : nullptr, &errors, &interval);
+            if (n == SOCKET_ERROR || (n > 0 && FD_ISSET(fd, &errors))) return false;
+            if (n > 0 && FD_ISSET(fd, &ready)) return true;
+        }
+        return false;
+    }
+
+    static bool socket_timeouts(SOCKET fd, DWORD ms) {
+        return setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&ms, sizeof(ms)) == 0 &&
+               setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&ms, sizeof(ms)) == 0;
+    }
+
+    static SOCKET connect_cm(const CmEndpoint& endpoint, ULONGLONG deadline) {
+        const std::wstring host(endpoint.host.begin(),endpoint.host.end());
+        const std::wstring port(endpoint.port.begin(),endpoint.port.end());
+        ADDRINFOEXW hints{};
+        hints.ai_family=AF_UNSPEC; hints.ai_socktype=SOCK_STREAM; hints.ai_protocol=IPPROTO_TCP;
+        const auto now=GetTickCount64();
+        if (now>=deadline || cancelled()) return INVALID_SOCKET;
+        const auto ms=deadline-now;
+        timeval timeout{long(ms/1000),long((ms%1000)*1000)};
+        ADDRINFOEXW* resolved=nullptr;
+        if (GetAddrInfoExW(host.c_str(),port.c_str(),NS_ALL,nullptr,&hints,&resolved,&timeout,
+                           nullptr,nullptr,nullptr)!=0) return INVALID_SOCKET;
+        SOCKET connected=INVALID_SOCKET;
+        for (auto* addr=resolved; addr && !cancelled() && GetTickCount64()<deadline; addr=addr->ai_next) {
+            SOCKET fd=socket(addr->ai_family,addr->ai_socktype,addr->ai_protocol);
+            if (fd==INVALID_SOCKET) continue;
+            u_long nonblocking=1;
+            bool ok=ioctlsocket(fd,FIONBIO,&nonblocking)==0;
+            if (ok && ::connect(fd,addr->ai_addr,int(addr->ai_addrlen))==SOCKET_ERROR) {
+                const int err=WSAGetLastError();
+                int status=0, size=sizeof(status);
+                ok=(err==WSAEWOULDBLOCK || err==WSAEINPROGRESS) && wait_socket(fd,true,deadline) &&
+                    getsockopt(fd,SOL_SOCKET,SO_ERROR,(char*)&status,&size)==0 && status==0;
+            }
+            nonblocking=0;
+            if (ok && ioctlsocket(fd,FIONBIO,&nonblocking)==0 && socket_timeouts(fd,6000)) {
+                connected=fd;
+                break;
+            }
+            closesocket(fd);
+        }
+        if (resolved) FreeAddrInfoExW(resolved);
+        return connected;
+    }
+
+    // Handshake packets are small and plaintext. Check their length before
+    // allocating, and keep one deadline through fragmented reads.
+    bool handshake_frame(SteamMsg& msg, ULONGLONG deadline) {
+        auto read = [&](uint8_t* to, size_t count) {
+            while (count) {
+                if (!wait_socket(s,false,deadline)) return false;
+                const int n=recv(s,(char*)to,(int)count,0);
+                if (n<=0) return false;
+                to+=n; count-=size_t(n);
+            }
+            return true;
+        };
+        uint8_t header[8], payload[512];
+        if (!read(header,sizeof(header)) || memcmp(header+4,"VT01",4)) return false;
+        uint32_t count=0; memcpy(&count,header,4);
+        return count>=20 && count<=sizeof(payload) && read(payload,count) && parse_frame(payload,count,msg);
+    }
+
+    bool secure_cm(ULONGLONG deadline) {
+        SteamMsg request;
+        if (!handshake_frame(request,deadline) || request.emsg!=EMsg_ChannelEncryptRequest ||
+            request.body.size()<8 || request.body.size()>8+54) return false;
+        uint32_t version, universe;
+        memcpy(&version,request.body.data(),4); memcpy(&universe,request.body.data()+4,4);
+        if (version!=1 || universe!=1) return false; // This client uses Steam's public-universe key.
+        uint8_t sk[32];
+        if (!gen_random(sk,sizeof(sk))) return false;
+        Bytes oaep(sk,sk+32);
+        oaep.insert(oaep.end(),request.body.begin()+8,request.body.end());
+        Bytes enc;
+        if (!rsa_oaep_encrypt(oaep,enc) || enc.size()!=128) return false;
+        Bytes resp=make_nonproto_hdr(EMsg_ChannelEncryptResponse);
+        auto append32=[&](uint32_t v) { const auto* p=(const uint8_t*)&v; resp.insert(resp.end(),p,p+4); };
+        append32(version); append32((uint32_t)enc.size());
+        resp.insert(resp.end(),enc.begin(),enc.end());
+        append32((uint32_t)crc32(0,enc.data(),(uInt)enc.size())); append32(0);
+        if (cancelled() || !wait_socket(s,true,deadline) || !send_message(resp)) return false;
+        SteamMsg result;
+        if (!handshake_frame(result,deadline) || result.emsg!=EMsg_ChannelEncryptResult || result.body.size()<4)
+            return false;
+        uint32_t er=0; memcpy(&er,result.body.data(),4);
+        if (er!=1 || !socket_timeouts(s,25000)) return false;
+        memcpy(key,sk,sizeof(key)); memcpy(hmac,sk,sizeof(hmac));
+        secured=true;
+        return true;
+    }
+
+    bool connect_and_secure() {
+        if (secured && s!=INVALID_SOCKET) return true;
+        if (cancelled()) return false;
         WSADATA wsa{};
-        winsockStarted = WSAStartup(MAKEWORD(2,2), &wsa) == 0;
-        if (!winsockStarted) return false;
-        Bytes jb;
-        { HINTERNET hS=WinHttpOpen(L"gh",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,0,0,0); HINTERNET hC=WinHttpConnect(hS,L"api.steampowered.com",443,0);
-          HINTERNET hR=WinHttpOpenRequest(hC,L"GET",L"/ISteamDirectory/GetCMList/v1/?cellid=0&format=json",NULL,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE);
-          DWORD sf=SECURITY_FLAG_IGNORE_UNKNOWN_CA|SECURITY_FLAG_IGNORE_CERT_CN_INVALID|SECURITY_FLAG_IGNORE_CERT_DATE_INVALID|SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE; WinHttpSetOption(hR,WINHTTP_OPTION_SECURITY_FLAGS,&sf,sizeof(sf));
-          if(WinHttpSendRequest(hR,0,0,0,0,0,0)&&WinHttpReceiveResponse(hR,NULL)){ DWORD a; do{a=0;WinHttpQueryDataAvailable(hR,&a); if(a){Bytes c(a);DWORD g;WinHttpReadData(hR,c.data(),a,&g);jb.insert(jb.end(),c.begin(),c.begin()+g);}}while(a>0);}
-          WinHttpCloseHandle(hR);WinHttpCloseHandle(hC);WinHttpCloseHandle(hS); }
-        std::string j(jb.begin(),jb.end()); size_t k=j.find("\"serverlist\""); if(k==std::string::npos)return false;
-        size_t br=j.find('[',k),q1=j.find('"',br),q2=j.find('"',q1+1); std::string cm=j.substr(q1+1,q2-q1-1);
-        std::string host=cm.substr(0,cm.find(':')),port=cm.substr(cm.find(':')+1);
-        struct addrinfo hints{},*res=0; hints.ai_family=AF_INET; hints.ai_socktype=SOCK_STREAM;
-        if(getaddrinfo(host.c_str(),port.c_str(),&hints,&res)!=0||!res)return false;
-        s=socket(res->ai_family,res->ai_socktype,res->ai_protocol);
-        const int connected = s == INVALID_SOCKET ? SOCKET_ERROR : ::connect(s,res->ai_addr,(int)res->ai_addrlen);
-        freeaddrinfo(res);
-        if (connected == SOCKET_ERROR) return false;
-        { DWORD tmo=25000; setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,(char*)&tmo,sizeof(tmo)); }  // don't block forever past the flood
-        Bytes raw; if(!recv_dec(raw))return false; SteamMsg m; parse_frame(raw.data(),raw.size(),m);
-        if(m.emsg!=EMsg_ChannelEncryptRequest)return false; Bytes challenge(m.body.begin()+8,m.body.end());
-        uint8_t sk[32]; gen_random(sk,32); Bytes oaep(sk,sk+32); oaep.insert(oaep.end(),challenge.begin(),challenge.end());
-        Bytes enc; if(!rsa_oaep_encrypt(oaep,enc))return false; uint32_t crc=(uint32_t)crc32(0,enc.data(),(uInt)enc.size());
-        Bytes body; uint32_t one=1,ks=128,zero=0; body.insert(body.end(),(uint8_t*)&one,(uint8_t*)&one+4); body.insert(body.end(),(uint8_t*)&ks,(uint8_t*)&ks+4);
-        Bytes k128=enc; k128.resize(128,0); body.insert(body.end(),k128.begin(),k128.end());
-        body.insert(body.end(),(uint8_t*)&crc,(uint8_t*)&crc+4); body.insert(body.end(),(uint8_t*)&zero,(uint8_t*)&zero+4);
-        Bytes resp=make_nonproto_hdr(EMsg_ChannelEncryptResponse); resp.insert(resp.end(),body.begin(),body.end());
-        if(!send_message(resp))return false;
-        Bytes r2; if(!recv_dec(r2))return false; SteamMsg m2; parse_frame(r2.data(),r2.size(),m2);
-        uint32_t er=0; memcpy(&er,m2.body.data(),4); if(m2.emsg!=EMsg_ChannelEncryptResult||er!=1)return false;
-        memcpy(key,sk,32); memcpy(hmac,sk,16); secured=true; return true;
+        if (WSAStartup(MAKEWORD(2,2),&wsa)!=0) return false;
+        winsockStarted=true;
+        const bool ok=TryCmEndpoints(ReadCmDirectory(),[&](const CmEndpoint& endpoint) {
+            s=connect_cm(endpoint,GetTickCount64()+4000);
+            if (s==INVALID_SOCKET) return false;
+            if (secure_cm(GetTickCount64()+6000)) return true;
+            closesocket(s);
+            s=INVALID_SOCKET;
+            return false;
+        },cancelled);
+        if (!ok) { WSACleanup(); winsockStarted=false; }
+        return ok;
     }
     void parse_licenses(const Bytes& body){
         PbReader r(body.data(),body.size()); uint32_t f,w;
