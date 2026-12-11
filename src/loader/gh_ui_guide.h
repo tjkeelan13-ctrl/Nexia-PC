@@ -142,9 +142,9 @@ inline void GhUiGuideMenu(int selected, bool hasInvite, bool sequenceReport = fa
 
 inline void GhUiGuideSequenceChrome()
 {
-    GhUiGuideChrome(L"Report a stalled sequence");
+    GhUiGuideChrome(L"Report stall");
     GhUiGuideSub(L"Half-Life");
-    GhUiTextDraw(L"Send a private report while the game keeps running.",
+    GhUiTextDraw(L"Send privately while the game runs.",
         GH_TYPE_ITEM, D2D1::RectF(kOvlPad, 150.f, kOvlW-kOvlPad, 222.f), GH_ROLE_TEXT);
     GhUiTextDraw(L"Includes the build, map and navigation-file observations,",
         GH_TYPE_SMALL, D2D1::RectF(kOvlPad, 222.f, kOvlW-kOvlPad, 260.f), GH_ROLE_TEXT_DIM);
