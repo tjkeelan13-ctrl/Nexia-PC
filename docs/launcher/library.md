@@ -78,7 +78,7 @@ The console requests public Steam media by app ID for titles in the current acco
 - Art goes to `D:\DevelopmentFiles\gh_art\` when available, with package LocalState as the fallback. Nexia reads existing pictures from both locations after an update and keeps saved files when space runs low. New artwork saves need 256 MiB of headroom on the development volume or 64 MiB in LocalState. The display keeps up to 44 covers and three banners decoded at once.
 - A confirmed missing asset can be remembered for 14 days. Network errors, rate limits and malformed replies remain retryable. Uncached assets need an internet connection to download.
 
-Game pages store public details per app in LocalState, including descriptions, review summaries, developer and publisher names, and trailer links. Saved details show offline. Refresh starts after seven days when the service is reachable. Trailer video still needs a connection.
+Game pages save their descriptions, review summaries, developer and publisher names, and trailer links on the development volume or in package LocalState. The launcher reads existing per-game records from either location. A page can show its saved details while refreshing a listing older than seven days. Background page downloads yield to game installs.
 
 A title with no art gets a typographic plate drawn from its name. It never gets another title's picture or a generic placeholder image.
 
