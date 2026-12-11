@@ -36,14 +36,29 @@ def build_msvc(work, archive):
         ROOT / "toolchain/test_gh_steam_cm_channel.cpp", zlib / "crc32.c", f"/Fe:{channel}",
     ], check=True, cwd=work)
     subprocess.run([channel], cwd=work, check=True, timeout=35)
+    sources = [*(zlib / f"{name}.c" for name in ("adler32", "crc32", "inflate", "inftrees", "inffast", "zutil")),
+               vendor / "LzmaDec.c", vendor / "zstddeclib.c"]
+    subprocess.run(["cl.exe", "/nologo", "/c", "/O1", "/MT", f"/I{zlib}", *sources], check=True, cwd=work)
+    decoder_objects = [work / source.with_suffix(".obj").name for source in sources]
     exe = work / "transfer.exe"
     subprocess.run([
         "cl.exe", "/nologo", "/O1", "/EHsc", "/MT", "/utf-8", "/std:c++20",
         f"/I{ROOT / 'corpus/downloader'}", f"/I{zlib}",
-        ROOT / "toolchain/test_gh_steam_transfer.cpp",
-        *(zlib / name for name in ("adler32.c", "crc32.c", "inflate.c", "inftrees.c", "inffast.c", "zutil.c")),
-        vendor / "LzmaDec.c", vendor / "zstddeclib.c", f"/Fe:{exe}",
+        ROOT / "toolchain/test_gh_steam_transfer.cpp", *decoder_objects, f"/Fe:{exe}",
     ], check=True, cwd=work)
+    # This separate executable compiles the provider itself and exercises its
+    # private credential transitions using synthetic files and a loopback peer.
+    # Test-only entry points are never exported by the packaged add-on.
+    rejection = work / "session-rejection.exe"
+    qr = ROOT / "corpus/vendor/qrcodegen"
+    subprocess.run([
+        "cl.exe", "/nologo", "/O1", "/EHsc", "/MT", "/utf-8", "/std:c++20",
+        f"/I{ROOT / 'corpus/downloader'}", f"/I{vendor}", f"/I{zlib}", f"/I{qr}",
+        ROOT / "toolchain/test_gh_steam_rejection.cpp", qr / "qrcodegen.c",
+        *decoder_objects,
+        f"/Fe:{rejection}",
+    ], check=True, cwd=work)
+    subprocess.run([rejection, work / "synthetic-signin"], check=True, cwd=work, timeout=30)
     return exe
 
 

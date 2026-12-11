@@ -30,6 +30,7 @@ extern "C" {
 #include "qrcodegen.h"
 }
 #include "../../../src/loader/gh_addon_abi.h"
+#include "../../../src/loader/gh_console_signin_policy.h"
 #include "../../downloader/cm_owned_library.h"
 #include <map>
 #include <mutex>
@@ -50,17 +51,24 @@ static std::wstring W(const std::string& s)
 
 static void Scrub(std::string& s) { if (!s.empty()) SecureZeroMemory(&s[0], s.size()); s.clear(); }
 
+static bool ReadHandleBytes(HANDLE file, std::string& out, DWORD limit)
+{
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 || size.QuadPart > limit) return false;
+    const auto bytes = static_cast<DWORD>(size.QuadPart);
+    out.assign(bytes, 0);
+    DWORD read = 0;
+    return !bytes || (ReadFile(file, out.data(), bytes, &read, nullptr) && read == bytes);
+}
+
 static bool ReadFileBytes(const std::wstring& p, std::string& out, DWORD limit = 16u << 20)
 {
-    HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    DWORD sz = GetFileSize(h, nullptr), rd = 0;
-    if (sz == INVALID_FILE_SIZE || sz > limit) { CloseHandle(h); return false; }
-    out.assign(sz, 0);
-    BOOL ok = sz ? ReadFile(h, &out[0], sz, &rd, nullptr) : TRUE;
-    CloseHandle(h);
-    out.resize(ok ? rd : 0);
-    return ok && rd == sz;
+    HANDLE file = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    bool read = ReadHandleBytes(file, out, limit);
+    CloseHandle(file);
+    if (!read) out.clear();
+    return read;
 }
 
 static bool WriteFileBytes(const std::wstring& p, const std::string& data)
@@ -76,10 +84,43 @@ static bool WriteFileBytes(const std::wstring& p, const std::string& data)
 // ---- credential (gh_cred.txt) ----------------------------------------------------
 struct Cred { std::string account, token; uint64_t sid = 0; };
 
-static bool CredRead(Cred& c)
+static std::mutex g_credentialMutex;
+// A storage failure still requires QR for this process. A successful marker
+// normally gates every provider instance, including across process restarts.
+static bool g_unrecordedRejection = false;
+
+static bool QrRequired()
+{
+    const auto path = g_ls + ghconsolelogin::kQrRequiredFile;
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    const DWORD error = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+    return g_unrecordedRejection || (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND);
+}
+
+// Keep the OS handle through publication. Its share mode excludes writes and
+// replacement even from an installed provider with a different in-process mutex.
+struct SessionFile {
+    HANDLE handle;
+    explicit SessionFile(bool forDeletion = false) {
+        const auto path = g_ls + L"gh_cred.txt";
+        handle = CreateFileW(path.c_str(), GENERIC_READ | (forDeletion ? DELETE : 0), FILE_SHARE_READ,
+                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (forDeletion && handle == INVALID_HANDLE_VALUE)
+            handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                 FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+    ~SessionFile() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+    SessionFile(const SessionFile&) = delete;
+    SessionFile& operator=(const SessionFile&) = delete;
+};
+
+static bool ReadSession(const SessionFile& file, Cred& c)
 {
     std::string s;
-    if (!ReadFileBytes(g_ls + L"gh_cred.txt", s)) return false;
+    if (file.handle == INVALID_HANDLE_VALUE || !ReadHandleBytes(file.handle, s, 16u << 20)) {
+        Scrub(s);
+        return false;
+    }
     size_t l1 = s.find('\n'), l2 = l1 == std::string::npos ? l1 : s.find('\n', l1 + 1);
     if (l2 != std::string::npos) {
         c.account = s.substr(0, l1);
@@ -94,14 +135,35 @@ static bool CredRead(Cred& c)
     return false;
 }
 
+static bool CredRead(Cred& c)
+{
+    std::lock_guard lock(g_credentialMutex);
+    return !QrRequired() && ReadSession(SessionFile{},c);
+}
+
+static bool MatchesSession(const SessionFile& file, uint64_t sid, const std::string& token,
+                           const std::string& account)
+{
+    Cred current;
+    bool same = ReadSession(file,current) && current.sid == sid && current.account == account &&
+                current.token == token;
+    Scrub(current.token);
+    return same;
+}
+
 static bool WritePrivateFileAtomic(const std::wstring& path, const std::string& data);
 
 static bool CredWrite(const Cred& c)
 {
+    std::lock_guard lock(g_credentialMutex);
     std::string s = c.account + "\n" + std::to_string((unsigned long long)c.sid) + "\n" + c.token + "\n";
     bool ok = WritePrivateFileAtomic(g_ls + L"gh_cred.txt", s);
     Scrub(s);
-    return ok;
+    if (!ok) return false;
+    const auto marker = g_ls + ghconsolelogin::kQrRequiredFile;
+    if (!DeleteFileW(marker.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+    g_unrecordedRejection = false;
+    return true;
 }
 
 // The SteamID a refresh token was issued to: its JWT payload's "sub". The poll
@@ -216,6 +278,28 @@ static bool OwnedLoad(uint64_t accountId, bool publishRuntime = false)
     return true;
 }
 
+static bool RejectCurrentSession(uint64_t sid, const std::string& token, const std::string& account)
+{
+    std::lock_guard lock(g_credentialMutex);
+    SessionFile file(true);
+    if (QrRequired() || !MatchesSession(file,sid,token,account)) return false;
+
+    const auto path = g_ls + ghconsolelogin::kQrRequiredFile;
+    HANDLE marker = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    g_unrecordedRejection = marker == INVALID_HANDLE_VALUE || !FlushFileBuffers(marker);
+    if (marker != INVALID_HANDLE_VALUE) CloseHandle(marker);
+    if (GH_HOST_HAS(g_host, steamSessionRejected)) g_host->steamSessionRejected();
+    OwnedReplace({});
+    DeleteFileW((g_ls + L"gh_owned_library.cache").c_str());
+    DeleteFileW((g_ls + L"gh_owned.txt").c_str());
+    FILE_DISPOSITION_INFO remove{TRUE};
+    // Mark the verified object, never delete a path that could have changed.
+    SetFileInformationByHandle(file.handle, FileDispositionInfo, &remove, sizeof(remove));
+    Log("Steam rejected the current saved sign-in; mobile approval required");
+    return true;
+}
+
 static int FetchLibrary(const Cred& c)
 {
     std::vector<ghdl::OwnedGame> games;
@@ -223,13 +307,11 @@ static int FetchLibrary(const Cred& c)
     Log("ListOwnedGames rc=" + std::to_string(rc) + " games=" + std::to_string(games.size()));
     // Do not publish rows obtained for a login that changed while on the
     // network. Sign-out and interactive sign-in also serialize on the host.
-    Cred current;
-    const bool same = CredRead(current) && current.sid == c.sid && current.account == c.account && current.token == c.token;
-    Scrub(current.token);
-    if (!same) {
-        OwnedReplace({});
-        return -3;
-    }
+    // The CM logon callback already invalidated exactly this credential.
+    if (rc == -2) return -2;
+    std::lock_guard lock(g_credentialMutex);
+    SessionFile file;
+    if (QrRequired() || !MatchesSession(file,c.sid,c.token,c.account)) return -3;
     if (rc != 0) return ghdl::library_refresh_result(rc);
     std::string out;
     int played = 0;
@@ -356,7 +438,9 @@ static int QrSignIn(Cred& out, int timeoutSec)
 
 static int UseLocalLibrary(Cred& c, wchar_t* label, uint32_t cap)
 {
-    const bool ready = OwnedLoad(c.sid, true);
+    std::lock_guard lock(g_credentialMutex);
+    SessionFile file;
+    const bool ready = !QrRequired() && MatchesSession(file,c.sid,c.token,c.account) && OwnedLoad(c.sid, true);
     Scrub(c.token);
     if (!ready) {
         if (label && cap) wcsncpy_s(label, cap, L"Steam library cache is unavailable", _TRUNCATE);
@@ -391,17 +475,9 @@ static int RenewLibrarySession(wchar_t* label, uint32_t cap)
 static int RefreshLibrary()
 {
     Cred c;
-    if (!CredRead(c)) {
-        OwnedReplace({});
-        return -2;
-    }
+    if (!CredRead(c)) return -3;
     const int result = FetchLibrary(c);
     Scrub(c.token);
-    if (result == -2) {
-        OwnedReplace({});
-        DeleteFileW((g_ls + L"gh_owned_library.cache").c_str());
-        DeleteFileW((g_ls + L"gh_owned.txt").c_str());
-    }
     return result;
 }
 
@@ -423,8 +499,6 @@ static int SignIn(wchar_t* label, uint32_t cap)
     if (rc == -2 && usedSavedLogin) {
         Log("saved sign-in refused by Steam: QR");
         Scrub(c.token);
-        OwnedReplace({});
-        DeleteFileW((g_ls + L"gh_owned_library.cache").c_str());
         Cred fresh;
         if (!QrSignIn(fresh, /*timeoutSec=*/600)) { setLabel(L"not signed in · sign-in expired"); return 0; }
         c = fresh;
@@ -434,10 +508,8 @@ static int SignIn(wchar_t* label, uint32_t cap)
         rc = FetchLibrary(c);
     }
     Scrub(c.token);
-    if (rc == -2) {
-        OwnedReplace({});
-        DeleteFileW((g_ls + L"gh_owned_library.cache").c_str());
-        setLabel(L"not signed in · sign-in refused");
+    if (rc == -2 || rc == -3) {
+        setLabel(L"not signed in · sign-in changed");
         return 0;
     }
     setLabel(L"signed in · " + W(c.account) + (rc == -1 ? L" · offline" : L""));
@@ -568,6 +640,7 @@ static uint32_t Account(wchar_t* buf, uint32_t cap)
 
 static int SignOut()
 {
+    std::lock_guard lock(g_credentialMutex);
     const bool cred = DeleteFileW((g_ls + L"gh_cred.txt").c_str()) != 0;
     const DWORD ce = cred ? 0 : GetLastError();
     DeleteFileW((g_ls + L"gh_owned_library.cache").c_str());
@@ -734,6 +807,7 @@ extern "C" __declspec(dllexport) int GhAddonInit(const GhHostApi* host, uint32_t
     ghdl::g_logFn = [](const char* m) { if (g_host && g_host->log) g_host->log(m); };
     ghdl::g_logBudget = 256;
     ghdl::g_tempDir = g_ls;
+    ghdl::g_rejectSavedLogin = RejectCurrentSession;
     const uint32_t mine = (uint32_t)sizeof(GhAddonApi);
     out->size = out->size < mine ? out->size : mine;
     out->abi = GH_ADDON_ABI;
@@ -773,6 +847,8 @@ extern "C" __declspec(dllexport) int GhAddonInit(const GhHostApi* host, uint32_t
     }
     if (out->size >= offsetof(GhAddonApi, renewLibrarySession) + sizeof(out->renewLibrarySession))
         out->renewLibrarySession = RenewLibrarySession;
+    if (out->size >= offsetof(GhAddonApi, reportsSteamSessionRejection) + sizeof(out->reportsSteamSessionRejection))
+        out->reportsSteamSessionRejection = 1;
     Log(std::string("GhAddonInit ok (host ") + (GH_HOST_HAS(host, signInScreen) ? "has" : "LACKS") + " signInScreen)");
     if (out->size >= offsetof(GhAddonApi, workshopBatch) + sizeof(out->workshopBatch)) {
         out->workshopSubscriptions = WorkshopSubscriptions;

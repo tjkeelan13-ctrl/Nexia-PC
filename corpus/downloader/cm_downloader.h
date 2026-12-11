@@ -273,7 +273,18 @@ inline bool sym_encrypt_hmac(const uint8_t key[32],const uint8_t hs[16],const By
 inline bool sym_decrypt_hmac(const uint8_t key[32],const uint8_t hs[16],const Bytes& ct,Bytes& out){
     if(ct.size()<32)return false; Bytes ei(ct.begin(),ct.begin()+16),body(ct.begin()+16,ct.end());
     Bytes iv; if(!aes256(key,0,false,NULL,ei,iv))return false; if(iv.size()!=16)return false;
-    Bytes plain; if(!aes256(key,1,false,iv.data(),body,plain))return false; if(!pkcs7_unpad(plain))return false; out=std::move(plain); return true;
+    Bytes plain; if(!aes256(key,1,false,iv.data(),body,plain) || !pkcs7_unpad(plain))return false;
+    // Steam's challenge-negotiated channel authenticates the random IV suffix
+    // and the unpadded plaintext. Check before exposing a reply to any caller.
+    Bytes authenticated(iv.begin()+13,iv.end());
+    authenticated.insert(authenticated.end(),plain.begin(),plain.end());
+    uint8_t tag[20]{};
+    if(!hmac_sha1(hs,16,authenticated,tag)) return false;
+    uint8_t difference=0;
+    for(size_t i=0;i<13;i++) difference |= tag[i]^iv[i];
+    if(difference) return false;
+    out=std::move(plain);
+    return true;
 }
 inline bool sym_decrypt(const uint8_t key[32],const Bytes& ct,Bytes& out){
     if(ct.size()<32)return false; Bytes iv; if(!aes256(key,0,false,NULL,Bytes(ct.begin(),ct.begin()+16),iv))return false; if(iv.size()!=16)return false;
@@ -427,8 +438,8 @@ struct SteamMsg { uint32_t emsg=0; uint64_t steamid=0; int32_t sessionid=0; int3
 inline bool parse_frame(const uint8_t* d,size_t len,SteamMsg& o){
     if(len<4)return false; uint32_t raw; memcpy(&raw,d,4); bool proto=(raw&PROTO_MASK)!=0; o.emsg=raw&~PROTO_MASK;
     if(proto){ if(len<8)return false; uint32_t hl; memcpy(&hl,d+4,4); if(8+(size_t)hl>len)return false;
-        PbReader hr(d+8,hl); uint32_t f,w; while(hr.next(f,w)){ if(f==1&&w==1)o.steamid=hr.fix64(); else if(f==2&&w==0)o.sessionid=(int32_t)hr.varint(); else if(f==10&&w==1)o.jt=hr.fix64(); else if(f==11&&w==1)o.js=hr.fix64(); else if(f==12&&w==2){Bytes b=hr.lendelim();o.jobname.assign(b.begin(),b.end());} else if(f==13&&w==0)o.eresult=(int32_t)hr.varint(); else if(f==14&&w==2){Bytes b=hr.lendelim();o.errmsg.assign(b.begin(),b.end());} else hr.skip(w);} o.body.assign(d+8+hl,d+len);
-    } else { if(len<20)return false; o.body.assign(d+20,d+len); } return true;
+        PbReader hr(d+8,hl); uint32_t f,w; while(hr.next(f,w)){ if(f==1&&w==1)o.steamid=hr.fix64(); else if(f==2&&w==0)o.sessionid=(int32_t)hr.varint(); else if(f==10&&w==1)o.jt=hr.fix64(); else if(f==11&&w==1)o.js=hr.fix64(); else if(f==12&&w==2){Bytes b=hr.lendelim();o.jobname.assign(b.begin(),b.end());} else if(f==13&&w==0)o.eresult=(int32_t)hr.varint(); else if(f==14&&w==2){Bytes b=hr.lendelim();o.errmsg.assign(b.begin(),b.end());} else hr.skip(w);} if (!hr.valid) return false; o.body.assign(d+8+hl,d+len);
+    } else { if(len<20 || o.emsg==EMsg_ClientLogOnResponse)return false; o.body.assign(d+20,d+len); } return true;
 }
 inline bool gunzip(const Bytes& in,uint32_t osz,Bytes& out){
     out.assign(osz?osz:in.size()*4,0); z_stream s; memset(&s,0,sizeof(s)); if(inflateInit2(&s,15+32)!=Z_OK)return false;
@@ -527,15 +538,20 @@ inline void parse_app_depots_vdf(const Bytes& vdf,const std::string& branch,std:
         if(di.depot) out.push_back(di); }
 }
 
+// Internal to the provider. The host only receives a credential-free event.
+inline bool (*g_rejectSavedLogin)(uint64_t, const std::string&, const std::string&) = nullptr;
+
 struct CmClient {
     SOCKET s=INVALID_SOCKET; uint8_t key[32]={0},hmac[16]={0}; bool secured=false;
     uint64_t steamid=ANON_STEAMID; int32_t sessionid=0; uint64_t jobid=1;
     int32_t logonResult = 0;  // No CM response until ClientLogOnResponse arrives.
+    bool rejectedCurrentLogin = false;
+    bool authenticatedChannel = false;
     std::vector<uint32_t> licenses; bool want_licenses=false;   // captured during token logon
     bool recv_message(Bytes& out){ uint8_t hd[8]; if(!recv_all(s,hd,8))return false; uint32_t len; memcpy(&len,hd,4); if(memcmp(hd+4,"VT01",4))return false; out.resize(len); return len?recv_all(s,out.data(),len):true; }
     bool send_message(const Bytes& m){ uint8_t pre[8]; uint32_t len=(uint32_t)m.size(); memcpy(pre,&len,4); memcpy(pre+4,"VT01",4); return send_all(s,pre,8)&&send_all(s,m.data(),m.size()); }
     bool send_enc(const Bytes& p){ if(!secured)return send_message(p); Bytes e; if(!sym_encrypt_hmac(key,hmac,p,e))return false; return send_message(e); }
-    bool recv_dec(Bytes& p){ Bytes r; if(!recv_message(r))return false; if(!secured){p=std::move(r);return true;} return sym_decrypt_hmac(key,hmac,r,p); }
+    bool recv_dec(Bytes& p){ Bytes r; if(!recv_message(r))return false; if(!secured){p=std::move(r);return true;} return authenticatedChannel ? sym_decrypt_hmac(key,hmac,r,p) : sym_decrypt(key,r,p); }
     Bytes header(uint64_t jid=0xFFFFFFFFFFFFFFFFull,const std::string& method=""){
         // jobid_source is field 10 in this build (confirmed: content-service um() works with 10,
         // dies with 11). The response echoes it back as jobid_target in field 11.
@@ -749,6 +765,7 @@ struct CmClient {
         uint32_t er=0; memcpy(&er,result.body.data(),4);
         if (er!=1 || !socket_timeouts(s,25000)) return false;
         memcpy(key,sk,sizeof(key)); memcpy(hmac,sk,sizeof(hmac));
+        authenticatedChannel = request.body.size() >= 8 + 16;
         secured=true;
         return true;
     }
@@ -789,14 +806,27 @@ struct CmClient {
                 if(pkg)licenses.push_back(pkg);
             } else r.skip(w); }
     }
+    static int32_t read_logon_result(const Bytes& body) {
+        PbReader reader(body.data(),body.size());
+        uint32_t field, wire;
+        uint64_t result=0;
+        bool seen=false;
+        while(reader.next(field,wire)) {
+            if(field!=1) { reader.skip(wire); continue; }
+            if(seen || wire!=0) return 0;
+            seen=true;
+            result=reader.varint();
+        }
+        return reader.valid && seen && result<=INT32_MAX ? static_cast<int32_t>(result) : 0;
+    }
     bool await_logon(){
         bool logged=false, ok=false; int after=0;
         for(int i=0;i<300;i++){ Bytes raw; if(!recv_dec(raw))break; std::vector<SteamMsg> q; collect(raw.data(),raw.size(),q);
             for(auto&m:q){
                 if(m.emsg==EMsg_ClientLogOnResponse){ if(m.steamid)steamid=m.steamid; sessionid=m.sessionid;   // don't clobber our sid with a 0 header
-                    PbReader r(m.body.data(),m.body.size()); uint32_t f,w; int32_t er=0; while(r.next(f,w)){if(f==1&&w==0)er=(int32_t)r.varint();else r.skip(w);} logged=true; ok=(er==1);
-                    logonResult = er;
-                    ghlog("logon-resp er="+std::to_string(er)); }
+                    logonResult = read_logon_result(m.body);
+                    logged=true; ok=(logonResult==1);
+                    ghlog("logon-resp er="+std::to_string(logonResult)); }
                 else if(m.emsg==EMsg_ClientLicenseList){ parse_licenses(m.body); }
             }
             if(logged){ if(!ok)return false; if(!want_licenses||!licenses.empty())break; if(++after>=60)break; }   // read on for the license list (token login only)
@@ -808,6 +838,8 @@ struct CmClient {
     // CM auths a degraded session and Player.* service calls return InvalidSteamID (JavaSteam
     // always sets accountName + accessToken). Also send client_os_type + machine fields.
     bool login_token(uint64_t sid,const std::string& token,const std::string& account=""){
+        logonResult=0;
+        rejectedCurrentLogin=false;
         steamid=sid; want_licenses=true; Bytes body;
         pb_u32(body,1,65580);                       // protocol_version
         pb_u32(body,5,1561159470);                  // client_package_version
@@ -816,7 +848,12 @@ struct CmClient {
         if(!account.empty()) pb_str(body,50,account); // account_name  <-- the fix
         pb_bool(body,102,true);                      // supports_rate_limit_response
         pb_str(body,108,token);                      // access_token (refresh token)
-        if(!send_enc(build_proto_frame(EMsg_ClientLogon,header(),body)))return false; return await_logon(); }
+        if(!send_enc(build_proto_frame(EMsg_ClientLogon,header(),body))) return false;
+        if(await_logon()) return true;
+        if(secured && authenticatedChannel && sid && !token.empty() && saved_login_needs_qr(logonResult))
+            rejectedCurrentLogin = !g_rejectSavedLogin || g_rejectSavedLogin(sid, token, account);
+        return false;
+    }
     bool get_depot_key(uint32_t app,uint32_t depot,Bytes& out,bool* denied=nullptr){
         if(denied) *denied=false;
         Bytes body; pb_u32(body,1,depot); pb_u32(body,2,app); if(!send_enc(build_proto_frame(EMsg_ClientGetDepotDecryptionKey,header(jobid++),body)))return false;
@@ -986,7 +1023,7 @@ inline int ListOwnedGames(uint64_t sid,const std::string& token,const std::strin
     CmClient c;
     CmConnectionCleanup connection{c};
     if (!c.connect_and_secure() || !c.login_token(sid,token,account)) {
-        return saved_login_needs_qr(c.logonResult) ? -2 : -1;
+        return c.rejectedCurrentLogin ? -2 : -1;
     }
     return c.list_owned_games(sid,out) ? 0 : -3;
 }

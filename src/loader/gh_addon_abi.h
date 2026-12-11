@@ -112,6 +112,10 @@ typedef struct GhHostApi {
      * acquire. Includes the other active installs and the drive reserve. Zero
      * means a disk write failed without a measurable shortfall. */
     void (*downloadSpaceShortfall)(uint64_t bytes);
+    /* Any provider thread. A verified Steam logon reply explicitly rejected
+     * the still-current saved session. Only latch the event; do not reenter
+     * the provider, access credentials, or open QR UI from the callback. */
+    void (*steamSessionRejected)(void);
 } GhHostApi;
 
 /* True when the host's struct carries field f (an older host leaves it out). */
@@ -234,12 +238,16 @@ typedef struct GhAddonApi {
      * thread. renew requests a fresh QR. No owned-library network request. */
     int (*beginLibrarySession)(wchar_t* label, uint32_t cap, int renew);
     /* Worker-safe. No status/QR UI. 0 = refreshed, -1 = temporarily offline,
-     * -2 = sign-in refused, -3 = account changed before publication. */
+     * -2 = sign-in refused, -3 = account unavailable or changed. Older
+     * providers may also return -2 when a local credential cannot be read. */
     int (*refreshLibrary)(void);
     /* Explicit mobile QR renewal on the UI thread. 0 = no approval, prior
      * session retained; 1 = new sign-in and its local library are ready;
      * -1 = new sign-in saved but its local library could not be opened. */
     int (*renewLibrarySession)(wchar_t* label, uint32_t cap);
+    /* Recognizes current-token logon rejections across library, game downloads
+     * and Workshop. A fresh QR is required once the provider rejects a session. */
+    uint32_t reportsSteamSessionRejection;
 } GhAddonApi;
 
 enum { GH_WS_SORT_POPULAR = 0, GH_WS_SORT_NEWEST = 1, GH_WS_SORT_TRENDING = 3, GH_WS_SORT_SUBSCRIBED = 9 };
