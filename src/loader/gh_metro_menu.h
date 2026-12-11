@@ -32,15 +32,16 @@ struct GhMetroBoard {
     }
 };
 
-inline GhMetroBoard GhMetroTiles(GhMetroHub hub, bool recent, bool diagnostics = true)
+inline GhMetroBoard GhMetroTiles(GhMetroHub hub, bool recent, bool diagnostics = true, bool store = true)
 {
     using enum GhDashboardAction;
     GhMetroBoard b;
     if (hub == GhMetroHub::Home) {
         b.Add(Library, 0,0,3,2,true);
         b.Add(recent ? Recent : Available, 3,0,2,2,true);
-        b.Add(Installed, 0,2,2,1);
-        b.Add(Search, 2,2,recent ? 1 : 3,1);
+        b.Add(Installed, 0,2,store ? 1 : 2,1);
+        b.Add(Search, store ? 1 : 2,2,store || recent ? 1 : 3,1);
+        if (store) b.Add(Store, 2,2,recent ? 1 : 3,1);
         if (recent) b.Add(Available, 3,2,2,1);
     } else {
         b.Add(Settings, 0,0,3,3);
@@ -55,7 +56,7 @@ class GhMetroMenu {
     struct Cell { int x{}, y{}; };
     GhMetroHub hub_ = GhMetroHub::Home;
     std::array<Cell,GhMetroHubCount> cells_{};
-    bool diagnostics_, recent_ = false, tabs_ = false;
+    bool diagnostics_, store_, recent_ = false, tabs_ = false;
     unsigned revision_ = 0;
     int direction_ = 0;
     Cell& CellHere() { return cells_[int(hub_)]; }
@@ -66,14 +67,14 @@ class GhMetroMenu {
         ++revision_;
     }
 public:
-    explicit GhMetroMenu(bool diagnostics = true) : diagnostics_(diagnostics) {}
+    explicit GhMetroMenu(bool diagnostics = true, bool store = true) : diagnostics_(diagnostics), store_(store) {}
     void SetRecent(bool available) {
         if (available == recent_) return;
         auto& home = cells_[int(GhMetroHub::Home)];
-        const auto old = GhMetroTiles(GhMetroHub::Home,recent_);
+        const auto old = GhMetroTiles(GhMetroHub::Home,recent_,diagnostics_,store_);
         const auto action = old.At(home.x,home.y)->action;
         recent_ = available;
-        const auto next = GhMetroTiles(GhMetroHub::Home,recent_);
+        const auto next = GhMetroTiles(GhMetroHub::Home,recent_,diagnostics_,store_);
         if (next.At(home.x,home.y)->action==action) return;
         for (int i=0;i<next.count;++i)
             if (next.tiles[i].action==action) { home={next.tiles[i].x,next.tiles[i].y}; return; }
@@ -83,7 +84,7 @@ public:
     bool OnTabs() const { return tabs_; }
     unsigned Revision() const { return revision_; }
     int SelectionDirection() const { return direction_; }
-    GhMetroBoard Board() const { return GhMetroTiles(hub_,recent_,diagnostics_); }
+    GhMetroBoard Board() const { return GhMetroTiles(hub_,recent_,diagnostics_,store_); }
     GhDashboardAction Focus() const {
         if (tabs_) return GhDashboardAction::None;
         const auto cell=cells_[int(hub_)];
@@ -105,7 +106,7 @@ public:
     }
     bool RestoreFocus(GhDashboardAction action) {
         for (const auto hub : {GhMetroHub::Home, GhMetroHub::System}) {
-            const auto board = GhMetroTiles(hub,recent_,diagnostics_);
+            const auto board = GhMetroTiles(hub,recent_,diagnostics_,store_);
             for (int i = 0; i < board.count; ++i) {
                 if (board.tiles[i].action != action) continue;
                 SelectHub(hub, false);

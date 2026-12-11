@@ -4,7 +4,7 @@
 
 enum class GhMetroGlyph {
     Library, Installed, Recent, Play, Packages, Themes, Diagnostics,
-    Downloads, Settings, Profile, Home, Search, Manage
+    Downloads, Settings, Profile, Home, Search, Manage, Store
 };
 
 namespace ghmetroart {
@@ -133,6 +133,16 @@ inline void GhMetroTileGlyph(const D2D1_RECT_F& area, GhMetroGlyph kind, bool da
 {
     const float side = (std::min)(GhUiW(area), GhUiH(area));
     if (side <= 0.f) return;
+    if (kind == GhMetroGlyph::Store && g_ghUi.dc) {
+        GhCom<ID2D1SolidColorBrush> ink;
+        if (FAILED(g_ghUi.dc->CreateSolidColorBrush(D2D1::ColorF(darkInk ? 0x172737u : 0xFFFFFFu), ink.put()))) return;
+        const float x = (area.left + area.right) * .5f, y = (area.top + area.bottom) * .5f;
+        const auto handle = D2D1::Ellipse(D2D1::Point2F(x,y-side*.17f),side*.17f,side*.21f);
+        g_ghUi.dc->DrawEllipse(handle,ink.get(),side*.051f);
+        const auto bag = D2D1::RectF(x-side*.34f,y-side*.16f,x+side*.34f,y+side*.38f);
+        g_ghUi.dc->FillRoundedRectangle(D2D1::RoundedRect(bag,side*.05f,side*.05f),ink.get());
+        return;
+    }
     if (auto* image = ghmetroart::Atlas()) {
         const float x = 96.f * static_cast<unsigned>(kind);
         const float y = darkInk ? 1386.f : 1290.f;

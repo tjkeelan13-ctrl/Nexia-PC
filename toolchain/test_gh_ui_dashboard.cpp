@@ -46,7 +46,7 @@ static void CheckMosaic()
             const bool system = hub==GhMetroHub::System;
             assert(unique.contains(Settings)==system && unique.contains(Updates)==system);
             assert(unique.contains(Manage)==system && unique.contains(Diagnostics)==(system && diagnostic));
-            for (auto game : {Library,Installed,Available,Search}) assert(unique.contains(game)!=system);
+            for (auto game : {Library,Installed,Available,Search,Store}) assert(unique.contains(game)!=system);
             for (int x=0;x<5;++x) for (int y=0;y<b.rows;++y) {
                 int hits = 0;
                 for (int i=0;i<b.count;++i) {
@@ -100,6 +100,12 @@ static void CheckMosaic()
                 }
             }
         }
+    }
+    GhMetroMenu baseline(true,false);
+    for (bool recent : {true,false}) {
+        baseline.SetRecent(recent);
+        assert(!baseline.RestoreFocus(Store));
+        for (int x=0;x<5;++x) assert(baseline.Board().At(x,2));
     }
     GhMetroMenu m(true);
     m.SetRecent(true);

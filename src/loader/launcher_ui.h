@@ -5126,6 +5126,7 @@ static void LuiDrawQr(const wchar_t* title, const uint8_t* m, int n,
 
 #ifdef GH_PACKAGED_STEAM_LIBRARY
 #include "gh_store_page.h"
+#include "gh_launcher_store.h"
 #endif
 
 #ifndef GH_PACKAGED_STEAM_LIBRARY
@@ -10171,7 +10172,13 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
     ghinput::MenuController menuInput;
     bool showDashboard = LuiDashboardEnabled();
     GhDashboardMenu dashboard(LuiDiagnosticsAvailable());
-    GhMetroMenu metro(LuiDiagnosticsAvailable() || kLuiMemorySettings);
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    constexpr bool hasStore = true;
+    bool returnToStore = false, resumeStore = false;
+#else
+    constexpr bool hasStore = false;
+#endif
+    GhMetroMenu metro(LuiDiagnosticsAvailable() || kLuiMemorySettings, hasStore);
     static ghlibrary::ReturnHandoff returnHandoff;
     const auto returnPath = std::wstring(kLocalState) + L"NexiaGameReturn.dat";
     GhMetroHover metroHover;
@@ -10262,6 +10269,9 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
         titleOpen = false;
         titleView = {};
         restorePage(titleOrigin);
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        resumeStore = std::exchange(returnToStore,false);
+#endif
         LuiDashboardSound(ghdashsound::Cue::Back);
     };
 
@@ -10645,6 +10655,10 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             else if (revision != metro.Revision()) LuiDashboardSound(ghdashsound::Cue::Tab);
             else if (action != GhDashboardAction::None) LuiDashboardSound(ghdashsound::Cue::Select);
             else if (before != metro.Focus() || hover) LuiDashboardSound(ghdashsound::Cue::Focus);
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+            const bool returningToStore = std::exchange(resumeStore,false);
+            if (returningToStore) action = GhDashboardAction::Store;
+#endif
             if (action != GhDashboardAction::None) {
                 if (action == GhDashboardAction::Library || action == GhDashboardAction::Recent ||
                     action == GhDashboardAction::Installed || action == GhDashboardAction::Available ||
@@ -10676,6 +10690,31 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                             break;
                         }
                     }
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+                } else if (action == GhDashboardAction::Store) {
+                    const auto app = LuiOpenSteamStore(returningToStore);
+                    rebuild();
+                    if (app && !LuiSteamQrRequired() && g_luiOwnedApps.count(app)) {
+                        ws.drawer = 0;
+                        ws.inDrawers = false;
+                        g_pickQuery.clear();
+                        g_pickSelStart = g_pickSelEnd = 0;
+                        applyFilter();
+                        const auto row = std::find_if(items.begin(),items.end(),[app](const LauncherItem& it) {
+                            return it.app == app && it.acq && !std::strcmp(it.acq->id,"steam");
+                        });
+                        if (row != items.end()) {
+                            sel = static_cast<int>(row-items.begin());
+                            showDashboard = false;
+                            openTitle(true);
+                            returnToStore = true;
+                        }
+                    }
+                    if (app && !returnToStore) {
+                        notice(L"Could not open this game in the current Steam library. Check ownership again.");
+                        resumeStore = true;
+                    }
+#endif
                 } else if (action == GhDashboardAction::Updates) {
                     openPackages();
                 } else if (action == GhDashboardAction::Settings) {

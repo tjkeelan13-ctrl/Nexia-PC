@@ -41,7 +41,7 @@ struct GameReturn {
             return true;
         };
         uint32_t home, tile, drawer, app, index, queryBytes;
-        if (!number(home) || home > 1 || !number(tile) || tile > static_cast<unsigned>(GhDashboardAction::Diagnostics) ||
+        if (!number(home) || home > 1 || !number(tile) || tile > static_cast<unsigned>(GhDashboardAction::Store) ||
             !number(drawer) || drawer > 2 || !number(app) || !number(index) || index > INT_MAX ||
             !number(queryBytes)) return {};
         const auto split = data.find('\0');

@@ -157,6 +157,7 @@ inline Face TileFace(GhDashboardAction a)
     case Installed:   return {L"Installed", GhMetroGlyph::Installed, 25};
     case Updates:     return {L"Updates", GhMetroGlyph::Packages, 13};
     case Settings:    return {L"Settings", GhMetroGlyph::Settings, 19};
+    case Store:       return {L"Store", GhMetroGlyph::Store, 23};
     case Search:      return {L"Search", GhMetroGlyph::Search, 7};
     case Diagnostics: return {L"Diagnostics", GhMetroGlyph::Diagnostics, 8};
     case Manage:      return {L"Manage", GhMetroGlyph::Manage, 22};
