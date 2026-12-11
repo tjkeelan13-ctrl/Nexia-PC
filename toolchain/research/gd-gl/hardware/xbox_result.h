@@ -37,6 +37,37 @@ struct VerifiedFrame {
     }
 };
 
+// DirectWrite can create a format for an absent family and still paint no
+// glyphs. Resolve a family from the collection that will render the HUD.
+inline HRESULT HudFontFamily(IDWriteFontCollection* fonts, std::wstring& name) {
+    for (const wchar_t* preferred : {L"Segoe UI", L"Arial", L"DejaVu Sans", L"Liberation Sans"}) {
+        UINT32 index = 0;
+        BOOL exists = FALSE;
+        if (SUCCEEDED(fonts->FindFamilyName(preferred, &index, &exists)) && exists) {
+            name = preferred;
+            return S_OK;
+        }
+    }
+    const UINT32 count = fonts->GetFontFamilyCount();
+    for (UINT32 i = 0; i < count; ++i) {
+        ComPtr<IDWriteFontFamily> family;
+        ComPtr<IDWriteFont> regular;
+        BOOL hasLetter = FALSE;
+        if (FAILED(fonts->GetFontFamily(i, &family)) ||
+            FAILED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                                DWRITE_FONT_STYLE_NORMAL, &regular)) ||
+            FAILED(regular->HasCharacter(L'A', &hasLetter)) || !hasLetter) continue;
+        ComPtr<IDWriteLocalizedStrings> names;
+        if (FAILED(family->GetFamilyNames(&names)) || !names->GetCount()) continue;
+        wchar_t first[256]{};
+        if (SUCCEEDED(names->GetString(0, first, UINT32(std::size(first)))) && first[0]) {
+            name = first;
+            return S_OK;
+        }
+    }
+    return DWRITE_E_NOFONT;
+}
+
 class ResultHud {
 public:
     static constexpr UINT Width = 960, Height = 540;
@@ -59,10 +90,16 @@ public:
         hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                  reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
         if (FAILED(hr)) return hr;
-        hr = dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+        ComPtr<IDWriteFontCollection> fonts;
+        hr = dw->GetSystemFontCollection(&fonts);
+        if (FAILED(hr)) return hr;
+        std::wstring family;
+        hr = HudFontFamily(fonts.Get(), family);
+        if (FAILED(hr)) return hr;
+        hr = dw->CreateTextFormat(family.c_str(), fonts.Get(), DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
                                   DWRITE_FONT_STRETCH_NORMAL, 38, L"en-US", &heading);
         if (FAILED(hr)) return hr;
-        hr = dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+        hr = dw->CreateTextFormat(family.c_str(), fonts.Get(), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                                   DWRITE_FONT_STRETCH_NORMAL, 23, L"en-US", &body);
         if (FAILED(hr)) return hr;
         if (frame.available) {
