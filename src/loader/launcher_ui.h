@@ -6162,6 +6162,18 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
 #else
     (void)displayedSession;
 #endif
+    enum class ResultAction { Return, Alternate, Report, Diagnostics };
+    struct Choice { ResultAction action; const wchar_t* label; };
+    Choice choices[4];
+    int choiceCount = 0;
+    if (alt) choices[choiceCount++] = {ResultAction::Alternate, alt};
+    choices[choiceCount++] = {ResultAction::Return, L"Return to library"};
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    choices[choiceCount++] = {ResultAction::Report, L"Crash report"};
+#endif
+    if (LuiDiagnosticsAvailable()) choices[choiceCount++] = {ResultAction::Diagnostics, L"Diagnostics"};
+    ghdialog::Focus choiceFocus;
+
     // Log text is arbitrary bytes (stack dumps run to kilobytes; game logs
     // carry escapes and UTF-8). Draw printable ASCII only, one screen width.
     auto widen = [](const std::string& s) {
@@ -6216,7 +6228,16 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
             beat->t = nb;
         }
         const WORD pressed = LuiMenuPressed(menuInput);
-        if ((pressed & XINPUT_GAMEPAD_BACK) && LuiDiagnosticsAvailable()) {
+        // Up/down stays available to scroll the log while left/right picks a button.
+        const auto keys = ghinput::MenuController::Actions(pressed);
+        const auto command = choiceFocus.Apply(keys & ~(ghinput::Up | ghinput::Down), choiceCount);
+        if (command == ghdialog::Command::Back) return false;
+        const auto selected = choices[choiceFocus.Row()].action;
+        const bool activate = command == ghdialog::Command::Select;
+        if (activate && selected == ResultAction::Return) return false;
+        if (activate && selected == ResultAction::Alternate) return true;
+        if (((pressed & XINPUT_GAMEPAD_BACK) || (activate && selected == ResultAction::Diagnostics)) &&
+            LuiDiagnosticsAvailable()) {
             LauncherDiagnostics(&beat->t);
             menuInput.Reset();
             continue;
@@ -6229,14 +6250,12 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
             if (scroll < maxs) ++scroll;
         }
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-        if (pressed & XINPUT_GAMEPAD_Y) {
+        if ((pressed & XINPUT_GAMEPAD_Y) || (activate && selected == ResultAction::Report)) {
             LuiShowPrivateReport(&beat->t);
             menuInput.Reset();
             continue;
         }
 #endif
-        if (alt && (pressed & XINPUT_GAMEPAD_A)) return true;
-        if (pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B)) return false;
 
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
         if (reportable && GetTickCount64() >= nextReportRefresh) {
@@ -6270,24 +6289,31 @@ static bool LauncherShowCrash(const std::wstring& title, const std::wstring& rea
 #endif
             ch.subline.setElided(sub.c_str());
         }
-        if (alt) ch.addHint(GH_GLYPH_A, alt);
-        if (alt) ch.addHint(GH_GLYPH_B, L"Back to library");
-        else     ch.addHint(GH_GLYPH_A, L"Back to library");    // A or B, one hint
-        // Four hints is the cap, and with `alt` this is the fourth. Scroll is
-        // the one that goes if a fifth ever turns up: the D-pad is discoverable.
-#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-        ch.addHint(GH_GLYPH_Y, !reportable ? L"Crash reports" :
-            ghcollect::ConfirmedReceipt(delivery) ? L"View receipt" : L"Nexia crash report");
-#endif
-        if (LuiDiagnosticsAvailable()) ch.addHint(GH_GLYPH_VIEW, L"Diagnostics");
-        else ch.addHint(GH_GLYPH_UPDOWN, L"Scroll");
+        ch.addHint(GH_GLYPH_A, L"Select");
+        ch.addHint(GH_GLYPH_B, L"Back");
+        if (choiceCount > 1) ch.addHint(GH_GLYPH_LEFTRIGHT, L"Choose action");
+        if (n > nfit) ch.addHint(GH_GLYPH_UPDOWN, L"Scroll");
 
         // The chrome runs before the line count is known, so the viewport's
         // geometry decides the counter -- which means the counter is drawn
         // after, into the band the chrome left for it.
         auto* dc = g_lui.dc.get();
         dc->BeginDraw();
-        const D2D1_RECT_F body = GhUiPageChrome(ch);
+        D2D1_RECT_F body = GhUiPageChrome(ch);
+        const float gap = 8.f * g_ghUi.textScale;
+        const auto actions = GhUiCutBottom(body, GhUiLineHeight(GH_TYPE_SMALL) + 2.f * gap);
+        GhUiCutBottom(body, gap);
+        const float width = (GhUiW(actions) - gap * (choiceCount - 1)) / choiceCount;
+        for (int i = 0; i < choiceCount; ++i) {
+            const float left = actions.left + (width + gap) * i;
+            const auto rect = D2D1::RectF(left, actions.top, left + width, actions.bottom);
+            const bool focused = i == choiceFocus.Row();
+            GhUiFocusPaint motion(ghuimotion::Part::Choice, i, rect, focused);
+            GhUiRowBg(rect, focused);
+            if (focused) GhUiBladeFocus(rect);
+            GhUiTextDraw(choices[i].label, GH_TYPE_SMALL, GhUiInset(rect, gap, 0.f),
+                         GH_ROLE_TEXT, DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
 
         // The log viewport. Its pitch is the theme's log line height, so raising
         // the text size shows fewer lines instead of overlapping them.
