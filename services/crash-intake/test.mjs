@@ -295,3 +295,31 @@ test('temporary experiment switch, strict numeric envelope, private receipts and
   assert.equal((await post(partial)).status, 201); // submissions prune their table too
   assert.deepEqual(rows('SELECT receipt FROM memory_experiments'), [[id]]);
 });
+
+test('one manually reported live sequence keeps only fixed observations and acknowledges retry', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nexia-sequence-'));
+  try {
+    const {DB,run} = openTestDatabase(dir);
+    const fixture = {schema:'nexia.half-life-sequence/1', packageVersion:'0.1.2.95',
+      mapRead:'c0a0e', graphRead:'missing', presentation:'recent'};
+    const id = '42000000-0000-4000-8000-000000000007';
+    async function send(body, receipt = id) {
+      const headers = {'Content-Type':'application/json'};
+      if (receipt) headers['X-Nexia-Report-ID'] = receipt;
+      const request = new Request('https://example.invalid/v1/crashes',
+        {method:'POST', headers, body:JSON.stringify(body)});
+      return worker.fetch(request, {DB});
+    }
+    assert.equal((await send(fixture, '')).status, 400);
+    const first = await send(fixture);
+    assert.equal(first.status, 201);
+    assert.equal(first.headers.get('X-Nexia-Receipt'), id);
+    assert.equal((await send(fixture)).status, 200);
+    assert.equal((await send({...fixture,graphRead:'opened'})).status, 409);
+    for (const extra of [{raw:'text'}, {mapRead:'custom'}, {presentation:99}, {graphRead:'path'},
+                         {mapRead:'unseen'}, {packageVersion:'1.2.3'}, {outcome:'crash'}])
+      assert.equal((await send({...fixture,...extra})).status, 400);
+    assert.deepEqual(run([['SELECT outcome,reason,events FROM reports',[]]])[0].rows,
+      [['reported_stall','player_reported_stall','["map_read_c0a0e","graph_read_missing","presentation_recent"]']]);
+  } finally { rmSync(dir, {recursive:true,force:true}); }
+});

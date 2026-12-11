@@ -146,7 +146,20 @@ function validReceiptId(id) {
     /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id);
 }
 async function storeReport(db, now, r, id) {
-  if (!validReport(r) || (id !== null && !validReceiptId(id))) return response(400);
+  // A player can report a sequence that stopped while Half-Life is still running.
+  // Keep these observations in the private inbox without generating a crash outcome.
+  if (r?.schema === 'nexia.half-life-sequence/1') {
+    const keys = ['schema', 'packageVersion', 'mapRead', 'graphRead', 'presentation'];
+    if (!validReceiptId(id) || Object.keys(r).length !== keys.length || !keys.every(k => Object.hasOwn(r, k)) ||
+        !validVersion(r.packageVersion) ||
+        !['unseen','other','c0a0','c0a0a','c0a0b','c0a0c','c0a0d','c0a0e','c1a0'].includes(r.mapRead) ||
+        !['unseen','missing','opened'].includes(r.graphRead) ||
+        !['unseen','recent','older'].includes(r.presentation) ||
+        (['unseen','other'].includes(r.mapRead) && r.graphRead !== 'unseen')) return response(400);
+    r = {packageVersion:r.packageVersion, title:'half-life', outcome:'reported_stall', phase:'guest_execution',
+      architecture:'unknown', reason:'player_reported_stall', exitCode:null, exceptionCode:null, missingApi:false,
+      events:['map_read_' + r.mapRead, 'graph_read_' + r.graphRead, 'presentation_' + r.presentation]};
+  } else if (!validReport(r) || (id !== null && !validReceiptId(id))) return response(400);
   const values = fields.slice(1).map(k => r[k]);
   const events = r.events ? JSON.stringify(r.events) : null;
   const hash = id === null ? null : await sha256(JSON.stringify([...values, events]));
