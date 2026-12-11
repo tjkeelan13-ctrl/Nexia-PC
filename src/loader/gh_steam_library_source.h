@@ -100,7 +100,7 @@ struct LibraryRefresh {
     using Milliseconds = std::chrono::milliseconds;
     static constexpr Milliseconds FirstRetry{5000}, MaxRetry{300000};
     static constexpr Milliseconds NextDelay(Milliseconds last) {
-        return std::min(last * 2, MaxRetry);
+        return (std::min)(last * 2, MaxRetry);
     }
 
     int slot = -1;
