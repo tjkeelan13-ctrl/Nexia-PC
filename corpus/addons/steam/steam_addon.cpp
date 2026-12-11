@@ -190,6 +190,13 @@ static bool WritePrivateFileAtomic(const std::wstring& path, const std::string& 
     return false;
 }
 
+// An unchanged index can serve offline pages even if its volume is read-only.
+static bool PublishLibraryFile(const std::wstring& path, const std::string& data)
+{
+    std::string existing;
+    return (ReadFileBytes(path, existing) && existing == data) || WritePrivateFileAtomic(path, data);
+}
+
 // Legacy game bridges consume this unscoped projection. Replace it from
 // the current account's snapshot before a game can start during a refresh.
 static bool OwnedLoad(uint64_t accountId, bool publishRuntime = false)
@@ -199,7 +206,7 @@ static bool OwnedLoad(uint64_t accountId, bool publishRuntime = false)
     const auto rows = ghdl::cached_library_rows(accountId, cache);
     if (publishRuntime) {
         const auto path = g_ls + L"gh_owned.txt";
-        if (!WritePrivateFileAtomic(path, std::string(rows)) &&
+        if (!PublishLibraryFile(path, std::string(rows)) &&
             !DeleteFileW(path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) {
             OwnedReplace({});
             return false;
@@ -240,9 +247,14 @@ static int FetchLibrary(const Cred& c)
     // library comes from the reply even when the local cache cannot be saved.
     OwnedReplace(out);
     const auto scoped = g_ls + L"gh_owned_library.cache";
-    if (!WritePrivateFileAtomic(scoped, ghdl::owned_library_header(c.sid) + out))
-        DeleteFileW(scoped.c_str());
-    if (WritePrivateFileAtomic(g_ls + L"gh_owned.txt", out))
+    if (!PublishLibraryFile(scoped, ghdl::owned_library_header(c.sid) + out)) {
+        std::unordered_set<uint32_t> currentIds;
+        for (const auto& game : games) currentIds.insert(game.app);
+        std::string previous;
+        if (!ReadFileBytes(scoped, previous) || !ghdl::can_keep_library_snapshot(c.sid, previous, currentIds))
+            DeleteFileW(scoped.c_str());
+    }
+    if (PublishLibraryFile(g_ls + L"gh_owned.txt", out))
         Log("updated runtime owned list (" + std::to_string(games.size()) + " games)");
     return 0;
 }

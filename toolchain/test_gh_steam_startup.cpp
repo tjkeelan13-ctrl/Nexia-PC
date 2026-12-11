@@ -217,6 +217,13 @@ static void checkLibraryMembership() {
     assert(ghdl::cached_library_rows(0, snapshot).empty());
     assert(ghdl::cached_library_rows(12, rows).empty());
     assert(ghdl::cached_library_rows(12, ghdl::owned_library_header(12)).empty());
+    assert(ghdl::can_keep_library_snapshot(12, snapshot, {42, 45}));
+    assert(!ghdl::can_keep_library_snapshot(12, snapshot, {45}));
+    assert(!ghdl::can_keep_library_snapshot(13, snapshot, {42}));
+    assert(!ghdl::can_keep_library_snapshot(0, ghdl::owned_library_header(0), {}));
+    assert(ghdl::can_keep_library_snapshot(12, ghdl::owned_library_header(12), {}));
+    for (auto invalid : {"4x\tgame\n", "0\tzero\n", "4294967298\ttoo big\n", "42\tpartial"})
+        assert(!ghdl::can_keep_library_snapshot(12, ghdl::owned_library_header(12) + invalid, {42}));
 }
 
 static void checkBackgroundLibraryRefresh()
@@ -466,6 +473,13 @@ int wmain(int argc, wchar_t** argv) {
     api.enumerate(&app, [](void* p, const GhAddonRow* row) { assert(!*static_cast<uint32_t*>(p)); *static_cast<uint32_t*>(p) = row->app; });
     assert(contents(legacy) == "43\tOther account\n");
     assert(app == 43); // the test session's local snapshot, no network lookup
+    // Keeping the matching runtime index locked against replacement simulates
+    // a read-only projection. It must still allow a completely offline start.
+    HANDLE readOnly = CreateFileW(legacy.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    assert(readOnly != INVALID_HANDLE_VALUE);
+    assert(api.beginLibrarySession(label, 128, 0) == 1 && frames == 1);
+    assert(CloseHandle(readOnly));
     assert(GH_ADDON_HAS(&api, renewLibrarySession));
     frames = 0; // cancel the fresh QR at its first controller frame
     assert(api.renewLibrarySession(label, 128) == 0 && frames == 1);
