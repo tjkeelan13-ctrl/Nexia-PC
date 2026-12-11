@@ -18,6 +18,7 @@ suites=(
   toolchain/test_gh_ui_motion.sh
   toolchain/test_gh_workshop.sh
   toolchain/test_gh_store_details.sh
+  toolchain/test_gh_store_catalog.sh
   toolchain/test_gh_presentation.sh
   toolchain/test_gh_split_compositor.sh
   toolchain/test_gh_pad_roster.sh
