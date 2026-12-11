@@ -107,7 +107,7 @@ int main(int argc, char** argv) {
         version = uint64_t(1) << 32; // builder's older 0.1.0.0 baseline
         GhTitle previous;
         const bool compatible = GhTitleFromJson(parsed,previous,why,notes);
-        assert(compatible == (t.steamAppId==70));
+        assert(compatible == (t.steamAppId==70 || t.steamAppId==220 || t.steamAppId==400));
         version=UINT64_MAX;
     }
     // The shared executable must resolve correctly even when CS is enumerated first.
@@ -116,6 +116,11 @@ int main(int argc, char** argv) {
     assert(GhTitleMatch(L"hl.exe",70)->id == "hl");
     assert(GhTitleMatch(L"hl.exe",0)->id == "hl");
     assert(!GhTitleMatch(L"hl.exe",999));
+    // Two engine families share executables. The packaged recommendation
+    // follows the matched Steam game, including the menus its engine expects.
+    assert(GhTitleMatch(L"hl.exe", 70)->input == "builtin-goldsrc");
+    assert(GhTitleMatch(L"hl2.exe", 220)->input == "builtin-wasd-vgui");
+    assert(GhTitleMatch(L"hl2.exe", 400)->input == "builtin-wasd-vgui");
     const GhTitle& title = *LuiSteamInstallTitle(4000);
     assert(title.steamBranch == "public" && title.launch == L"gmod_win64.exe");
     assert(title.libraryDir == L"bin\\win64\\");
@@ -172,5 +177,5 @@ with TemporaryDirectory() as directory:
         candidate.parent.mkdir(exist_ok=True)
         candidate.touch()
     subprocess.run([test, *(ROOT / "corpus/titles" / (name + ".ghtitle.json")
-                            for name in ("cstrike", "hl", "garrysmod"))], cwd=work, check=True)
+                            for name in ("cstrike", "hl", "garrysmod", "hl2", "portal"))], cwd=work, check=True)
 print("Steam title lookup, native library directories, superseded launch routes and interrupted branch updates passed")
