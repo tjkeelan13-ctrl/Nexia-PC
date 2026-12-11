@@ -43,8 +43,8 @@ struct GhOnbStep {
 inline const GhOnbStep kGhOnbSteps[] = {
     { L"Welcome to " GH_PRODUCT_NAME_W,
       GH_PRODUCT_NAME_W L" runs PC games on this console.\n\n"
-      L"Games appear in one library, you start them with A, and the Menu and "
-      L"View buttons together bring up an overlay while you play."
+      L"In menus, move with the D-pad or left stick. A selects, B goes back, "
+      L"and LB and RB switch tabs. Press Menu and View together for the in-game overlay."
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
       L"\n\nPrivate crash summaries are on for new installs. Turn them off in Settings under Diagnostics. "
       L"Raw logs stay on this console."
@@ -69,9 +69,9 @@ inline const GhOnbStep kGhOnbSteps[] = {
 
     { L"Make it yours",
 #ifdef GH_NEXIA_CONSOLE_THEME
-      L"Open Settings from Home to choose your theme. A theme changes the colours, the "
+      L"Open Settings on the System tab to choose your theme. A theme changes the colours, the "
 #else
-      L"Press LB on the picker for Themes. A theme changes the colours, the "
+      L"Open Settings to choose your theme. A theme changes the colours, the "
 #endif
       L"type and the way each screen is laid out, and it applies the moment you "
       L"pick it.\n\n"

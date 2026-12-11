@@ -5110,18 +5110,19 @@ static void LuiCrashCollectionSettings(std::atomic<ULONGLONG>* crashHeartbeat)
 {
     int selected = 0;
     bool failed = false;
-    WORD previous = 0xffff;
+    ghinput::MenuController nav;
     for (;;) {
         if (crashHeartbeat) crashHeartbeat->store(GetTickCount64(), std::memory_order_relaxed);
-        const WORD pressed = LuiPadPressed(previous);
+        const WORD pressed = LuiMenuPressed(nav);
         if (pressed & XINPUT_GAMEPAD_B) { LuiDashboardSound(ghdashsound::Cue::Back); return; }
         using Capture = ghcapture::Status;
         bool sharing = LuiCrashCollectionAllowed(g_luiCrashConsent.load());
         const int oldFocus = selected;
-        if (sharing || (pressed & XINPUT_GAMEPAD_DPAD_UP)) selected = 0;
-        else if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) selected = 1;
-        if (selected != oldFocus) { failed = false; LuiDashboardSound(ghdashsound::Cue::Focus); }
         auto capture = LuiLaunchCaptureStatus();
+        const bool canArm = !sharing && capture != Capture::Sending;
+        if (!canArm || (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_UP))) selected = 0;
+        else if (pressed & (XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_DPAD_DOWN)) selected = 1;
+        if (selected != oldFocus) { failed = false; LuiDashboardSound(ghdashsound::Cue::Focus); }
         if (pressed & XINPUT_GAMEPAD_A) {
             if (selected == 0) {
                 LuiDashboardSound(ghdashsound::Cue::Select);
@@ -5216,7 +5217,7 @@ static void LuiShowPrivateReport(std::atomic<ULONGLONG>* crashHeartbeat = nullpt
     using namespace ghreportui;
     const bool exportEnabled = GhDiagnosticsEnabled();
     Action selected = Action::Send;
-    WORD previous = 0xffff;
+    ghinput::MenuController nav;
     ULONGLONG refresh = 0;
     ghcollect::DeliveryView view;
     const wchar_t* exportStatus = nullptr;
@@ -5228,7 +5229,7 @@ static void LuiShowPrivateReport(std::atomic<ULONGLONG>* crashHeartbeat = nullpt
             refresh = now + 200;
         }
         const Menu menu(Describe(view).send != nullptr, exportEnabled);
-        const WORD pressed = LuiPadPressed(previous);
+        const WORD pressed = LuiMenuPressed(nav);
         if (pressed & XINPUT_GAMEPAD_B) { LuiDashboardSound(ghdashsound::Cue::Back); return; }
         const int step = (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_UP)) ? -1 :
             (pressed & (XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_DPAD_DOWN)) ? 1 : 0;
@@ -5239,7 +5240,7 @@ static void LuiShowPrivateReport(std::atomic<ULONGLONG>* crashHeartbeat = nullpt
         if ((pressed & XINPUT_GAMEPAD_X) || (select && selected == Action::Sharing)) {
             LuiDashboardSound(ghdashsound::Cue::Select);
             LuiCrashCollectionSettings(crashHeartbeat);
-            previous = 0xffff;
+            nav.Reset();
             refresh = 0;
             continue;
         }
@@ -5267,10 +5268,10 @@ static void LauncherDiagnostics(std::atomic<ULONGLONG>* crashHeartbeat = nullptr
 #else
     if (!GhDiagnosticsEnabled() || !LuiInit()) return;
     bool saved = false, attempted = false;
-    WORD prev = 0xffff;
+    ghinput::MenuController nav;
     for (;;) {
         if (crashHeartbeat) crashHeartbeat->store(GetTickCount64(), std::memory_order_relaxed);
-        const WORD pressed = LuiPadPressed(prev);
+        const WORD pressed = LuiMenuPressed(nav);
         if (pressed & XINPUT_GAMEPAD_B) return;
         if (pressed & XINPUT_GAMEPAD_A) {
             attempted = true;
@@ -8178,7 +8179,7 @@ static void LauncherThemes()
     // Set by either display setting. The save and the overlay re-bake happen
     // once, on the way out; see the note above.
     bool dirty = false;
-    WORD prev = 0xFFFF;
+    ghinput::MenuController nav;
 
     // The page is two regions. Indices [0, nTiles) are the wall of previews,
     // where all four directions move; [nTiles, count) are the display settings
@@ -8228,18 +8229,7 @@ static void LauncherThemes()
          std::string(GhThemeCurrent().id) + "'");
 
     for (;;) {
-        if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-        PollGamepadOnUi();
-        PollSyntheticPad();
-        // The left stick counts as the d-pad, one step per push, like the
-        // picker and the Packages page. Both axes here: LEFT/RIGHT is a control
-        // on this page, not just navigation.
-        WORD b; { std::lock_guard<std::mutex> lk(g_padMutex); b = g_padState.wButtons;
-                  if (g_padState.sThumbLY >  16000) b |= XINPUT_GAMEPAD_DPAD_UP;
-                  if (g_padState.sThumbLY < -16000) b |= XINPUT_GAMEPAD_DPAD_DOWN;
-                  if (g_padState.sThumbLX >  16000) b |= XINPUT_GAMEPAD_DPAD_RIGHT;
-                  if (g_padState.sThumbLX < -16000) b |= XINPUT_GAMEPAD_DPAD_LEFT; }
-        const WORD pressed = b & ~prev; prev = b;
+        const WORD pressed = LuiMenuPressed(nav);
 
         if (pressed & XINPUT_GAMEPAD_DPAD_UP)   move(0, -1);
         if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) move(0, +1);
@@ -8319,15 +8309,10 @@ static void LauncherSettings(const std::vector<LauncherItem>& games,
 #endif
     Menu menu(LuiDiagnosticsAvailable(), kLuiMemorySettings, initial, sounds);
     ghinput::MenuController nav;
-    WORD previous = 0xffff;
     std::wstring status;
     std::vector<std::wstring> choices;
     for (;;) {
-        const WORD pressed = LuiPadPressed(previous);
-        ghinput::PadSample pad;
-        { std::lock_guard lock(g_padMutex);
-          pad = {g_padState.wButtons,g_padState.sThumbLX,g_padState.sThumbLY,g_padConnected || g_synSticky}; }
-        const auto keys = nav.Poll(pad, ghinput::MenuBindings{}, GetTickCount());
+        const auto keys = ghinput::MenuController::Actions(LuiMenuPressed(nav));
         const auto selected = menu.At(menu.row);
         const int total = selected == Action::Theme ? int(g_ghThemes.size()) :
                           selected == Action::TextSize ? int(TextSizes.size()) : 0;
@@ -8338,13 +8323,10 @@ static void LauncherSettings(const std::vector<LauncherItem>& games,
             for (int i=1;i<int(TextSizes.size());++i)
                 if (std::abs(int(TextScales[i]*100+.5f)-scale) < std::abs(int(TextScales[current]*100+.5f)-scale)) current=i;
         }
-        const bool shoulder = pressed & (XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_RIGHT_SHOULDER);
         const auto priorTab = menu.tab;
         const bool priorDrop = menu.dropdown;
         const int priorRow = menu.dropdown ? menu.choice : menu.row;
-        Action action = Action::None;
-        if (shoulder) menu.StepTab(pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER ? 1 : -1);
-        else action = menu.Input(keys,total,current);
+        Action action = menu.Input(keys,total,current);
         if (priorTab != menu.tab) {
             status.clear();
             LuiDashboardSound(ghdashsound::Cue::Tab);
@@ -8396,7 +8378,6 @@ static void LauncherSettings(const std::vector<LauncherItem>& games,
             if (action == Action::Memory) LuiMemoryExperiment();
 #endif
             nav.Reset();
-            previous = 0xffff;
             continue;
         }
         const auto size = std::to_wstring(int(GhThemeEffTextScale(GhThemeCurrent())*100.f+.5f)) + L"%";
@@ -9530,20 +9511,15 @@ static void LuiOnboardIfFirstRun()
     Diag("ONBOARD first run: " + std::to_string(GhOnbCount()) + " steps");
 
     int step = 0;
-    WORD prev = 0xFFFF;                 // ignore buttons already held on entry
+    ghinput::MenuController nav;
     for (;;) {
-        if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-        PollGamepadOnUi();
-        PollSyntheticPad();
-        WORD b; { std::lock_guard<std::mutex> lk(g_padMutex); b = g_padState.wButtons; }
-        const WORD pressed = b & ~prev; prev = b;
-
-        if (pressed & XINPUT_GAMEPAD_A) {
-            if (step + 1 >= GhOnbCount()) break;
-            ++step;
-        } else if (pressed & XINPUT_GAMEPAD_B) {
+        const WORD pressed = LuiMenuPressed(nav);
+        if (pressed & XINPUT_GAMEPAD_B) {
             if (step == 0) { Diag("ONBOARD skipped at step 1"); break; }
             --step;
+        } else if (pressed & XINPUT_GAMEPAD_A) {
+            if (step + 1 >= GhOnbCount()) break;
+            ++step;
         }
 
         const GhUiMessageVM vm = GhOnbPageVM(step);

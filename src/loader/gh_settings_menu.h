@@ -46,6 +46,11 @@ public:
             dropdown = false;
             return Action::None;
         }
+        if (keys & (ghinput::PreviousTab | ghinput::NextTab)) {
+            const int step = bool(keys & ghinput::NextTab) - bool(keys & ghinput::PreviousTab);
+            if (step) StepTab(step);
+            return Action::None;
+        }
         if (!dropdown && (bool(keys & ghinput::Left) != bool(keys & ghinput::Right))) {
             StepTab(keys & ghinput::Right ? 1 : -1);
             return Action::None;

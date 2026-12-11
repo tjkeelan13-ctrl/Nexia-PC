@@ -74,16 +74,9 @@ static int LuiBindingChoice(LuiBindingContext& context, const std::wstring& titl
         row.appId = item.art;
     };
     ghinput::MenuController nav;
-    WORD previous = 0xffff;
     for (;;) {
-        LuiPadPressed(previous);
+        const auto actions = ghinput::MenuController::Actions(LuiMenuPressed(nav));
         if (context.session != g_luiSteamAccountGeneration) return -1;
-        ghinput::PadSample sample;
-        {
-            std::lock_guard<std::mutex> lock(g_padMutex);
-            sample = {g_padState.wButtons,g_padState.sThumbLX,g_padState.sThumbLY,g_padConnected || g_synSticky};
-        }
-        const auto actions = nav.Poll(sample, {}, GetTickCount());
         if (actions & ghinput::Back) return -1;
         if (!rows.empty()) {
             if ((actions & ghinput::Up) && vm.sel > 0) --vm.sel;

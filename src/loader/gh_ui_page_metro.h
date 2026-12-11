@@ -392,7 +392,8 @@ inline void Page(const GhDashboardPageContext& vm)
     const auto bar = Rect(f.footer);
     float x = bar.left;
     Hint(x, bar, fs, L"A", L"Select", 0x197342, 85.f);
-    Hint(x, bar, fs, L"B", vm.metro->Hub() == GhMetroHub::Home ? L"Library" : L"Home", 0x8E3F3E, 110.f);
+    if (vm.metro->OnTabs() || vm.metro->Hub() != GhMetroHub::Home)
+        Hint(x, bar, fs, L"B", L"Back", 0x8E3F3E, 85.f);
     Hint(x, bar, fs, f.peekDirection>0 ? L"▶" : L"◀", L"Switch at edge", 0x395B70, 210.f);
     Hint(x, bar, fs, f.peekDirection>0 ? L"RB" : L"LB", f.peekDirection>0 ? L"System" : L"Home", 0x395B70, 105.f);
 }

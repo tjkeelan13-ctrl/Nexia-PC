@@ -117,8 +117,13 @@ public:
     }
     GhDashboardAction Apply(uint8_t actions) {
         if (actions & ghinput::Back) {
-            if (hub_ == GhMetroHub::Home) return GhDashboardAction::Library;
-            SelectHub(GhMetroHub::Home, false);
+            if (tabs_) tabs_ = false;
+            else if (hub_ != GhMetroHub::Home) SelectHub(GhMetroHub::Home, false);
+            return GhDashboardAction::None;
+        }
+        if (actions & (ghinput::PreviousTab | ghinput::NextTab)) {
+            const int step = bool(actions & ghinput::NextTab) - bool(actions & ghinput::PreviousTab);
+            if (step) StepHub(step);
             return GhDashboardAction::None;
         }
         if (actions & ghinput::Open) {

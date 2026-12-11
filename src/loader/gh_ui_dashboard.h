@@ -35,7 +35,7 @@ public:
 
     GhDashboardAction Apply(uint8_t actions)
     {
-        if (actions & ghinput::Back) return GhDashboardAction::Library;
+        if (actions & ghinput::Back) return GhDashboardAction::None;
         if (actions & ghinput::Open) return Focus();
         if (bool(actions & ghinput::Right) != bool(actions & ghinput::Left)) {
             onConsole_ = (actions & ghinput::Right) != 0;

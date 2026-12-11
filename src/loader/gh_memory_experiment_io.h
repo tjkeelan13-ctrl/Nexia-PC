@@ -84,11 +84,11 @@ static void LuiMemoryExperiment()
     if (!LuiInit()) return;
     ConsoleJob job;
     std::jthread worker;
-    WORD previous = 0xffff;
+    ghinput::MenuController nav;
     bool measurements = false;
     uint64_t selectedTarget = QuickBytes;
     for (;;) {
-        const WORD pressed = LuiPadPressed(previous);
+        const WORD pressed = LuiMenuPressed(nav);
         Result result;
         bool done, saved;
         {
@@ -114,7 +114,7 @@ static void LuiMemoryExperiment()
             worker.request_stop();
         }
         if (!worker.joinable() && !done && (pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X))) {
-            const uint64_t target = (pressed & XINPUT_GAMEPAD_X) ? FullBytes : QuickBytes;
+            const uint64_t target = (pressed & XINPUT_GAMEPAD_X) ? FullBytes : selectedTarget;
             result.target = target;
             job.result = result;
             try { worker = std::jthread(RunOnConsole, std::ref(job), target); }
@@ -130,9 +130,9 @@ static void LuiMemoryExperiment()
                         L"Auto reports share experiment measurements with the private Nexia inbox for three days.");
             const std::wstring label = selectedTarget == QuickBytes ? L"Quick test  ·  " : L"Full test  ·  ";
             vm.chrome.status.set((label + (report.text.empty() ? L"No saved result" : report.text)).c_str());
-            vm.chrome.addHint(GH_GLYPH_LEFTRIGHT, L"Saved test");
+            vm.chrome.addHint(GH_GLYPH_LEFTRIGHT, L"Choose test");
             if (report.canSend) vm.chrome.addHint(GH_GLYPH_Y, L"Send saved result");
-            vm.chrome.addHint(GH_GLYPH_A, L"Quick test");
+            vm.chrome.addHint(GH_GLYPH_A, L"Run selected test");
             vm.chrome.addHint(GH_GLYPH_X, L"Full test");
             vm.chrome.addHint(GH_GLYPH_B, L"Back");
             GhUiPageMessage(vm);

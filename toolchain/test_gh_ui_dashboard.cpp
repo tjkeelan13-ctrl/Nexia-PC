@@ -114,7 +114,17 @@ static void CheckMosaic()
     m.Apply(ghinput::Right); assert(m.Focus()==Recent);
     m.StepHub(1); assert(m.Focus()==Manage && m.SelectionDirection()==1);
     m.Apply(ghinput::Back); assert(m.Focus()==Recent && m.Hub()==GhMetroHub::Home);
-    assert(m.Apply(ghinput::Back)==Library);
+    assert(m.Apply(ghinput::Back)==None && m.Focus()==Recent);
+    // Back leaves tab focus first, then returns to Home. It never opens the library.
+    m.Apply(ghinput::PreviousTab);
+    assert(m.Hub()==GhMetroHub::Home && m.Focus()==Recent);
+    m.Apply(ghinput::NextTab);
+    assert(m.Hub()==GhMetroHub::System && m.Focus()==Manage);
+    m.SelectHub(GhMetroHub::System,true);
+    m.Apply(ghinput::Back);
+    assert(m.Hub()==GhMetroHub::System && m.Focus()==Manage);
+    m.Apply(ghinput::Back | ghinput::NextTab | ghinput::Open);
+    assert(m.Hub()==GhMetroHub::Home && m.Focus()==Recent);
     m.SetRecent(false); assert(m.Focus()==Available);
     m.SetRecent(true); assert(m.Focus()==Available); // keep the selected action across metadata refresh
     m.Apply(ghinput::Right);
@@ -209,6 +219,14 @@ int main()
     using namespace ghsettings;
     for (bool reports : {false,true}) for (bool memory : {false,true}) {
         Menu settings(reports,memory);
+        settings.Input(ghinput::PreviousTab,0,0);
+        assert(int(settings.tab) == settings.Tabs()-1);
+        settings.Input(ghinput::NextTab,0,0);
+        assert(settings.tab == Tab::Display);
+        settings.Input(ghinput::Open,7,2);
+        settings.Input(ghinput::NextTab | ghinput::Open,7,2);
+        assert(settings.tab == Tab::Controls && !settings.dropdown);
+        settings.Input(ghinput::PreviousTab,0,0);
         assert(settings.At(-1) == Action::None && settings.At(settings.Count()) == Action::None);
         assert(settings.At(settings.row) == Action::Theme);
         assert(settings.Input(ghinput::Open,7,5) == Action::None);
@@ -266,7 +284,7 @@ int main()
     assert(basic.Apply(ghinput::Down) == None && basic.Focus() == Settings);
     assert(basic.Apply(ghinput::Up | ghinput::Down) == None && basic.Focus() == Settings);
     assert(basic.Apply(ghinput::Open) == Settings);
-    assert(basic.Apply(ghinput::Back | ghinput::Open) == Library);
+    assert(basic.Apply(ghinput::Back | ghinput::Open) == None && basic.Focus() == Settings);
     assert(basic.Apply(ghinput::Left) == None && basic.Focus() == Library);
     basic.SetRecent(true);
     assert(basic.Apply(ghinput::Up) == None && basic.Focus() == Recent);
@@ -296,7 +314,7 @@ int main()
     assert(update({0, 0, 0, false}, 9) == None);
     assert(update({ghinput::B, 0, 0, true}, 10) == None);
     assert(update({0, 0, 0, true}, 11) == None);
-    assert(update({ghinput::B, 0, 0, true}, 12) == Library);
+    assert(update({ghinput::B, 0, 0, true}, 12) == None && full.Focus() == Settings);
 
     assert(GhDashboardRecentEligible(true, false, false, true, 1));
     assert(!GhDashboardRecentEligible(true, false, false, true, 0));

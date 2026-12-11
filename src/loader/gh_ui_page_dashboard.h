@@ -226,9 +226,8 @@ inline void GhUiPageDashboard(const GhDashboardPageContext& vm)
     GhUiChrome chrome;
     chrome.title.set(GhDashboardLabelsFor(1, 0).title);
     chrome.subline.set(L"Home");
-    chrome.addHint(GH_GLYPH_NONE, L"D-pad  Move");
-    chrome.addHint(GH_GLYPH_A, L"Open");
-    chrome.addHint(GH_GLYPH_B, L"Library");
+    chrome.addHint(GH_GLYPH_NONE, L"D-pad / left stick  Move");
+    chrome.addHint(GH_GLYPH_A, L"Select");
     const auto body = GhUiPageChrome(chrome);
     const float width = body.right - body.left;
     const float height = body.bottom - body.top;
