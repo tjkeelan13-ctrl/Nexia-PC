@@ -16,9 +16,11 @@ fi
 [[ $(gh api "repos/$repo/commits/$ref" --jq .sha) == "$commit" ]]
 notes="$RUNNER_TEMP/gl-release.md"
 cat > "$notes" <<NOTES
-This side-by-side x64 Developer Mode test adds a Mesa desktop OpenGL shader, two WGL frames presented to a CoreWindow, and an on-console result dialog with the adapter and reported shader model. After saving the OpenGL result, the optional GPU test checks whether a shader model 6.0 compute shader returns the expected value on the same adapter. This is the hardware qualification package for the Geometry Dash renderer investigation. Geometry Dash gameplay on Series X remains unverified.
+## Changes since OpenGL Test 1.0.13.1
 
-Download the MSIX. If Device Portal requests a dependency, select the accompanying Microsoft.VCLibs.x64.14.00.appx. The matching public certificate, checksums and corresponding source archives are included.
+The Series X player saw the original test frame after selecting **Run GPU test**, with no result on screen. This test build gives the GPU check a persistent status screen and keeps the saved OpenGL result separate. A Windows fixture exercises selection, completion, cancellation and a stalled worker. Geometry Dash gameplay on Series X remains unverified.
+
+Install the MSIX through Xbox Device Portal, launch **Nexia PC OpenGL Test**, select **Run GPU test** and press **A**. Read the status shown on the TV. Use **B** to go back. If Device Portal requests a dependency, select the accompanying Microsoft.VCLibs.x64.14.00.appx. The release includes the matching public certificate, checksums and source archives.
 
 [Verified build and three platform checks](https://github.com/$repo/actions/runs/$run) · [Source](https://github.com/$repo/tree/$commit)
 NOTES

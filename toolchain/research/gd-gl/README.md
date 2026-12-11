@@ -41,7 +41,7 @@ The [Mesa 24.3.4 source-build workflow](../../../.github/workflows/nexia-osmesa-
 
 ## Series X hardware result, December 11, 2026
 
-The player supplied two photographs from the Series X Developer Mode qualification. The result screen says **Desktop OpenGL passed**, **D3D presenter: hardware**, and **Reported shader model: 6.0 or later**. The unobstructed TV image shows the expected green rectangle in the lower-left of a blue frame. This is user-reported console evidence for Mesa software rendering through WGL and presentation through the hardware D3D adapter. The photographs do not display the optional compute result. Hardware-accelerated OpenGL, Geometry Dash startup and game frame times remain unverified. [Hardware test 1.0.13.1](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/nexia-gl-test-v1.0.13.1)
+The player supplied two photographs from the Series X Developer Mode qualification. The result screen says **Desktop OpenGL passed**, **D3D presenter: hardware**, and **Reported shader model: 6.0 or later**. The unobstructed TV image shows the expected green rectangle in the lower-left of a blue frame. This is user-reported console evidence for Mesa software rendering through WGL and presentation through the hardware D3D adapter. The player then selected **Run GPU test**. The dialog disappeared and only the original blue-and-green frame remained visible. No completion or error appeared on the TV. The optional compute outcome on that Xbox is unknown. Hardware-accelerated OpenGL, Geometry Dash startup and game frame times remain unverified. [Hardware test 1.0.13.1](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/nexia-gl-test-v1.0.13.1)
 
 ## Path to a Geometry Dash test
 
