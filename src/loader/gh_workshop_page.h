@@ -180,7 +180,9 @@ static void LauncherWorkshop(const GhTitle& title)
         if (!strcmp(api.id,"steam") && !LuiWaitForTransferMetadata(session,L"Waiting for Steam.   B  Back")) return;
         g_dlProg=LauncherDlProg{}; g_dlProg.name=tname; g_dlProg.head=L"Updating Workshop items";
         g_luiAddonAcqTid=GetCurrentThreadId();g_luiAddonAcquiring=true;
-        g_luiAddonCancellable=true;g_luiAddonCancel=false;g_luiCancelPrev=0xffff;
+        g_luiAddonCancellable = true;
+        g_luiAddonCancel = false;
+        g_luiCancelInput.Reset();
         int rc=api.workshopSync(app);
         g_luiAddonCancellable=false;g_luiAddonAcquiring=false;
         status=rc==0?L"Workshop sync completed":L"Workshop sync incomplete";bad=rc!=0;tabs[Subscribed]=Tab{};
