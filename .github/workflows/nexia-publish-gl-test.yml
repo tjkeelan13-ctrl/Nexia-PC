@@ -1,0 +1,57 @@
+name: Publish verified Xbox OpenGL hardware test
+on:
+  push:
+    branches: [nexia/research-gd-gl, nexia/gl-api-candidate]
+    paths: ['.github/workflows/nexia-publish-gl-test.yml']
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Desktop GL2 softpipe qualification run ID
+        required: true
+        type: string
+      source_commit:
+        description: Exact 40-character source commit for that run
+        required: true
+        type: string
+permissions: {}
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' && (github.ref_name == 'nexia/research-gd-gl' || github.ref_name == 'nexia/gl-api-candidate')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency: nexia-gl-promote-${{ inputs.run_id }}
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_RUN: ${{ inputs.run_id }}
+      SOURCE_COMMIT: ${{ inputs.source_commit }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the source revision and three platform results
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $SOURCE_RUN =~ ^[1-9][0-9]*$ && $SOURCE_COMMIT =~ ^[0-9a-f]{40}$ ]]
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN"
+          gh api "$api" > "$RUNNER_TEMP/gl-run.json"
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$SOURCE_COMMIT" '
+            .head_repository.full_name==$repo and .head_sha==$sha and
+            (.head_branch=="nexia/gl-api-candidate" or .head_branch=="nexia/research-gd-gl") and
+            .event=="workflow_dispatch" and .path==".github/workflows/nexia-osmesa-research.yml" and
+            .status=="completed" and .conclusion=="success"' "$RUNNER_TEMP/gl-run.json"
+          gh api "$api/jobs?filter=latest&per_page=100" | jq -e '
+            [.jobs[] | select(.conclusion=="success") | .name] as $passed |
+            (["mesa24 (linux)","mesa24 (windows-app)","mesa24 (windows-desktop)"] - $passed) == []'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Nexia-PC-OpenGL-Test-x64
+          path: gl-package
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify exact signed deliverables and publish a hardware-test prerelease
+        shell: bash
+        run: bash toolchain/research/gd-gl/hardware/promote.sh gl-package
