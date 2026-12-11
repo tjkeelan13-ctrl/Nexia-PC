@@ -6435,18 +6435,32 @@ static bool LuiModsStreakGate(const std::wstring& guest)
     const std::wstring prof(r.profile.begin(), r.profile.end());
     if (_wcsicmp(GhModProfileFor(r.title).c_str(), prof.c_str()) != 0) return true;   // profile changed since
     Diag("MODS streak prompt: " + r.title + "/" + r.profile + " fails=" + std::to_string(r.fails));
-    WORD prev = 0xFFFF;
+    ghinput::MenuController menuInput;
+    ghdialog::Focus focus;
     for (;;) {
-        const WORD p = LuiPadPressed(prev);
-        if (p & XINPUT_GAMEPAD_A){ Diag("MODS streak prompt: Start without mods"); g_modsSkipOnce = true; return true; }
-        if (p & XINPUT_GAMEPAD_Y){ Diag("MODS streak prompt: start with mods anyway"); return true; }
-        if (p & XINPUT_GAMEPAD_B){ Diag("MODS streak prompt: cancelled"); return false; }
-        LuiDrawQr(L"Mods", nullptr, 0,
-                   L"This game failed to start with the mod profile \u201C" + prof + L"\u201D " +
-                   std::to_wstring(r.fails) + L" times in a row.",
-                   L"Starting without mods leaves the profile selected for next time.",
-                   L"A  Start without mods      Y  Start with mods anyway      B  Back");
-        LuiPresent(); Sleep(30);
+        const WORD pressed = LuiMenuPressed(menuInput);
+        const auto command = focus.Apply(ghinput::MenuController::Actions(pressed), 2);
+        if (command == ghdialog::Command::Back) { Diag("MODS streak prompt: cancelled"); return false; }
+        if (command == ghdialog::Command::Select || (pressed & XINPUT_GAMEPAD_Y)) {
+            g_modsSkipOnce = command == ghdialog::Command::Select ? focus.Row() == 0 : false;
+            Diag(g_modsSkipOnce ? "MODS streak prompt: Start without mods" : "MODS streak prompt: start with mods anyway");
+            return true;
+        }
+        GhUiModalVM vm;
+        vm.overPage = false;
+        vm.heading.set(L"Start game");
+        const std::wstring message = L"This game failed to start with the mod profile \u201C" + prof +
+            L"\u201D " + std::to_wstring(r.fails) + L" times in a row.";
+        vm.body.setElided(message.c_str());
+        vm.note.set(L"Starting without mods leaves your saved profile selected for next time.");
+        vm.addChoice(L"Start without mods");
+        vm.addChoice(L"Start with mods");
+        vm.sel = focus.Row();
+        vm.addHint(GH_GLYPH_A, L"Select");
+        vm.addHint(GH_GLYPH_B, L"Back");
+        g_lui.dc->BeginDraw(); GhUiPageModal(vm); g_lui.dc->EndDraw();
+        LuiPresent();
+        Sleep(30);
     }
 }
 
