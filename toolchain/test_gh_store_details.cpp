@@ -71,7 +71,17 @@ int main(int argc, char** argv) {
     page.Build(2400, 600, 1600, 220, 2, 440, 1370);
     assert(page.stops[page.aboutIndex].offset == 410 && page.stops[page.reviewIndex].offset == 1340);
     assert(page.stops[page.aboutIndex].trailer < 0 && page.stops[page.reviewIndex].trailer < 0);
+    page.Section(-1); assert(page.index == 0);
+    page.Section(1); assert(page.index == page.aboutIndex);
+    page.Section(1); assert(page.index == page.reviewIndex);
+    page.Section(1); assert(page.Current().trailer == 0);
+    page.Section(1); assert(page.Current().trailer == 0);
+    page.Section(-1); assert(page.index == page.reviewIndex);
+    page.Section(-1); assert(page.index == page.aboutIndex);
+    page.Section(-1); assert(page.index == 0);
     page.Build(550, 900, 180, 90, 2);
+    page.Section(1); assert(page.Current().trailer == 0);
+    page.Section(-1); assert(page.index == 0);
     assert(page.stops.size() == 3 && page.Current().offset == 0);
     page.Move(1); assert(page.Current().trailer == 0 && page.Current().offset == 0);
     page.Move(1); assert(page.Current().trailer == 1);

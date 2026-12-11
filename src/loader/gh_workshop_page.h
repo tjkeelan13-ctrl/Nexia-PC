@@ -141,18 +141,19 @@ static void LauncherWorkshop(const GhTitle& title)
     int tab=Subscribed, action=0;
     std::set<uint64_t> selected;
     std::shared_ptr<Job> job;
-    bool menu=false, detail=false, typing=false, confirming=false, confirmationReady=false, subscribe=false, bad=false;
+    bool menu=false, detail=false, typing=false, confirming=false, subscribe=false, bad=false;
     std::vector<uint64_t> pending;
     std::wstring status,query;
     ghws::Policy policy;
     bool policyOK=LuiReadWorkshopPolicy(app,policy);
     if (!policyOK) {status=L"Local Workshop settings could not be read"; bad=true;}
+    int confirmChoice=0;
     unsigned picture=0;
     float scroll=0;
     Gallery gallery;
     const auto savedSearch=g_pickQuery;
-    DWORD lastNav=0,changedTab=GetTickCount()-200;
-    WORD prev=0xFFFF;
+    DWORD changedTab=GetTickCount()-200;
+    ghinput::MenuController nav;
 
     auto save=[&](ghws::Policy changed) {
         if (!policyOK || changed.disabled.size()>ghws::MaxItems ||
@@ -165,7 +166,7 @@ static void LauncherWorkshop(const GhTitle& title)
     auto request=[&](std::vector<uint64_t> ids,bool to) {
         if (job) {status=L"Steam is busy. Try again when it finishes.";return;}
         if (!ghws::PrepareBatch(ids)) {status=L"No matching items";return;}
-        pending=std::move(ids);subscribe=to;confirming=true;confirmationReady=false;
+        pending=std::move(ids);subscribe=to;confirming=true;confirmChoice=0;nav.Reset();
     };
     auto load=[&] {
         auto& current=tabs[tab]; current.requested=true;
@@ -249,7 +250,8 @@ static void LauncherWorkshop(const GhTitle& title)
             vm.heading.set(subscribe?L"Subscribe on Steam?":L"Unsubscribe on Steam?");
             vm.detail.setElided((std::to_wstring(pending.size())+L" Workshop item(s) for "+tname).c_str());
             vm.note.set(L"This changes subscriptions for your Steam account on every device.");
-            vm.addChoice(subscribe?L"A  Subscribe":L"A  Unsubscribe");vm.addChoice(L"B  Cancel");GhUiPageModal(vm);
+            vm.addChoice(subscribe?L"Subscribe":L"Unsubscribe");vm.addChoice(L"Cancel");vm.sel=confirmChoice;
+            vm.addHint(GH_GLYPH_A,L"Select");vm.addHint(GH_GLYPH_B,L"Back");GhUiPageModal(vm);
         } else if (detail && it) {
             std::wstring state=(it->flags&GH_WS_SUBSCRIBED?L"Subscribed":L"Not subscribed")+std::wstring(L"  ·  ")+
                 (policy.paused?L"All items paused":policy.Mount(it->id)?L"Enabled on launch":L"Disabled on launch")+
@@ -293,7 +295,7 @@ static void LauncherWorkshop(const GhTitle& title)
                 };
                 vm.emptyText.set(job?L"Loading…":tab==Search && query.empty()?L"Y to search":bad?L"Workshop unavailable":tab==Subscribed?L"No subscriptions":L"No items");
                 vm.chrome.addHint(GH_GLYPH_A,L"Details");vm.chrome.addHint(GH_GLYPH_X,L"Mark");
-                vm.chrome.addHint(GH_GLYPH_START,L"Actions");vm.chrome.addHint(GH_GLYPH_RB,L"Tabs");
+                vm.chrome.addHint(GH_GLYPH_START,L"Actions");vm.chrome.addHint(GH_GLYPH_LB,L"Previous tab");vm.chrome.addHint(GH_GLYPH_RB,L"Next tab");
                 if (tab==Search) vm.chrome.addHint(GH_GLYPH_Y,L"Search");
                 vm.chrome.addHint(GH_GLYPH_B,L"Back");
                 GhUiPageList(vm);g_lui.dc->EndDraw();LuiPresent();return; // rows only lives inside this block
@@ -303,15 +305,10 @@ static void LauncherWorkshop(const GhTitle& title)
         g_lui.dc->EndDraw();LuiPresent();
     };
     for (;;) {
-        if (g_dispatcher) g_dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-        PollGamepadOnUi();PollSyntheticPad();
-        const DWORD now=GetTickCount();
-        WORD buttons;SHORT y;
-        { std::lock_guard lock(g_padMutex);buttons=g_padState.wButtons;y=g_padState.sThumbLY;}
-        WORD pressed=buttons & ~prev;prev=buttons;
-        const bool up=(pressed&XINPUT_GAMEPAD_DPAD_UP)||((y>13500 || (buttons&XINPUT_GAMEPAD_DPAD_UP)) && now-lastNav>160);
-        const bool down=(pressed&XINPUT_GAMEPAD_DPAD_DOWN)||((y< -13500 || (buttons&XINPUT_GAMEPAD_DPAD_DOWN)) && now-lastNav>160);
-        if (up||down) lastNav=now;
+        const WORD pressed = LuiMenuPressed(nav);
+        const DWORD now = GetTickCount();
+        const bool up = (pressed & XINPUT_GAMEPAD_DPAD_UP) != 0;
+        const bool down = (pressed & XINPUT_GAMEPAD_DPAD_DOWN) != 0;
         finish();
         auto& t=tabs[tab];
         Item* it=t.sel>=0 && t.sel<(int)t.items.size()?&t.items[t.sel]:nullptr;
@@ -332,14 +329,15 @@ static void LauncherWorkshop(const GhTitle& title)
                 t=Tab{};status.clear();bad=false;
             }
         } else if (confirming) {
-            if (!(buttons&XINPUT_GAMEPAD_A)) confirmationReady=true;
-            if (pressed&XINPUT_GAMEPAD_B) {confirming=false;pending.clear();}
-            else if (confirmationReady && (pressed&XINPUT_GAMEPAD_A)) {
+            if (pressed & (XINPUT_GAMEPAD_DPAD_RIGHT|XINPUT_GAMEPAD_DPAD_DOWN)) confirmChoice=1;
+            if (pressed & (XINPUT_GAMEPAD_DPAD_LEFT|XINPUT_GAMEPAD_DPAD_UP)) confirmChoice=0;
+            if ((pressed&XINPUT_GAMEPAD_B) || (confirmChoice && (pressed&XINPUT_GAMEPAD_A))) {confirming=false;pending.clear();}
+            else if (pressed&XINPUT_GAMEPAD_A) {
                 confirming=false;job=std::make_shared<Job>();job->task=Task::Change;job->subscribe=subscribe;
                 job->ids=std::move(pending);Run(job,api,app,0);
             }
         } else if (detail && it) {
-            if (pressed&XINPUT_GAMEPAD_B) detail=false;
+            if (pressed&XINPUT_GAMEPAD_B) { detail=false; continue; }
             if (up) scroll-=60*g_ghUi.textScale;
             if (down) scroll+=60*g_ghUi.textScale;
             if (!it->pictures.empty()) {
@@ -374,6 +372,7 @@ static void LauncherWorkshop(const GhTitle& title)
                 if (step>0 && t.sel==last && !t.exhausted && !job) load();
                 t.sel=std::clamp(t.sel+step,0,last);
             }
+            it=t.sel>=0 && t.sel<(int)t.items.size()?&t.items[t.sel]:nullptr;
             if (pressed&XINPUT_GAMEPAD_START) {action=0;menu=true;}
             if ((pressed&XINPUT_GAMEPAD_A) && it) {picture=0;scroll=0;detail=true;}
             if ((pressed&XINPUT_GAMEPAD_X) && it) {

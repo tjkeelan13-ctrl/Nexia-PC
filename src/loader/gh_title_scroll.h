@@ -50,6 +50,20 @@ struct Scroll {
     void Move(int direction) {
         if (!stops.empty()) index = std::clamp(index + direction, 0, static_cast<int>(stops.size()) - 1);
     }
+    void Section(int direction) {
+        if (!direction || stops.empty()) return;
+        // Headings may coincide on short or still-loading pages.
+        int media = -1;
+        for (int i = 0; i < static_cast<int>(stops.size()); ++i)
+            if (stops[i].trailer >= 0) { media = i; break; }
+        const int sections[]{0, aboutIndex, reviewIndex, media};
+        int target = direction > 0 ? -1 : 0;
+        for (int section : sections) {
+            if (direction > 0 && section > index && (target < 0 || section < target)) target = section;
+            if (direction < 0 && section < index && section > target) target = section;
+        }
+        if (target >= 0) index = target;
+    }
     Stop Current() const { return stops.empty() ? Stop{0, -1} : stops[index]; }
 };
 }

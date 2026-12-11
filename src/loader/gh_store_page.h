@@ -14,6 +14,7 @@ static winrt::fire_and_forget LuiOpenStorePage(uint32_t app, std::shared_ptr<std
 
 struct LuiTitleView {
     ghtitle::Scroll scroll;
+    int actionIndex = 0;
     uint32_t app = 0;
     bool owned = false;
     std::shared_ptr<const ghstore::Page> page;
@@ -88,7 +89,7 @@ struct LuiTitleView {
         }
         lastFrame = frame;
         vm.hasChip = false;
-        vm.choiceCount = vm.hintCount = 0;
+        vm.sel = vm.choiceCount = vm.hintCount = 0;
         vm.addChoice(transferAction.c_str());
         vm.note.setElided(transferNote.c_str());
         vm.addHint(GH_GLYPH_UPDOWN, L"Scroll");
@@ -147,6 +148,11 @@ struct LuiTitleView {
         if (fullscreen) return;
         const int previous = scroll.index;
         scroll.Move(direction);
+        if (scroll.index != previous) Back();
+    }
+    void Section(int direction) {
+        const int previous = scroll.index;
+        scroll.Section(direction);
         if (scroll.index != previous) Back();
     }
     bool Activate() {

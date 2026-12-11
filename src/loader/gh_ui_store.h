@@ -173,15 +173,21 @@ inline void GhUiGamePage(const GhUiModalVM& vm, GhTitleListing& listing,
         GhUiStroke(cover, GH_ROLE_EDGE, 0.f, GhThemeCurrent().stroke);
         GhUiParagraph(vm.detail.c_str(), GH_TYPE_SMALL, rect(factsX, factsY, right, factsY + playtimeH + 2.f), GH_ROLE_TEXT);
         if (play) {
-            const float w = (std::min)(factsW, (std::max)(232.f * s, GhUiMeasure(vm.choices[0].c_str(), GH_TYPE_ITEM) + 100.f * s));
-            const auto button = rect(factsX, actionY, factsX + w, actionY + playH);
-            const bool selected = scroll.index == 0;
-            GhUiFocusPaint motion(ghuimotion::Part::Choice, 0, button, selected);
-            GhUiTaperedFill(button, selected ? GH_ROLE_ACCENT : GH_ROLE_SELECTION, gap);
-            const int ink = selected ? GH_ROLE_BG : GH_ROLE_TEXT_ON_SEL;
-            auto caption = GhUiInset(button, gap, 0);
-            caption.left += GhUiGlyphDraw(GH_GLYPH_A, caption.left, (button.top + button.bottom) * .5f, ink) + gap;
-            GhUiTextDraw(vm.choices[0].c_str(), GH_TYPE_ITEM, caption, ink);
+            const int count = vm.choiceCount;
+            const float slot = (factsW - gap * (count - 1)) / count;
+            float x = factsX;
+            for (int i = 0; i < count; ++i) {
+                const float w = (std::min)(slot, (std::max)(232.f * s, GhUiMeasure(vm.choices[i].c_str(), GH_TYPE_ITEM) + 100.f * s));
+                const auto button = rect(x, actionY, x + w, actionY + playH);
+                const bool selected = scroll.index == 0 && vm.sel == i;
+                GhUiFocusPaint motion(ghuimotion::Part::Choice, i, button, selected);
+                GhUiTaperedFill(button, selected ? GH_ROLE_ACCENT : GH_ROLE_SELECTION, gap);
+                const int ink = selected ? GH_ROLE_BG : GH_ROLE_TEXT_ON_SEL;
+                auto caption = GhUiInset(button, gap, 0);
+                if (selected) caption.left += GhUiGlyphDraw(GH_GLYPH_A, caption.left, (button.top + button.bottom) * .5f, ink) + gap;
+                GhUiTextDraw(vm.choices[i].c_str(), GH_TYPE_ITEM, caption, ink);
+                x += w + gap;
+            }
         }
         GhUiParagraph(vm.note.c_str(), GH_TYPE_SMALL, rect(factsX, noteY, right, noteY + noteH + 2.f), GH_ROLE_TEXT_DIM);
     }
@@ -210,7 +216,7 @@ inline void GhUiGamePage(const GhUiModalVM& vm, GhTitleListing& listing,
         if (!visible(y, y + cardH)) continue;
         const auto card = rect(left, y, right, y + cardH);
         const bool selected = focus.trailer == static_cast<int>(i);
-        GhUiFocusPaint motion(ghuimotion::Part::Choice, static_cast<unsigned>(i) + 1, card, selected);
+        GhUiFocusPaint motion(ghuimotion::Part::Choice, static_cast<unsigned>(i) + 4, card, selected);
         GhUiFill(card, selected ? GH_ROLE_SELECTION : GH_ROLE_PANEL_ALT, 0);
         const float thumbW = mediaH * 16.f / 9.f;
         const auto movieBox = rect(left, y, left + thumbW, y + cardH);

@@ -389,7 +389,7 @@ inline void TitlePage(const GhUiModalVM& vm)
                  DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_FAR);
 
     auto text = D2D1::RectF(left, details.top + 16.f * s, right, details.bottom - pad);
-    const bool actionable = vm.choiceCount > 0 && !vm.choices[0].empty();
+    const bool actionable = vm.choiceCount > 0 && !vm.choices[vm.sel].empty();
     D2D1_RECT_F play = {};
     if (actionable) {
         play = GhUiCutBottom(text, (std::max)(60.f * s, GhUiLineHeight(GH_TYPE_ITEM)));
@@ -413,7 +413,7 @@ inline void TitlePage(const GhUiModalVM& vm)
         GhUiTaperedFill(play, GH_ROLE_ACCENT, 20.f * s);
         float x = play.left + 18.f * s;
         x += GhUiGlyphDraw(GH_GLYPH_A, x, (play.top + play.bottom) * 0.5f, GH_ROLE_BG) + 12.f * s;
-        GhUiTextDraw(vm.choices[0].c_str(), GH_TYPE_ITEM,
+        GhUiTextDraw(vm.choices[vm.sel].c_str(), GH_TYPE_ITEM,
                      D2D1::RectF(x, play.top, play.right - 20.f * s, play.bottom), GH_ROLE_BG);
     }
 }

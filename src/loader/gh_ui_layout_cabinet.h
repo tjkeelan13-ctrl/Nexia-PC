@@ -750,8 +750,8 @@ inline void TitlePage(const GhUiModalVM& vm)
     // ONE button. Everything else this screen can do is a control in the
     // footer, which is where a pad user looks for it anyway; a row of four
     // buttons was the information overload this design exists to undo.
-    if (vm.choiceCount > 0 && !vm.choices[0].empty()) {
-        const float lw = GhUiMeasure(vm.choices[0].c_str(), GH_TYPE_ITEM);
+    if (vm.choiceCount > 0 && !vm.choices[vm.sel].empty()) {
+        const float lw = GhUiMeasure(vm.choices[vm.sel].c_str(), GH_TYPE_ITEM);
         const float gw = GhUiGlyphWidth(GH_GLYPH_A);
         float bw = lw + gw + 12.f * s + kBtnPad * 2.f * s;
         if (bw > GhUiW(meat)) bw = GhUiW(meat);
@@ -769,7 +769,7 @@ inline void TitlePage(const GhUiModalVM& vm)
         const float cy = (b.top + b.bottom) * 0.5f;
         float bx = b.left + kBtnPad * s;
         bx += GhUiGlyphDraw(GH_GLYPH_A, bx, cy, GH_ROLE_TEXT_ON_SEL) + 12.f * s;
-        GhUiTextDraw(vm.choices[0].c_str(), GH_TYPE_ITEM,
+        GhUiTextDraw(vm.choices[vm.sel].c_str(), GH_TYPE_ITEM,
                      D2D1::RectF(bx, b.top, b.right - 8.f * s, b.bottom),
                      GH_ROLE_TEXT_ON_SEL);
     }
