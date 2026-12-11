@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 
 static void check(bool ok, const char* what)
@@ -209,8 +210,48 @@ static void verifyDirectSockets(HMODULE dll)
         }
     };
     SocketFixture fixture{methods};
-    fixture.local.port = fixture.remote.port = 27015;
-    fixture.remote.ipv6.back() = 1; // IPv6 loopback
+    using Set4 = void (*)(NetAddress*, uint32_t, uint16_t);
+    using Set6 = void (*)(NetAddress*, const uint8_t*, uint16_t);
+    using Parse = bool (*)(NetAddress*, const char*);
+    using Format = void (*)(const NetAddress*, char*, size_t, bool);
+    const auto set4 = symbol<Set4>(dll, "SteamAPI_SteamNetworkingIPAddr_SetIPv4");
+    const auto set6 = symbol<Set6>(dll, "SteamAPI_SteamNetworkingIPAddr_SetIPv6");
+    const auto get4 = symbol<uint32_t(*)(NetAddress*)>(dll, "SteamAPI_SteamNetworkingIPAddr_GetIPv4");
+    const auto v4 = symbol<bool(*)(NetAddress*)>(dll, "SteamAPI_SteamNetworkingIPAddr_IsIPv4");
+    const auto loopback = symbol<bool(*)(NetAddress*)>(dll, "SteamAPI_SteamNetworkingIPAddr_IsLocalHost");
+    const auto setLoopback = symbol<void(*)(NetAddress*,uint16_t)>(dll, "SteamAPI_SteamNetworkingIPAddr_SetIPv6LocalHost");
+    const auto equal = symbol<bool(*)(NetAddress*,NetAddress*)>(dll, "SteamAPI_SteamNetworkingIPAddr_IsEqualTo");
+    const auto parse = symbol<Parse>(dll, "SteamAPI_SteamNetworkingIPAddr_ParseString");
+    const auto format = symbol<Format>(dll, "SteamAPI_SteamNetworkingIPAddr_ToString");
+    const auto utilParse = symbol<bool(*)(void*,NetAddress*,const char*)>(dll, "SteamAPI_ISteamNetworkingUtils_SteamNetworkingIPAddr_ParseString");
+    const auto utilFormat = symbol<void(*)(void*,const NetAddress*,char*,size_t,bool)>(dll, "SteamAPI_ISteamNetworkingUtils_SteamNetworkingIPAddr_ToString");
+    NetAddress addr{};
+    const std::array<uint8_t,16> v6loop{0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1};
+    set6(&addr, v6loop.data(), 27015);
+    check(addr.ipv6 == v6loop && addr.port == 27015 && loopback(&addr) && !v4(&addr), "packed IPv6 endpoint");
+    setLoopback(&fixture.local, 27015);
+    check(equal(&fixture.local,&addr), "IPv6 loopback constructor");
+    set4(&fixture.remote, 0x7f000001u, 27015);
+    check(v4(&fixture.remote) && loopback(&fixture.remote) && get4(&fixture.remote) == 0x7f000001u, "IPv4-mapped endpoint");
+    check(fixture.remote.ipv6[10] == 0xff && fixture.remote.ipv6[11] == 0xff &&
+          fixture.remote.ipv6[12] == 127 && fixture.remote.ipv6[15] == 1 && fixture.remote.port == 27015, "IPv4 network byte order");
+    char text[64]{};
+    format(&fixture.remote,text,sizeof(text),true);
+    check(strcmp(text,"127.0.0.1:27015") == 0 && parse(&addr,text) && equal(&addr,&fixture.remote), "IPv4 endpoint round trip");
+    utilFormat(nullptr,&fixture.local,text,sizeof(text),true);
+    check(strcmp(text,"[::1]:27015") == 0 && utilParse(nullptr,&addr,text) && equal(&addr,&fixture.local), "IPv6 endpoint round trip");
+    check(parse(&addr,"::1") && !addr.port && loopback(&addr), "unbracketed IPv6 without port");
+    check(parse(&addr,"[2001:db8::1]:65535") && addr.port == 65535, "largest port");
+    format(&addr,text,sizeof(text),false);
+    check(strcmp(text,"2001:db8::1") == 0, "bare numeric formatting");
+    char small[4] = {'?', '?', '?', '!'};
+    format(&addr,small,3,true);
+    check(small[2] == 0 && small[3] == '!', "bounded numeric formatting");
+    const auto saved = addr;
+    for (const char* bad : {"", "not-a-host", "127.0.0.1:", "[::1]:-1", "[::1]:65536", "[::1]extra", "256.1.1.1"})
+        check(!parse(&addr,bad) && memcmp(&saved,&addr,sizeof(addr)) == 0, "malformed endpoint rejected");
+    symbol<void(*)(NetAddress*)>(dll, "SteamAPI_SteamNetworkingIPAddr_Clear")(&addr);
+    check(!addr.port && symbol<bool(*)(NetAddress*)>(dll, "SteamAPI_SteamNetworkingIPAddr_IsIPv6AllZeros")(&addr), "clear endpoint");
     for (void* unavailable : {local, static_cast<void*>(nullptr)}) {
         check(!listen(unavailable, &fixture.local, 0, nullptr), "offline listener");
         check(!join(unavailable, &fixture.remote, 2, fixture.options), "offline join");

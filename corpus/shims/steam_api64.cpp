@@ -12,7 +12,10 @@
 //   SteamAPI_*Steam*_v0**            -> non-null sentinel pointer per interface
 //   flat-C methods reached from menu -> plausible zero/empty returns
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
+#pragma comment(lib, "ws2_32.lib")
 #include <intrin.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1736,6 +1739,7 @@ __declspec(dllexport) void* SteamAPI_SteamController_v008()           { return &
 __declspec(dllexport) void* SteamAPI_SteamAppList_v001()             { return &g_iface_applist; }
 __declspec(dllexport) void* SteamAPI_SteamGameSearch_v001()          { return &g_iface_gamesearch; }
 #include "gh_steam_server_browser.h"
+#include "gh_steam_ip_address.h"
 __declspec(dllexport) void* SteamAPI_SteamMusicRemote_v001()         { return &g_iface_musicremote; }
 __declspec(dllexport) void* SteamAPI_SteamParentalSettings_v001()    { return &g_iface_parental; }
 // GameServer-side accessors: non-null sentinels (game only touches these if it

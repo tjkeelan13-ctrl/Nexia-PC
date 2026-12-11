@@ -46,8 +46,9 @@ on Xbox still need separate hardware results. [Public interface order](https://g
 
 The x64 client bridge also forwards direct IP listen and connect calls to
 SteamNetworkingSockets012. The game supplies the IPv4-mapped or IPv6 address,
-port, and options. A packaged-DLL test checks both calls and an unavailable
-runtime. Garry's Mod uses Steam app 4000 on its public branch. Its matchmaking
+port, and options. The flat address helpers build and parse numeric endpoints,
+including bracketed IPv6 addresses with a port. A packaged-DLL test checks
+address construction, both calls and an unavailable runtime. Garry's Mod uses Steam app 4000 on its public branch. Its matchmaking
 directory, a direct connection to a laptop, and advertising an Xbox-hosted
 game each need a separate test with real players. The launcher manifest
 declares private-network and internet client/server capabilities. Steam's

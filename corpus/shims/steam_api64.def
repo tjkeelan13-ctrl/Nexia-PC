@@ -644,8 +644,8 @@ EXPORTS
     SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValuePtr=steam_stub
     SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueString
     SteamAPI_ISteamNetworkingUtils_SteamNetworkingIPAddr_GetFakeIPType=steam_stub
-    SteamAPI_ISteamNetworkingUtils_SteamNetworkingIPAddr_ParseString=steam_stub
-    SteamAPI_ISteamNetworkingUtils_SteamNetworkingIPAddr_ToString=steam_stub
+    SteamAPI_ISteamNetworkingUtils_SteamNetworkingIPAddr_ParseString
+    SteamAPI_ISteamNetworkingUtils_SteamNetworkingIPAddr_ToString
     SteamAPI_ISteamNetworkingUtils_SteamNetworkingIdentity_ParseString=steam_stub
     SteamAPI_ISteamNetworkingUtils_SteamNetworkingIdentity_ToString=steam_stub
     SteamAPI_ISteamNetworking_AcceptP2PSessionWithUser=steam_stub
@@ -1070,19 +1070,19 @@ EXPORTS
     SteamAPI_SteamNetworkingConfigValue_t_SetInt64=steam_stub
     SteamAPI_SteamNetworkingConfigValue_t_SetPtr=steam_stub
     SteamAPI_SteamNetworkingConfigValue_t_SetString=steam_stub
-    SteamAPI_SteamNetworkingIPAddr_Clear=steam_stub
+    SteamAPI_SteamNetworkingIPAddr_Clear
     SteamAPI_SteamNetworkingIPAddr_GetFakeIPType=steam_stub
-    SteamAPI_SteamNetworkingIPAddr_GetIPv4=steam_stub
-    SteamAPI_SteamNetworkingIPAddr_IsEqualTo=steam_stub
+    SteamAPI_SteamNetworkingIPAddr_GetIPv4
+    SteamAPI_SteamNetworkingIPAddr_IsEqualTo
     SteamAPI_SteamNetworkingIPAddr_IsFakeIP=steam_stub
-    SteamAPI_SteamNetworkingIPAddr_IsIPv4=steam_stub
-    SteamAPI_SteamNetworkingIPAddr_IsIPv6AllZeros=steam_stub
-    SteamAPI_SteamNetworkingIPAddr_IsLocalHost=steam_stub
-    SteamAPI_SteamNetworkingIPAddr_ParseString=steam_stub
-    SteamAPI_SteamNetworkingIPAddr_SetIPv4=steam_stub
-    SteamAPI_SteamNetworkingIPAddr_SetIPv6=steam_stub
-    SteamAPI_SteamNetworkingIPAddr_SetIPv6LocalHost=steam_stub
-    SteamAPI_SteamNetworkingIPAddr_ToString=steam_stub
+    SteamAPI_SteamNetworkingIPAddr_IsIPv4
+    SteamAPI_SteamNetworkingIPAddr_IsIPv6AllZeros
+    SteamAPI_SteamNetworkingIPAddr_IsLocalHost
+    SteamAPI_SteamNetworkingIPAddr_ParseString
+    SteamAPI_SteamNetworkingIPAddr_SetIPv4
+    SteamAPI_SteamNetworkingIPAddr_SetIPv6
+    SteamAPI_SteamNetworkingIPAddr_SetIPv6LocalHost
+    SteamAPI_SteamNetworkingIPAddr_ToString
     SteamAPI_SteamNetworkingIdentity_Clear
     SteamAPI_SteamNetworkingIdentity_GetFakeIPType=steam_stub
     SteamAPI_SteamNetworkingIdentity_GetGenericBytes=steam_stub
