@@ -72,13 +72,16 @@ static void test_failover() {
     endpoints.back().host="localhost";
     std::thread server([&] {
         const SOCKET bad=truncated.accept_client();
+        fputs("Loopback peer accepted the truncated-result case\n",stderr);
         handshake_reply(bad,false);
         expect_remote_close(bad);
 
         const SOCKET stalled=silent.accept_client();
+        fputs("Loopback peer accepted the deadline case\n",stderr);
         expect_remote_close(stalled); // the real add-on's six-second channel deadline
 
         const SOCKET valid=good.accept_client();
+        fputs("Loopback peer accepted the hostname and successful handshake case\n",stderr);
         handshake_reply(valid,true);
         expect_remote_close(valid);
     });
@@ -102,6 +105,8 @@ static void test_failover() {
 int main() {
     WSADATA wsa{};
     assert(WSAStartup(MAKEWORD(2,2),&wsa)==0);
+    g_logFn=[](const char* s) { fprintf(stderr,"%s\n",s); };
+    g_logBudget=32;
     test_failover();
     WSACleanup();
     puts("Local Steam CM failover, channel response, timeout, cleanup and success passed");
