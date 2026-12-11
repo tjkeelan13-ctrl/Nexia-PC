@@ -17,6 +17,12 @@ static unsigned acquired, releases, selections, shown;
 static int passedFrame;
 static bool allowSurface;
 
+static int fail(int code, const char* stage) {
+    std::fprintf(stderr, "GLFW/Mesa failure %d (%s); DC acquired=%u released=%u, formats=%u, swaps=%u, exact=%d\n",
+                 code, stage, acquired, releases, selections, shown, passedFrame);
+    return code;
+}
+
 static int NEXIA_GL_CALL submit(void*, const unsigned char* p, size_t n, uint32_t w, uint32_t h,
                                 uint32_t pitch, NexiaGlRowOrigin origin) {
     if (!p || w != width || h != height || pitch != w*4 || n != size_t(pitch)*h) return 0;
@@ -73,20 +79,32 @@ template<class T> static T load(HMODULE m,const char* name) {
 
 int wmain(int argc,wchar_t** argv) {
     if (argc!=2) return 1;
+    // CMake normalizes FILEPATH cache entries to forward slashes. The loader's
+    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR flag requires a fully qualified native path.
+    for (auto* c = argv[1]; *c; ++c) {
+        if (*c == L'/') *c = L'\\';
+    }
     dllPath=argv[1];
+    glfwSetErrorCallback([](int code, const char* message) {
+        std::fprintf(stderr, "GLFW error 0x%x: %s\n", code, message);
+    });
     HMODULE m=ProbeLoadOpenGL(L"opengl32.dll");
-    if (!m) return 2;
+    if (!m) {
+        std::fprintf(stderr, "LoadLibraryExW failed: %lu\n", GetLastError());
+        return fail(2, "load staged provider");
+    }
     api={load<decltype(api.registerDc)>(m,"NexiaGlRegisterDrawable"),
          load<decltype(api.unregisterDc)>(m,"NexiaGlUnregisterDrawable"),
          load<decltype(api.swap)>(m,"NexiaGlSwapBuffers")};
-    if (!api.registerDc || !api.unregisterDc || !api.swap || !glfwInit()) return 3;
+    if (!api.registerDc || !api.unregisterDc || !api.swap) return fail(3, "find drawable entry points");
+    if (!glfwInit()) return fail(3, "initialize GLFW");
     glfwWindowHint(GLFW_VISIBLE,GL_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,2);
     // When the title has no host drawable, GLFW must fail before selecting a format.
-    if (glfwCreateWindow(width,height,"No drawable",nullptr,nullptr) || selections) return 4;
+    if (glfwCreateWindow(width,height,"No drawable",nullptr,nullptr) || selections) return fail(4, "window without drawable");
     allowSurface=true;
     auto window=glfwCreateWindow(width,height,"Nexia Mesa client",nullptr,nullptr);
-    if (!window) return 5;
+    if (!window) return fail(5, "create window with drawable");
     glfwMakeContextCurrent(window);
     // Fetch legacy functions from DLL exports, just as a pre-GL2 Windows binary does.
     auto getString=load<decltype(&glGetString)>(m,"glGetString");
@@ -94,17 +112,17 @@ int wmain(int argc,wchar_t** argv) {
     auto clearColor=load<decltype(&glClearColor)>(m,"glClearColor");
     auto enable=load<decltype(&glEnable)>(m,"glEnable");
     auto scissor=load<decltype(&glScissor)>(m,"glScissor");
-    if (!getString || !clear || !clearColor || !enable || !scissor || !glfwGetProcAddress("glCreateShader")) return 6;
+    if (!getString || !clear || !clearColor || !enable || !scissor || !glfwGetProcAddress("glCreateShader")) return fail(6, "retrieve GL entry points");
     auto renderer=reinterpret_cast<const char*>(getString(GL_RENDERER));
-    if (!renderer || !strstr(renderer,"softpipe")) return 7;
+    if (!renderer || !strstr(renderer,"softpipe")) return fail(7, "select softpipe");
     clearColor(0,0,1,1); clear(GL_COLOR_BUFFER_BIT);
     enable(GL_SCISSOR_TEST); scissor(0,0,5,4);
     clearColor(0,1,0,1); clear(GL_COLOR_BUFFER_BIT);
     glfwSwapBuffers(window);
-    if (passedFrame!=1 || shown==0 || selections!=1) return 8;
+    if (passedFrame!=1 || shown==0 || selections!=1) return fail(8, "present the expected pixels");
     glfwMakeContextCurrent(nullptr);
     glfwDestroyWindow(window);
-    if (acquired!=releases || !drawable.detach() || drawable.acquire(owner)) return 9;
+    if (acquired!=releases || !drawable.detach() || drawable.acquire(owner)) return fail(9, "release drawable");
     glfwTerminate();
     FreeLibrary(m);
     std::puts("GLFW 3.1.2 created a real Mesa WGL context, used legacy DLL exports and GL2 lookup, and submitted 703 correct pixels.");
