@@ -11,6 +11,13 @@ struct LuiBindingRow {
     uint32_t art = 0;
 };
 
+static bool LuiBindingMediaAvailable(const LauncherItem& item)
+{
+    if (!item.app || !std::strcmp(item.source, "custom")) return false;
+    std::lock_guard lock(ghart::g_art.mu);
+    return ghart::Readable(item.app);
+}
+
 struct LuiBindingContext {
     const unsigned session = g_luiSteamAccountGeneration;
     const LauncherItem* game = nullptr; // pinned while editing a game or one of its players
@@ -28,7 +35,7 @@ struct LuiBindingContext {
         if (shown != &item || source.account != g_luiSteamAccountGeneration) {
             shown = &item;
             name.setElided(item.display.c_str());
-            const bool owned = std::find(g_luiArtOwned.begin(),g_luiArtOwned.end(),item.app) != g_luiArtOwned.end();
+            const bool owned = LuiBindingMediaAvailable(item);
             if (source.Select(item.app,!strcmp(item.source,"custom"),owned,g_luiSteamAccountGeneration,now)) {
                 description.clear();
 #ifdef GH_PACKAGED_STEAM_LIBRARY
@@ -283,12 +290,11 @@ static void LuiOpenControllerBindings(const std::vector<LauncherItem>& games)
     std::vector<LuiBindingRow> rows;
     LuiBindingContext context;
     std::unordered_set<uint32_t> listed;
-    const std::unordered_set<uint32_t> owned(g_luiArtOwned.begin(),g_luiArtOwned.end());
     for (const auto& game : games) {
         if (game.kind==LauncherItem::kPlaceholder || game.display.empty() ||
             (!game.app && game.guest.empty())) continue;
         if (game.app && !listed.insert(game.app).second) continue;
-        const auto art = strcmp(game.source,"custom") && owned.contains(game.app) ? game.app : 0;
+        const auto art = LuiBindingMediaAvailable(game) ? game.app : 0;
         rows.push_back({game.display,L"",&game,art});
     }
     int sel = 0;

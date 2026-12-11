@@ -17,6 +17,7 @@ struct LuiTitleView {
     int actionIndex = 0;
     uint32_t app = 0;
     bool owned = false;
+    ULONGLONG nextStoreRequest = 0;
     std::shared_ptr<const ghstore::Page> page;
     GhTitleListing listing;
     std::unique_ptr<ghstore::Movie> movie;
@@ -103,17 +104,19 @@ struct LuiTitleView {
         vm.addHint(GH_GLYPH_B, L"Back");
     }
     void Refresh(const LauncherItem& it) {
-        const bool store = strcmp(it.source, "custom") && ghstore::Owned(it.app);
+        const bool store = strcmp(it.source, "custom") && ghstore::Readable(it.app);
         if (app != it.app || owned != store) {
             *this = {};
             app = it.app;
             owned = store;
-            if (owned) {
-                listing.description = L"Loading Steam store details…";
-                ghstore::Request(app);
-            }
+            if (owned) listing.description = L"Loading Steam store details…";
         }
         if (!owned || movie) return;
+        const auto now = GetTickCount64();
+        if (now >= nextStoreRequest) {
+            ghstore::Request(app);
+            nextStoreRequest = now + 60000;
+        }
         auto fresh = ghstore::Snapshot(app);
         if (!fresh || fresh == page) return;
         page = std::move(fresh);

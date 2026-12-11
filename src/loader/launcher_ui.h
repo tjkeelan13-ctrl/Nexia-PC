@@ -10260,7 +10260,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                     recentStoreChecked = now;
                 } else if (now - recentStoreChecked >= 500) {
                     recentStoreChecked = now;
-                    const bool owned = ghstore::Owned(recent->app);
+                    const bool owned = ghstore::Readable(recent->app);
                     if (owned && !recentStorePage) ghstore::Request(recent->app);
                     const auto page = owned ? ghstore::Snapshot(recent->app) : nullptr;
                     if (page != recentStorePage) {
