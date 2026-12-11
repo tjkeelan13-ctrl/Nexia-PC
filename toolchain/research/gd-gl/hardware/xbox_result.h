@@ -2,6 +2,7 @@
 // bitmap; the preview is the last real WGL frame accepted by the presenter.
 #pragma once
 #include "../presentation/corewindow_present.h"
+#include "hud_pixels.h"
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
@@ -106,6 +107,8 @@ public:
         for (size_t i=0; i < pixels.size(); i+=4) std::swap(pixels[i], pixels[i+2]);
         if (!CoreWindowPresenter::Submit(&presenter,pixels.data(),pixels.size(),Width,Height,Width*4,NEXIA_GL_TOP_DOWN))
             return presenter.LastStatus();
+        if (!HudPixelsPresent(pixels.data(),Width,Height,screen != Screen::Running,
+                              screen == Screen::Ready && canRun,chooseRun)) return E_FAIL;
         return readback ? presenter.CheckUploadedFrame(pixels.data(),Width,Height) : S_OK;
     }
 private:

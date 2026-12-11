@@ -203,6 +203,14 @@ struct View : winrt::implements<View, app::IFrameworkViewSource, app::IFramework
         using nexiagl::Screen;
         Screen screen = Screen::Ready;
         ghinput::MenuController nav;
+        auto resetInput = [&] {
+            nav.Reset();
+            // The test injector releases every command. Arm its synthetic
+            // neutral sample before acknowledging a stage an automated client
+            // can answer immediately. Physical pads still gate held buttons.
+            if (scripted) nav.Poll({0,0,0,true},{},GetTickCount());
+        };
+        resetInput();
         bool chooseRun = false, dirty = true, launchWorker = false;
         const char* outcome = "not-run";
         ULONGLONG started = 0;
@@ -217,7 +225,7 @@ struct View : winrt::implements<View, app::IFrameworkViewSource, app::IFramework
                     outcome = completed;
                     receipt(gpuFile,outcome);
                     screen = Screen::Result; chooseRun = false; dirty = true;
-                    nav.Reset();
+                    resetInput();
                 }
             }
             if (dirty) {
