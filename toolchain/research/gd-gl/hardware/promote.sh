@@ -7,7 +7,7 @@ commit=${SOURCE_COMMIT:?}
 run=${SOURCE_RUN:?}
 [[ $commit =~ ^[a-f0-9]{40}$ && $run =~ ^[1-9][0-9]*$ ]]
 version=$(python3 "$(dirname -- "$0")/verify-download.py" "$folder" "$commit")
-tag="nexia-gl-test-$version"
+tag="nexia-gl-test-v$version"
 ref="refs/tags/$tag"
 existing=$(gh api "repos/$repo/git/matching-refs/tags/$tag" --jq ".[]|select(.ref==\"$ref\")|.ref")
 if [[ -z $existing ]]; then
@@ -16,7 +16,7 @@ fi
 [[ $(gh api "repos/$repo/commits/$ref" --jq .sha) == "$commit" ]]
 notes="$RUNNER_TEMP/gl-release.md"
 cat > "$notes" <<NOTES
-This side-by-side x64 Developer Mode test adds a Mesa desktop OpenGL shader, two WGL frames presented to a CoreWindow, and an on-console result dialog with the adapter and reported shader model. This is the hardware qualification package for the Geometry Dash renderer investigation. Geometry Dash gameplay on Series X remains unverified.
+This side-by-side x64 Developer Mode test adds a Mesa desktop OpenGL shader, two WGL frames presented to a CoreWindow, and an on-console result dialog with the adapter and reported shader model. After saving the OpenGL result, the optional GPU test checks whether a shader model 6.0 compute shader returns the expected value on the same adapter. This is the hardware qualification package for the Geometry Dash renderer investigation. Geometry Dash gameplay on Series X remains unverified.
 
 Download the MSIX. If Device Portal requests a dependency, select the accompanying Microsoft.VCLibs.x64.14.00.appx. The matching public certificate, checksums and corresponding source archives are included.
 
