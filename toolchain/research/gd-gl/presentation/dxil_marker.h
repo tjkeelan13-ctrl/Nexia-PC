@@ -42,24 +42,31 @@ inline HRESULT createWord(ID3D12Device* device, bool readback, ID3D12Resource** 
 // The caller owns queue serialization. A run that times out holds at most one
 // submission per queue, and a repeat call is declined until queue teardown.
 inline const char* CheckDxilMarker(ID3D12Device* device, ID3D12CommandQueue* queue,
-                                   const void* bytes, SIZE_T byteCount) {
+                                   const void* bytes, SIZE_T byteCount,
+                                   void (*onStage)(void*, const char*) = nullptr, void* user = nullptr) {
+    auto stage = [&](const char* name) { if (onStage) onStage(user, name); };
     using namespace dxil;
     if (!device || !queue || !bytes || !byteCount || byteCount > 65536 ||
         queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return "invalid-input";
+    stage("check-inflight");
     UINT inFlightSize = 0;
     if (queue->GetPrivateData(inFlightKey, &inFlightSize, nullptr) != DXGI_ERROR_NOT_FOUND)
         return "already-submitted";
     auto s = Microsoft::WRL::Make<Submission>();
     if (!s) return "allocation";
+    stage("root-signature");
     if (FAILED(device->CreateRootSignature(0, bytes, byteCount, IID_PPV_ARGS(&s->signature))))
         return "root-signature";
     D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
     desc.pRootSignature = s->signature.Get();
     desc.CS = {bytes, byteCount};
+    stage("pipeline");
     if (FAILED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&s->pipeline))))
         return "pipeline-refused";
+    stage("buffers");
     if (FAILED(createWord(device, false, &s->output)) ||
         FAILED(createWord(device, true, &s->readback))) return "buffers";
+    stage("command-list");
     if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s->allocator))) ||
         FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, s->allocator.Get(),
                                          s->pipeline.Get(), IID_PPV_ARGS(&s->commands)))) return "commands";
@@ -76,14 +83,19 @@ inline const char* CheckDxilMarker(ID3D12Device* device, ID3D12CommandQueue* que
     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
     list->ResourceBarrier(1, &barrier);
     list->CopyBufferRegion(s->readback.Get(), 0, s->output.Get(), 0, sizeof(UINT));
+    stage("fence");
     if (FAILED(list->Close()) || FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
                                                              IID_PPV_ARGS(&s->fence)))) return "fence";
     s->event = CreateEventExW(nullptr, nullptr, 0, EVENT_MODIFY_STATE | SYNCHRONIZE);
+    stage("fence-event");
     if (!s->event || FAILED(s->fence->SetEventOnCompletion(1, s->event))) return "fence-event";
     if (FAILED(queue->SetPrivateDataInterface(inFlightKey, s.Get()))) return "retain-resources";
     ID3D12CommandList* lists[]{list};
+    stage("submit");
     queue->ExecuteCommandLists(1, lists);
+    stage("signal");
     if (FAILED(queue->Signal(s->fence.Get(), 1))) return "signal";
+    stage("wait-fence");
     if (WaitForSingleObjectEx(s->event, 1000, FALSE) != WAIT_OBJECT_0) return "timeout";
     const UINT64 complete = s->fence->GetCompletedValue();
     if (complete == UINT64_MAX || FAILED(device->GetDeviceRemovedReason())) return "device-removed";
@@ -91,6 +103,7 @@ inline const char* CheckDxilMarker(ID3D12Device* device, ID3D12CommandQueue* que
     queue->SetPrivateData(inFlightKey, 0, nullptr);
     const D3D12_RANGE range{0, sizeof(UINT)};
     void* mapped{};
+    stage("readback");
     if (FAILED(s->readback->Map(0, &range, &mapped))) return "map";
     const UINT observed = *static_cast<const UINT*>(mapped);
     const D3D12_RANGE noWrite{0, 0};

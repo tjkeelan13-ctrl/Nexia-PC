@@ -51,6 +51,32 @@ public:
         ready = last == S_OK;
         return last;
     }
+    // Hosted screen QA compares the uploaded HUD with the actual D3D11
+    // presentation source, including every text, preview and selection pixel.
+    HRESULT CheckUploadedFrame(const unsigned char* expected, UINT width, UINT height) {
+        D3D11_TEXTURE2D_DESC desc{};
+        target->GetDesc(&desc);
+        if (!expected || width != desc.Width || height != desc.Height) return E_INVALIDARG;
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        desc.BindFlags = desc.MiscFlags = 0;
+        ComPtr<ID3D11Texture2D> readback;
+        HRESULT hr = device11->CreateTexture2D(&desc, nullptr, &readback);
+        if (FAILED(hr)) return hr;
+        context->CopyResource(readback.Get(),target.Get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        hr = context->Map(readback.Get(),0,D3D11_MAP_READ,0,&data);
+        if (FAILED(hr)) return hr;
+        const auto* bytes = static_cast<const unsigned char*>(data.pData);
+        for (UINT y = 0; y < height; ++y) {
+            if (memcmp(bytes + size_t(y)*data.RowPitch, expected + size_t(y)*width*4, size_t(width)*4)) {
+                hr = E_FAIL;
+                break;
+            }
+        }
+        context->Unmap(readback.Get(),0);
+        return hr;
+    }
     // Synchronous NexiaGlPresent callback. DXGI_STATUS_OCCLUDED and similar
     // positive status codes do not count as a presented frame.
     static int NEXIA_GL_CALL Submit(void* state, const unsigned char* rgba, size_t bytes,
