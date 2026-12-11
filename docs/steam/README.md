@@ -13,7 +13,7 @@ With Nexia PC installed in Xbox Developer Mode, connect the console to the inter
 2. Open the title from **My games**. When required, Nexia fetches missing Steam runtime files from Valve, checks their hashes and reuses the console’s verified copy.
 3. For Garry’s Mod, use the **public** build. To try playing with someone on the same network, start a multiplayer game on their laptop and open **Find Multiplayer Game → Local Network** on Xbox. Each player should use their own Steam account with access to the game. Internet server browsing, joining a running session and hosting from Xbox each need a successful two-device test. [Garry’s Mod compatibility](../../COMPATIBILITY.md#hardware-baseline-test-002)
 
-The message **Steam did not confirm the saved account in time** refers to the game runtime. The library downloads through a separate Steam connection. A transient connection failure keeps the saved library available and the launcher retries in the background. Live multiplayer still needs a working in-game Steam session. [Steam sign-in](sign-in.md) · [Game runtime](in-game.md)
+The message **Steam did not confirm the saved account in time** refers to the game runtime. The library downloads through a separate Steam connection. A transient connection failure keeps the saved library available and the launcher retries in the background. After the failed game sign-in and any queued installs finish, choose **Sign in again on Xbox** to approve a fresh QR sign-in. Press B to keep your current account. Live multiplayer still needs a working in-game Steam session. [Steam sign-in](sign-in.md) · [Game runtime](in-game.md)
 
 ## Ground rules
 

@@ -2,6 +2,9 @@
 
 ## Experimental integration builds
 
+- After a game times out waiting for Steam account confirmation, **Sign in again on Xbox** lets you approve a new QR sign-in from Steam Mobile. Back returns to the library, and cancelling the QR keeps the existing account.
+- Nexia saves public store descriptions, ratings and available trailer links per game on the Xbox. Previously downloaded covers and backgrounds can display for installed Steam games even when game sign-in is unavailable. Trailer playback uses the network.
+
 - The Xbox Steam client can try another connection server during sign-in and downloads. An interrupted owned-library refresh retries automatically with the saved account. [Install an owned game with the Xbox alone](docs/steam/README.md#install-an-owned-game-with-the-xbox-alone)
 - Games using the x64 Steam networking interface can now pass direct-IP listen and connect requests to their signed-in client. Garry’s Mod discovery, joining and Xbox hosting still need two-device tests. [In-game Steam support](docs/steam/in-game.md)
 
