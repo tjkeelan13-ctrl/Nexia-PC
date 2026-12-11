@@ -1009,27 +1009,29 @@ static void LuiTitleState(const LauncherItem& it, GhUiBadge& chip, std::wstring&
 
 // The uninstall / verify question, over whichever screen asked it. Built once
 // and used from both the wall and the title screen, so the two cannot drift.
-static void LuiDrawPrompt(int kind, const wchar_t* name)
+static void LuiDrawPrompt(int kind, const wchar_t* name, int selected)
 {
     if (!name || !name[0] || kind == 0) return;
     GhUiModalVM mv;
     mv.overPage = false;        // today's prompt repaints the whole screen
-    mv.sel = 0;
+    mv.sel = selected;
     if (kind == 2) {
         mv.heading.set(L"VERIFY FILES");
         mv.body.set(L"Check this install against Steam and repair it?");
         mv.detail.setElided(name);
         mv.note.set(L"Matching files are hashed, not re-downloaded. This can take a while.");
-        mv.addChoice(L"A  Verify");
+        mv.addChoice(L"Verify");
     } else {
         mv.danger = true;
         mv.heading.set(L"UNINSTALL");
         mv.body.set(L"Remove this game from the console?");
         mv.detail.setElided(name);
         mv.note.set(L"The install folder will be deleted. This cannot be undone.");
-        mv.addChoice(L"A  Yes, uninstall");
+        mv.addChoice(L"Uninstall");
     }
-    mv.addChoice(L"B  Cancel");
+    mv.addChoice(L"Cancel");
+    mv.addHint(GH_GLYPH_A, L"Select");
+    mv.addHint(GH_GLYPH_B, L"Back");
     GhUiPageModal(mv);
 }
 
@@ -1164,7 +1166,7 @@ static std::wstring LuiTransferStatus(const std::wstring& fallback);
 static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const std::wstring& status,
                         const std::wstring& query,
                         int promptKind, const wchar_t* promptName,
-                        const LuiWallState& ws = LuiWallState{})
+                        const LuiWallState& ws = LuiWallState{}, int promptSelection = 0)
 {
     auto* dc = g_lui.dc.get();
     dc->BeginDraw();
@@ -1280,7 +1282,7 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     GhUiPageGrid(vm);
     GhUiRevealMenu(ghuimotion::MenuPage::Library);
 
-    LuiDrawPrompt(promptKind, promptName);
+    LuiDrawPrompt(promptKind, promptName, promptSelection);
 
     dc->EndDraw();
 }
@@ -4866,7 +4868,7 @@ static WORD LuiPadPressed(WORD& prev)
 struct LuiTitleView {};
 #endif
 
-static void LuiDrawTitlePage(const LauncherItem& it, LuiTitleView& view, int prompt, const wchar_t* name)
+static void LuiDrawTitlePage(const LauncherItem& it, LuiTitleView& view, int prompt, const wchar_t* name, int promptSelection = 0)
 {
     auto vm = LuiTitleModel(it);
     g_lui.dc->BeginDraw();
@@ -4877,7 +4879,7 @@ static void LuiDrawTitlePage(const LauncherItem& it, LuiTitleView& view, int pro
     GhUiPageModal(vm);
     GhUiRevealMenu(ghuimotion::MenuPage::Game, vm.appId);
 #endif
-    LuiDrawPrompt(prompt, name);
+    LuiDrawPrompt(prompt, name, promptSelection);
     g_lui.dc->EndDraw();
 }
 
@@ -9586,16 +9588,13 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
 
     std::vector<LauncherItem> all, items;
     int sel = 0;
-    WORD prev = 0xFFFF;                 // ignore buttons already held on entry
-    DWORD lastNav = 0;
+    ghinput::MenuController menuInput;
     bool showDashboard = LuiDashboardEnabled();
     GhDashboardMenu dashboard(LuiDiagnosticsAvailable());
     GhMetroMenu metro(LuiDiagnosticsAvailable() || kLuiMemorySettings);
     static ghlibrary::ReturnHandoff returnHandoff;
     const auto returnPath = std::wstring(kLocalState) + L"NexiaGameReturn.dat";
     GhMetroHover metroHover;
-    WORD metroShoulders = 0xFFFF;
-    ghinput::MenuController dashboardInput;
     int dashboardRecent = -1, dashboardInstalled = 0;
     std::wstring dashboardRecentDetail;
 #ifdef GH_PACKAGED_STEAM_LIBRARY
@@ -9619,20 +9618,17 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
     std::optional<ghlibrary::Focus> pendingReturnRow;
     std::optional<GhDashboardAction> pendingReturnTile;
     auto clearReturnFocus = [&] { pendingReturnRow.reset(); pendingReturnTile.reset(); };
+    ghdialog::Focus confirmation;
     bool uninstallAsk = false;
     LauncherItem uninstallIt;
     bool verifyAsk = false;
     LauncherItem verifyIt;
 
-    ghlibrary::ReleaseHeld pageInput;
-    auto rawPad = []() -> ghinput::PadSample {
-        std::lock_guard<std::mutex> lock(g_padMutex);
-        return {g_padState.wButtons, g_padState.sThumbLX, g_padState.sThumbLY, g_padConnected || g_synSticky};
-    };
     auto transition = [&]() {
-        pageInput.Capture(rawPad());
-        prev = 0;
-        lastNav = GetTickCount();
+        // Seed the new page with the current physical state. A held A, B, bumper
+        // or direction cannot act again until the player releases it.
+        menuInput.Reset();
+        menuInput.PollButtons(LuiMenuPadSample(), {}, GetTickCount());
         g_ghUiPointerX = g_ghUiPointerY = -1.f;
     };
     auto openTitle = [&](bool fromDashboard) {
@@ -9678,10 +9674,6 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
         g_pickQueryChanged = false;
         g_pickSelStart = g_pickSelEnd = int(g_pickQuery.size());
         showDashboard = origin.home && LuiDashboardEnabled();
-        if (showDashboard) {
-            dashboardInput.Reset();
-            metroShoulders = 0xffff;
-        }
         transition();
     };
     auto closeTitle = [&]() {
@@ -9976,9 +9968,8 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                 { std::lock_guard<std::mutex> lk(g_cmdMu); g_cmdJob.reset(); }
                 job->done = true;       // only after the pointer is clear: the poll
                                         // thread may hand over the next batch at once
-                prev = 0xFFFF;          // drop anything held down while the batch ran
-                dashboardInput.Reset();
-                lastNav = GetTickCount();
+                transition();
+
                 continue;
             }
         }
@@ -9987,15 +9978,12 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
         // the thread that owns `all`.
         g_webPickerBeat = GetTickCount64();
         if (LuiWebPairModal() || LuiRemotePairModal()) {
-            prev = 0xFFFF;
-            dashboardInput.Reset();
+            transition();
             continue;
         }
 #ifdef GH_REMOTE_RELAY
         if (runRemote()) {
-            prev = 0xFFFF;
-            lastNav = GetTickCount();
-            dashboardInput.Reset();
+            transition();
             continue;
         }
 #endif
@@ -10028,7 +10016,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                     if (it.guest.find(tag) == std::wstring::npos) continue;
                     if (!it.blocked.empty()) {
                         notice(it.display + L" " + it.blocked + L".");
-                        dashboardInput.Reset();
+                        transition();
                         break;
                     }
                     Diag("LAUNCHER play from the browser id=" + rid);
@@ -10045,13 +10033,9 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             }
         }
 
+        const WORD pressed = menuInput.PollButtons(LuiMenuPadSample(), {}, GetTickCount());
         if (showDashboard) {
-            const auto pad = pageInput.Read(rawPad());
-            const auto input = dashboardInput.Poll(pad, ghinput::MenuBindings{}, GetTickCount());
-            const WORD shoulders = pad.buttons & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER);
-            const WORD tabPress = shoulders & ~metroShoulders;
-            metroShoulders = pad.connected ? shoulders : 0xFFFF;
-            const bool shoulder = tabPress==XINPUT_GAMEPAD_LEFT_SHOULDER || tabPress==XINPUT_GAMEPAD_RIGHT_SHOULDER;
+            const auto input = ghinput::MenuController::Actions(pressed);
             const bool clicked = g_ghUiClickSerial != clickBeforeEvents;
             const auto frame = ghmetro::PointerFrame(metro);
             const float pointerX = g_ghUiPointerX * g_ghUi.canvasW;
@@ -10060,15 +10044,13 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             const auto before = metro.Focus();
             const auto revision = metro.Revision();
             GhDashboardAction action = GhDashboardAction::None;
-            if (clicked || input || shoulder) clearReturnFocus();
+            if (clicked || input) clearReturnFocus();
             if (clicked) {
                 action = GhMetroClick(metro,frame,g_ghUiClickX*g_ghUi.canvasW,g_ghUiClickY*g_ghUi.canvasH);
-            } else if (shoulder) {
-                metro.StepHub(tabPress==XINPUT_GAMEPAD_LEFT_SHOULDER ? -1 : 1);
             } else {
                 action = metro.Apply(input);
             }
-            if (!clicked && !shoulder && (input & ghinput::Back))
+            if (!clicked && (input & ghinput::Back))
                 LuiDashboardSound(ghdashsound::Cue::Back);
             else if (revision != metro.Revision()) LuiDashboardSound(ghdashsound::Cue::Tab);
             else if (action != GhDashboardAction::None) LuiDashboardSound(ghdashsound::Cue::Select);
@@ -10086,8 +10068,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                         g_pickKbChars.clear();
                     }
                     showDashboard = false;
-                    prev = 0xFFFF;
-                    lastNav = GetTickCount();
+
                     ws.drawer = action == GhDashboardAction::Installed ? 1 :
                                 action == GhDashboardAction::Available ? 2 : 0;
                     ws.inDrawers = false;
@@ -10115,8 +10096,8 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                     LauncherSettings(all,ghsettings::Tab::Diagnostics);
                 }
                 metroHover.Reset();
-                metroShoulders = 0xFFFF;
-                dashboardInput.Reset();
+
+                transition();
                 continue;
             }
             const LauncherItem* recent = dashboardRecent >= 0 ? &all[dashboardRecent] : nullptr;
@@ -10192,22 +10173,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             }
         } else if (qdirty) { clearReturnFocus(); sel = 0; applyFilter(); }
 
-        const auto pad = pageInput.Read(rawPad());
-        const WORD b = pad.buttons;
-        const bool ly_hi = pad.leftY > 16000, ly_lo = pad.leftY < -16000;
-        const bool lx_hi = pad.leftX > 16000, lx_lo = pad.leftX < -16000;
-        // Treat left-stick as d-pad, with a simple repeat throttle.
-        // Vertical = 1 row; horizontal = jump 5 (faster scrub of a long library).
-        WORD synth = b;
-        DWORD now = GetTickCount();
-        bool navGate = (now - lastNav) > 160;
-        if (ly_hi && navGate) synth |= XINPUT_GAMEPAD_DPAD_UP;
-        if (ly_lo && navGate) synth |= XINPUT_GAMEPAD_DPAD_DOWN;
-        if (lx_lo && navGate) synth |= XINPUT_GAMEPAD_DPAD_LEFT;
-        if (lx_hi && navGate) synth |= XINPUT_GAMEPAD_DPAD_RIGHT;
-        WORD pressed = synth & ~prev;
         if (pressed || g_ghUiClickSerial != clickBeforeEvents) clearReturnFocus();
-        prev = b;                       // edge off the raw buttons; stick uses navGate
 
         int n = (int)items.size();
         auto jump = [&](int d) {
@@ -10215,14 +10181,16 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             int ns = sel + d;
             if (ns < 0) ns = 0;
             if (ns > n - 1) ns = n - 1;
-            if (ns != sel) { sel = ns; lastNav = now; }
+            sel = ns;
         };
         if (uninstallAsk || verifyAsk) {
-            if (pressed & XINPUT_GAMEPAD_B) {
+            const auto intent = confirmation.Apply(ghinput::MenuController::Actions(pressed), 2);
+            const bool choose = intent == ghdialog::Command::Select;
+            if (intent == ghdialog::Command::Back || (choose && confirmation.Row() == 1)) {
                 Diag(uninstallAsk ? "LAUNCHER uninstall cancelled" : "LAUNCHER verify cancelled");
                 uninstallAsk = false; verifyAsk = false;
-                prev = b;
-            } else if (pressed & XINPUT_GAMEPAD_A) {
+                transition();
+            } else if (choose) {
                 if (uninstallAsk) {
                     std::wstring folder = LuiInstallFolder(uninstallIt);
                     Diag("LAUNCHER uninstall '" + LuiNarrow(uninstallIt.display) +
@@ -10244,14 +10212,14 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                     rebuild();
 #endif
                 }
-                prev = b;
+                transition();
             }
             {
                 const int      pk = uninstallAsk ? 1 : verifyAsk ? 2 : 0;
                 const wchar_t* pn = uninstallAsk ? uninstallIt.display.c_str()
                                                  : verifyIt.display.c_str();
-                if (titleOpen) LuiDrawTitlePage(items[sel], titleView, pk, pn);
-                else LuiDrawMenu(items, sel, status, g_pickQuery, pk, pn, ws);
+                if (titleOpen) LuiDrawTitlePage(items[sel], titleView, pk, pn, confirmation.Row());
+                else LuiDrawMenu(items, sel, status, g_pickQuery, pk, pn, ws, confirmation.Row());
             }
             LuiPresent();
             Sleep(16);
@@ -10263,10 +10231,10 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
         // exactly the old behaviour (one row, jump five), because a layout with
         // no tile view renders the grid as a list and a list is one column wide.
         const int cols = [] { GhUiListVM probe; return GhUiPageCols(probe); }();
-        const bool navUp    = (pressed & XINPUT_GAMEPAD_DPAD_UP)    || (ly_hi && navGate);
-        const bool navDown  = (pressed & XINPUT_GAMEPAD_DPAD_DOWN)  || (ly_lo && navGate);
-        const bool navLeft  = (pressed & XINPUT_GAMEPAD_DPAD_LEFT)  || (lx_lo && navGate);
-        const bool navRight = (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) || (lx_hi && navGate);
+        const bool navUp    = (pressed & XINPUT_GAMEPAD_DPAD_UP);
+        const bool navDown  = (pressed & XINPUT_GAMEPAD_DPAD_DOWN);
+        const bool navLeft  = (pressed & XINPUT_GAMEPAD_DPAD_LEFT);
+        const bool navRight = (pressed & XINPUT_GAMEPAD_DPAD_RIGHT);
         const int priorSelection = sel, priorDrawer = ws.drawer;
         const bool inDrawers = ws.inDrawers;
         if (titleOpen) {
@@ -10290,11 +10258,11 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                     if (titleView.fullscreen) transition();
                     continue;
                 }
-                const bool down = navDown || ((b & XINPUT_GAMEPAD_DPAD_DOWN) && navGate);
-                const bool up = navUp || ((b & XINPUT_GAMEPAD_DPAD_UP) && navGate);
+                const bool down = navDown;
+                const bool up = navUp;
                 if (up != down) {
                     titleView.Move(down ? 1 : -1);
-                    lastNav = now;
+
                 }
                 if (!titleView.transfer && LuiTransferOwns(items[sel].app)) titleView.Attach(items[sel], items[sel].app);
                 if (const auto transfer = titleView.transfer) {
@@ -10327,9 +10295,9 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             }
 #endif
         } else if (ws.inDrawers) {
-            if (navUp   && ws.drawer > 0) { --ws.drawer; sel = 0; applyFilter(); lastNav = now; }
-            if (navDown && ws.drawer < 2) { ++ws.drawer; sel = 0; applyFilter(); lastNav = now; }
-            if (navRight) { ws.inDrawers = false; lastNav = now; }
+            if (navUp   && ws.drawer > 0) { --ws.drawer; sel = 0; applyFilter(); }
+            if (navDown && ws.drawer < 2) { ++ws.drawer; sel = 0; applyFilter(); }
+            if (navRight) { ws.inDrawers = false; }
         } else {
             if (navUp)   jump(cols > 1 ? -cols : -1);
             if (navDown) jump(cols > 1 ? +cols : +1);
@@ -10337,7 +10305,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                 // LEFT off the first column is the way into the drawers, and
                 // the only way in: they are chrome, so they have no row of
                 // their own in the list the pad walks.
-                if (items.empty() || (cols > 1 && (sel % cols) == 0)) { ws.inDrawers = true; lastNav = now; }
+                if (items.empty() || (cols > 1 && (sel % cols) == 0)) { ws.inDrawers = true; }
                 else jump(cols > 1 ? -1 : -5);
             }
             if (navRight) jump(cols > 1 ? +1 : +5);
@@ -10364,8 +10332,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                 LuiDashboardSound(ghdashsound::Cue::Back);
             } else if (LuiDashboardEnabled()) {
                 showDashboard = true;
-                dashboardInput.Reset();
-                metroShoulders = 0xffff;
+
                 LuiDashboardSound(ghdashsound::Cue::Back);
             }
             transition();
@@ -10375,6 +10342,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
         // install and transfer ownership at the moment of deletion.
         if (pressed & XINPUT_GAMEPAD_X) {
             if (n > 0 && (titleOpen || !ws.inDrawers) && !g_pickOskOpen && LuiCanUninstall(items[sel])) {
+                confirmation = {};
                 uninstallAsk = true;
                 uninstallIt = items[sel];
                 Diag("LAUNCHER uninstall prompt '" + LuiNarrow(uninstallIt.display) + "'");
@@ -10383,10 +10351,11 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
         if (pressed & XINPUT_GAMEPAD_BACK) {
             if (!LuiDashboardEnabled() && !titleOpen && !g_pickOskOpen && LuiDiagnosticsAvailable()) {
                 LauncherDiagnostics();
-                prev = 0xFFFF;
+                transition();
                 continue;
             }
             if (titleOpen && !g_pickOskOpen && LuiCanVerify(items[sel])) {
+                confirmation = {};
                 verifyAsk = true;
                 verifyIt = items[sel];
                 Diag("LAUNCHER verify prompt '" + LuiNarrow(verifyIt.display) +
@@ -10398,7 +10367,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             const GhTitle* t = LuiWorkshopTitle(items[sel]);
             Diag("LAUNCHER workshop '" + LuiNarrow(items[sel].display) + "' title=" + t->id);
             LauncherWorkshop(*t);
-            prev = 0xFFFF;
+            transition();
             continue;
         }
         if ((pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) && titleOpen && !g_pickOskOpen &&
@@ -10406,18 +10375,18 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             const GhTitle* t = LuiModsTitle(items[sel]);
             Diag("LAUNCHER mods '" + LuiNarrow(items[sel].display) + "' title=" + t->id);
             LauncherMods(*t);
-            prev = 0xFFFF;              // buttons held when the Mods screen closed
+            transition();
             continue;
         }
         if (!LuiDashboardEnabled() && (pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) && !titleOpen && !g_pickOskOpen) {
             LauncherFromPc();           // §65
-            prev = 0xFFFF;
+            transition();
             continue;
         }
         if (!LuiDashboardEnabled() && (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) && !titleOpen && !g_pickOskOpen) {
             Diag("LAUNCHER settings");
             LauncherSettings(all);
-            prev = 0xFFFF;              // ignore buttons held while returning from Settings
+            transition();
             continue;
         }
         if (!LuiDashboardEnabled() && (pressed & XINPUT_GAMEPAD_START) && !titleOpen && !g_pickOskOpen) {
@@ -10437,7 +10406,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                     titleView.Attach(items[sel], active);
 #else
                     LuiShowTransfer(active);
-                    prev = 0xffff;
+                    transition();
                     continue;
 #endif
                 }
@@ -10457,7 +10426,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                 LuiShowTransfer(installing);
                 if (!LuiTransferOwns(installing)) { closeTitle(); rebuild(); }
 #endif
-                prev = 0xffff;
+                transition();
                 continue;
             }
             if (g_webLibDirty.exchange(false)) {
