@@ -249,6 +249,58 @@ static void checkBackgroundLibraryRefresh()
     std::thread update([&] { fresh.Run(metadata, generation, [] { return -2; }); });
     update.join();
     assert(fresh.done && fresh.result == -2);
+
+    using namespace std::chrono_literals;
+    using Refresh = ghsteamlib::LibraryRefresh;
+    assert(Refresh::NextDelay(Refresh::FirstRetry) == 10s);
+    assert(Refresh::NextDelay(160s) == 300s && Refresh::NextDelay(300s) == 300s);
+    auto await = [](const auto& predicate) {
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (!predicate()) {
+            assert(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::sleep_for(1ms);
+        }
+    };
+
+    // A console left offline retries without a UI tick or a manual sign-in.
+    std::atomic<int> tries{0};
+    Refresh automatic;
+    automatic.generation = generation.load();
+    std::thread reconnect([&] {
+        automatic.Run(metadata, generation, [&] { return ++tries < 3 ? -1 : 0; }, 2ms);
+    });
+    await([&] { return automatic.done.load(); });
+    reconnect.join();
+    assert(tries == 3 && automatic.result == 0);
+
+    // Manual retry interrupts the sleep; neither the worker nor its timer
+    // holds the metadata lease used by game launch and background downloads.
+    Refresh manual;
+    manual.generation = generation.load();
+    tries = 0;
+    std::thread retry([&] {
+        manual.Run(metadata, generation, [&] { return ++tries == 1 ? -1 : -3; });
+    });
+    await([&] { return manual.waiting.load(); });
+    assert(metadata.try_lock());
+    manual.RetryNow();
+    manual.RetryNow();
+    metadata.unlock();
+    await([&] { return manual.done.load(); });
+    retry.join();
+    assert(tries == 2 && manual.result == -3); // account changes end the old worker
+
+    Refresh signedOut;
+    signedOut.generation = generation.load();
+    tries = 0;
+    std::thread stopped([&] { signedOut.Run(metadata, generation, [&] { ++tries; return -1; }); });
+    await([&] { return signedOut.waiting.load(); });
+    ++generation;
+    signedOut.Cancel();
+    await([&] { return signedOut.done.load(); });
+    stopped.join();
+    assert(tries == 1); // old retry cannot fetch the next player's library
+
 }
 
 static void checkGameLoginWait() {

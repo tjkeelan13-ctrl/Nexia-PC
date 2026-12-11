@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cstring>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <vector>
 #include <cwchar>
@@ -92,23 +94,61 @@ inline bool IsLibraryProvider(const GhAddonApi& api)
            api.id && std::strcmp(api.id, "steam") == 0 && api.enumerate && api.acquire;
 }
 
-// The host owns the worker. Only the UI consumes its result; a queued
-// request from a previous/signed-out account never calls the provider.
+// The metadata lease is held only for a provider call. While offline the same
+// worker sleeps, leaving gameplay sign-in and downloads free to use the lease.
 struct LibraryRefresh {
+    using Milliseconds = std::chrono::milliseconds;
+    static constexpr Milliseconds FirstRetry{5000}, MaxRetry{300000};
+    static constexpr Milliseconds NextDelay(Milliseconds last) {
+        return std::min(last * 2, MaxRetry);
+    }
+
     int slot = -1;
     unsigned generation = 0;
-    std::atomic<bool> done{false};
-    int result = -1;
+    std::atomic<bool> done{false}, waiting{false};
+    int result = -1; // published by done
+
+    void RetryNow() {
+        std::lock_guard lock(control);
+        if (waiting) {
+            expedite = true;
+            wake.notify_one();
+        }
+    }
+    void Cancel() {
+        std::lock_guard lock(control);
+        cancelled = true;
+        wake.notify_one();
+    }
 
     template<class Refresh>
-    void Run(std::timed_mutex& metadata, const std::atomic<unsigned>& current, Refresh refresh) noexcept
+    void Run(std::timed_mutex& metadata, const std::atomic<unsigned>& current, Refresh refresh,
+             Milliseconds delay = FirstRetry) noexcept
     {
-        try {
-            const std::lock_guard lock(metadata);
-            if (generation == current.load()) result = refresh();
-        } catch (...) {}
+        while (!cancelled && generation == current.load()) {
+            try {
+                const std::lock_guard lock(metadata);
+                if (cancelled || generation != current.load()) break;
+                result = refresh();
+            } catch (...) { result = -1; }
+            // The add-on reserves -1 for transient connection failures. A
+            // rejected login (-2) or an account change (-3) ends this session.
+            if (result != -1) break;
+            std::unique_lock lock(control);
+            if (cancelled || generation != current.load()) break;
+            waiting = true;
+            wake.wait_for(lock, delay, [&] { return expedite || cancelled.load(); });
+            waiting = false;
+            expedite = false;
+            delay = NextDelay(delay);
+        }
         done.store(true);
     }
+private:
+    std::mutex control;
+    std::condition_variable wake;
+    std::atomic<bool> cancelled{false};
+    bool expedite = false;
 };
 
 inline bool CanRefreshLibrary(const GhAddonApi& api)

@@ -3170,16 +3170,30 @@ static bool g_luiLibraryNeedsQr = false, g_luiLibraryRestorePending = false;
 static bool LuiPollLibraryRefresh()
 {
     const auto job = g_luiLibraryRefresh;
-    if (!job || !job->done.load()) return false;
+    if (!job) return false;
+    if (job->generation != g_luiSteamAccountGeneration.load()) {
+        job->Cancel();
+        g_luiLibraryRefresh.reset();
+        return false;
+    }
+    if (!job->done.load()) {
+        const wchar_t* status = job->waiting.load()
+            ? L"Steam offline · saved library · retrying automatically" : L"Refreshing Steam library";
+        if (g_luiLibraryStatus == status) return false;
+        g_luiLibraryStatus = status;
+        return true;
+    }
     g_luiLibraryRefresh.reset();
-    if (job->generation != g_luiSteamAccountGeneration.load()) return false;
     auto& a = g_luiAddons[job->slot];
-    g_luiLibraryNeedsQr = job->result == -2 || job->result == -3;
-    if (g_luiLibraryNeedsQr) {
+    g_luiLibraryNeedsQr = job->result == -2;
+    if (g_luiLibraryNeedsQr || job->result == -3) {
+        ++g_luiSteamAccountGeneration;
+        g_luiLibraryRestorePending = false;
         a.signedIn = false;
         g_remSignedIn = std::any_of(g_luiAddons, g_luiAddons + g_luiAddonN,
                                     [](const LuiAddon& entry) { return entry.signedIn; });
-        g_luiLibraryStatus = L"Sign in to Steam in Updates";
+        g_luiLibraryStatus = g_luiLibraryNeedsQr ? L"Sign in to Steam in Updates"
+                                                : L"Steam account changed · reopen Steam in Updates";
     } else if (job->result) g_luiLibraryStatus = L"Steam offline · showing saved library";
     else {
         g_luiLibraryStatus.clear();
@@ -3192,7 +3206,10 @@ static bool LuiPollLibraryRefresh()
 static void LuiRefreshLibrary(int slot)
 {
     LuiPollLibraryRefresh();
-    if (g_luiLibraryRefresh && g_luiLibraryRefresh->generation == g_luiSteamAccountGeneration.load()) return;
+    if (g_luiLibraryRefresh) {
+        g_luiLibraryRefresh->RetryNow(); // apply an explicit refresh to the existing worker
+        return;
+    }
     const auto* library = g_luiAddons[slot].library;
     if (!library || !ghsteamlib::CanRefreshLibrary(*library)) return;
     try {
@@ -5525,6 +5542,10 @@ static bool LauncherPackages(bool forSteamPlay = false)
                     if (!strcmp(g_luiAddons[k].api.id, "steam")) {
                         ++g_luiSteamAccountGeneration;
 #ifdef GH_PACKAGED_STEAM_LIBRARY
+                        if (g_luiLibraryRefresh) {
+                            g_luiLibraryRefresh->Cancel();
+                            g_luiLibraryRefresh.reset();
+                        }
                         g_luiLibraryNeedsQr = false;
                         g_luiLibraryRestorePending = false;
                         g_luiLibraryStatus.clear();
