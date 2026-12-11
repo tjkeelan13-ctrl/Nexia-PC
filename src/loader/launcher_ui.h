@@ -5663,10 +5663,10 @@ static void LuiRestartForSteam(const std::wstring& guest)
 // RequestRestartAsync terminates this process; any returning call needs UI.
 static bool LuiRecoverSteamForPlay(const std::wstring& guest, bool alreadyTried)
 {
-    WORD previous = 0xffff;
+    ghinput::MenuController nav;
     for (;;) {
         const auto action = ghsteamlib::RestartForPlay(alreadyTried, g_luiTransfer.Active());
-        const WORD key = LuiPadPressed(previous);
+        const WORD key = LuiMenuPressed(nav);
         if (key & XINPUT_GAMEPAD_B) return false;
         if (action == ghsteamlib::RestartAction::WaitForDownloads) {
             LuiDrawStatus(L"Steam will refresh after your installs finish.   B  Back");
@@ -5675,7 +5675,7 @@ static bool LuiRecoverSteamForPlay(const std::wstring& guest, bool alreadyTried)
             LuiDrawStatus(L"Refreshing Steam. Your game will open again automatically.");
             LuiPresent();
             LuiRestartForSteam(guest);
-            previous = 0xffff;
+            nav.Reset();
         } else {
             LuiDrawStatus(L"Steam recovery needs another try.   A  Retry    B  Back");
         }
@@ -5707,7 +5707,8 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
     auto attempt = g_luiGameLogin.load();
     if (!attempt && (GhEngineOff() || GetFileAttributesW((std::wstring(kLocalState) + L"gh_cred.txt").c_str())
                                        == INVALID_FILE_ATTRIBUTES)) return true;
-    WORD previous = 0xffff;
+    ghinput::MenuController nav;
+    ghdialog::Focus focus;
     Phase last = Phase::Cancelled;
     auto lastStage = static_cast<ghsteamlogin::Stage>(0);
     bool restartRequested = false, restartReturned = false;
@@ -5765,7 +5766,7 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
             LuiResumeInstallsAfterLogin(GhTitleAppFor(guest));
             return true;
         }
-        const WORD key = LuiPadPressed(previous);
+        const WORD key = LuiMenuPressed(nav);
         if (key & XINPUT_GAMEPAD_B) {
             attempt->CancelIfQueued();
             if (phase == Phase::Busy) g_luiGameLogin.store(nullptr);
@@ -5778,11 +5779,21 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
             const bool update = phase == Phase::UpdateBridge;
             const bool retryHere = busy || (phase == Phase::Failed && stage == ghsteamlogin::Stage::LocalRecord);
             const bool offline = ghsteamlogin::OfferOffline(phase, required, stage);
-            if (!update && (key & XINPUT_GAMEPAD_A)) {
+            const bool canRetry = !update && !restartRequested;
+            const int offlineRow = canRetry ? 1 : 0;
+            const int backRow = offlineRow + int(offline);
+            const auto cmd = focus.Apply(ghinput::MenuController::Actions(key), backRow + 1);
+            const bool selected = cmd == ghdialog::Command::Select;
+            if (selected && focus.Row() == backRow) {
+                attempt->CancelIfQueued();
+                if (busy) g_luiGameLogin.store(nullptr);
+                return false;
+            }
+            if (selected && canRetry && focus.Row() == 0) {
                 if (retryHere) { attempt.reset(); continue; }
                 restartRequested = true;
             }
-            if (offline && (key & XINPUT_GAMEPAD_X)) return true;
+            if (offline && ((selected && focus.Row() == offlineRow) || (key & XINPUT_GAMEPAD_X))) return true;
             // Poll the same worker on every frame, including while installs
             // finish or the retry choices are visible. A late successful login
             // can launch the game without a second login or process restart.
@@ -5794,7 +5805,7 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
                 LuiRestartForSteam(guest);
                 restartRequested = false;
                 restartReturned = true;
-                previous = 0xffff;
+                nav.Reset();
             }
             GhUiModalVM vm;
             vm.overPage = false;
@@ -5807,9 +5818,12 @@ static bool LuiSteamGameSignIn(HMODULE mod, const std::wstring& guest, bool requ
                         retryHere ? L"Retry reads the local sign-in again. For account options, open System, then Updates." :
                         steamRestarted ? L"Steam already restarted once. Retry or return to the library." :
                         L"Retry restarts the game runtime. Your account and installed games stay on this console.");
-            if (!update && !restartRequested) vm.addChoice(busy ? L"A  Check again" : L"A  Retry Steam");
-            if (offline) vm.addChoice(L"X  Play offline");
-            vm.addChoice(L"B  Back");
+            if (canRetry) vm.addChoice(busy ? L"Check again" : L"Retry Steam");
+            if (offline) vm.addChoice(L"Play offline");
+            vm.addChoice(L"Back");
+            vm.sel = focus.Row();
+            vm.addHint(GH_GLYPH_A, L"Select");
+            vm.addHint(GH_GLYPH_B, L"Back");
             g_lui.dc->BeginDraw(); GhUiPageModal(vm); g_lui.dc->EndDraw();
         }
         LuiPresent(); Sleep(30);
@@ -5825,7 +5839,7 @@ static bool LuiCheckOrPrepareSteamRuntime(LuiSteamRuntime& runtime)
     const auto cfg = LuiRepoConfig();
     const auto package = LuiPackagedSteamDir();
     const auto checkingSince = GetTickCount64();
-    WORD previous = 0xffff;
+    ghinput::MenuController nav;
     for (;;) {
         if (!working) {
             try {
@@ -5851,7 +5865,7 @@ static bool LuiCheckOrPrepareSteamRuntime(LuiSteamRuntime& runtime)
                 Diag("STEAMRT " + LuiNarrow(ghsteamrt::SetupMessage(runtime.failure)));
             return true;
         }
-        if (LuiPadPressed(previous) & XINPUT_GAMEPAD_B) {
+        if (LuiMenuPressed(nav) & XINPUT_GAMEPAD_B) {
             InterlockedExchange(&working->cancel, 1);
             return false;
         }
@@ -5976,24 +5990,30 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
             vm.note.set(L"Retry reuses Steam files that already passed verification.");
             vm.addChoice(L"A  Retry setup");
 #else
-            vm.addChoice(L"A  Open Updates");
+            vm.addChoice(L"Open Updates");
 #endif
-            if (offline) vm.addChoice(L"X  Play without runtime");
-            vm.addChoice(L"B  Back");
-            WORD prev = 0xffff;
+            if (offline) vm.addChoice(L"Play without runtime");
+            vm.addChoice(L"Back");
+            vm.addHint(GH_GLYPH_A, L"Select");
+            vm.addHint(GH_GLYPH_B, L"Back");
+            ghinput::MenuController nav;
+            ghdialog::Focus choice;
             bool recheck = false;
             for (;;) {
                 g_lui.dc->BeginDraw(); GhUiPageModal(vm); g_lui.dc->EndDraw(); LuiPresent();
-                const WORD key = LuiPadPressed(prev);
-                if (key & XINPUT_GAMEPAD_B) return false;
-                if (key & XINPUT_GAMEPAD_A) {
+                const WORD key = LuiMenuPressed(nav);
+                const auto cmd = choice.Apply(ghinput::MenuController::Actions(key), vm.choiceCount);
+                vm.sel = choice.Row();
+                const bool selected = cmd == ghdialog::Command::Select;
+                if (cmd == ghdialog::Command::Back || (selected && vm.sel == vm.choiceCount - 1)) return false;
+                if (selected && vm.sel == 0) {
 #ifndef GH_PACKAGED_STEAM_LIBRARY
                     if (!LauncherPackages(true)) return false;
 #endif
                     recheck = true;
                     break;
                 }
-                if ((key & XINPUT_GAMEPAD_X) && offline) break;
+                if (offline && (selected || (key & XINPUT_GAMEPAD_X))) break;
                 Sleep(16);
             }
             if (recheck) continue;
@@ -6042,14 +6062,21 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
             vm.heading.set(L"Steam could not start");
             const auto detail = L"Windows could not load the Steam bridge (error " + std::to_wstring(error) + L").";
             vm.body.set(detail.c_str());
-            vm.addChoice(L"A  Retry");
-            vm.addChoice(L"B  Back");
-            WORD prev = 0xffff;
+            vm.addChoice(L"Retry");
+            vm.addChoice(L"Back");
+            vm.addHint(GH_GLYPH_A, L"Select");
+            vm.addHint(GH_GLYPH_B, L"Back");
+            ghinput::MenuController nav;
+            ghdialog::Focus choice;
             for (;;) {
                 g_lui.dc->BeginDraw(); GhUiPageModal(vm); g_lui.dc->EndDraw(); LuiPresent();
-                const WORD key = LuiPadPressed(prev);
-                if (key & XINPUT_GAMEPAD_B) return false;
-                if (key & XINPUT_GAMEPAD_A) break;
+                const auto cmd = choice.Apply(ghinput::MenuController::Actions(LuiMenuPressed(nav)), vm.choiceCount);
+                vm.sel = choice.Row();
+                if (cmd == ghdialog::Command::Back) return false;
+                if (cmd == ghdialog::Command::Select) {
+                    if (vm.sel != 0) return false;
+                    break;
+                }
                 Sleep(16);
             }
             continue;
