@@ -2,6 +2,7 @@
 // fixed diagnostic result in its own local data, then exits.
 #include <winrt/windows.applicationmodel.activation.h>
 #include <winrt/windows.applicationmodel.core.h>
+#include <winrt/windows.foundation.h>
 #include <winrt/windows.storage.h>
 #include <winrt/windows.ui.core.h>
 #include <windows.h>
