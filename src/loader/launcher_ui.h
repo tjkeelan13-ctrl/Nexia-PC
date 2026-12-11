@@ -3480,6 +3480,16 @@ static std::wstring LauncherAddonsSignIn(bool steamOnly = false, bool renew = fa
             }
         }
         g_luiShowingRejectedSteam = steam && g_luiReauth.required.load();
+        if (g_luiShowingRejectedSteam && (!a.library || !GH_ADDON_HAS(a.library,reportsSteamSessionRejection))) {
+            // A legacy signIn can reuse the working file and cannot clear the
+            // rejection marker. Keep the account fenced if the bundle is missing.
+            g_luiShowingRejectedSteam = false;
+            g_luiAddonAcquiring = false;
+            a.signedIn = false;
+            g_luiLibraryStatus = L"Update Nexia PC to scan a new Steam QR code";
+            if (header.empty()) header = g_luiLibraryStatus;
+            continue;
+        }
         const bool ok = (a.library ? a.library->beginLibrarySession(label, 127, renew) : a.api.signIn(label, 127)) > 0;
         g_luiShowingRejectedSteam = false;
         if (ok && a.library) {
@@ -3537,8 +3547,9 @@ static bool LuiPromptRejectedSteamSession()
     std::unique_lock session(g_luiSteamMetadataMutex, std::try_to_lock);
     if (!g_luiReauth.TakePrompt(!session.owns_lock())) return false;
     session.unlock();
+    g_luiLibraryStatus.clear();
     LauncherAddonsSignIn(true,true);
-    if (LuiSteamQrRequired()) {
+    if (LuiSteamQrRequired() && g_luiLibraryStatus.empty()) {
         g_luiLibraryStatus = g_luiRejectedRecoveryPending.load()
             ? L"Steam signed out · open Updates → Steam to renew console sign-in recovery"
             : L"Steam signed out · open Updates → Steam to scan again";
