@@ -1,5 +1,6 @@
 #include "gh_pad_roster.h"
 #include "gh_pad_poll.h"
+#include "gh_wgi_menu_capture.h"
 
 #include <cassert>
 #include <cstdio>
@@ -8,8 +9,36 @@
 
 using namespace ghinput;
 
+// Values from Windows.Gaming.Input. The Windows build instantiates the same
+// filter with the platform's actual named enum types.
+enum class Required { Menu=1, View=2, Accept=4, Cancel=8, Up=16, Down=32, Left=64, Right=128 };
+enum class Optional { Context1=1, Context2=2, Context3=4, Context4=8, PageUp=16, PageDown=32,
+                      PageLeft=64, PageRight=128, ScrollUp=256, ScrollDown=512, ScrollLeft=1024, ScrollRight=2048 };
+
+static void TestNavigationCapture()
+{
+    auto check = [](uint32_t capture, uint32_t requiredMask, uint32_t optionalMask) {
+        // Unknown future buttons survive and absent buttons are never synthesized.
+        for (uint32_t pattern : {0xffffffffu, 0u, 0xaaaaaaaau, 0x55555555u}) {
+            uint32_t required = pattern, optional = pattern;
+            FilterNavigationReading<Required,Optional>(capture, required, optional);
+            assert(required == (pattern & ~requiredMask));
+            assert(optional == (pattern & ~optionalMask));
+        }
+    };
+    check(0, 0, 0);
+    check(ghguestmenu::MenuInputs, 0xfc, 0xfc0);
+    check(B | RB | DpadLeft, 0x48, 0x80);
+    check(ghguestmenu::LeftStick, 0xf0, 0);
+    check(ghguestmenu::RightStick, 0, 0xf00);
+    check(ghguestmenu::LeftTrigger | ghguestmenu::RightTrigger, 0, 0x30);
+    check(X | Y | uint16_t(NavXi::L3) | uint16_t(NavXi::R3), 0, 0xf);
+    check(uint16_t(NavXi::Menu) | uint16_t(NavXi::View), 3, 0);
+}
+
 int main()
 {
+    TestNavigationCapture();
     PadPollBackoff retry;
     uint64_t now = std::numeric_limits<uint64_t>::max() - 100;
     assert(retry.Ready(now));

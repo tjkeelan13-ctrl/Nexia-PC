@@ -38069,7 +38069,57 @@ static GhWgiPadReadFn g_realWgiPadRead = nullptr;
 static GhWgiNavReadFn g_realWgiNavRead = nullptr;
 #ifdef GH_LAUNCHER
 static void GhInputMaskXInput(XINPUT_GAMEPAD* g);
-static void GhInputMaskWgi(GhWgiPadReading* out);
+static void GhInputMaskWgi(GhWgiPadReading* out, bool includeMenu);
+static uint32_t GhGuestMenuCapture();
+#include "gh_wgi_menu_capture.h"
+static_assert(uint16_t(ghinput::NavXi::Menu) == XINPUT_GAMEPAD_START &&
+              uint16_t(ghinput::NavXi::View) == XINPUT_GAMEPAD_BACK &&
+              uint16_t(ghinput::NavXi::L3) == XINPUT_GAMEPAD_LEFT_THUMB &&
+              uint16_t(ghinput::NavXi::R3) == XINPUT_GAMEPAD_RIGHT_THUMB);
+
+// The WGI interfaces share their implementations across devices. Apply a
+// menu's captured inputs only to the gamepad that supplied its reading.
+struct GhWgiMenuOwner {
+    std::atomic<::IUnknown*> gamepad{}, navigation{};
+    std::mutex writer;
+    WGI::Gamepad source{nullptr};
+    winrt::com_ptr<::IUnknown> retainedGamepad, retainedNavigation;
+    ULONGLONG retryAt = 0;
+
+    void Update(const WGI::Gamepad& selected, ULONGLONG now) {
+        std::lock_guard<std::mutex> lock(writer);
+        if (winrt::get_abi(selected) != winrt::get_abi(source)) {
+            auto current = selected ? selected.try_as<::IUnknown>() : nullptr;
+            source = selected;
+            if (current.get() != retainedGamepad.get()) {
+                // Unpublish before releasing references, including on disconnect.
+                navigation.store(nullptr);
+                gamepad.store(nullptr);
+                retainedNavigation = nullptr;
+                retainedGamepad = std::move(current);
+                gamepad.store(retainedGamepad.get());
+                retryAt = now;
+            }
+        }
+        if (!retainedGamepad || retainedNavigation || now < retryAt) return;
+        retryAt = now + 4000;
+        // Other navigation devices (such as a remote) can occupy the first slot.
+        // Resolve the matching projection on the poller, outside the reader.
+        try {
+            auto nav = WGI::UINavigationController::FromGameController(source);
+            if (nav) retainedNavigation = nav.try_as<::IUnknown>();
+            navigation.store(retainedNavigation.get());
+        } catch (...) {}  // UI navigation is optional; keep physical gameplay input live.
+    }
+
+    static bool IsReading(const std::atomic<::IUnknown*>& owner, void* self) {
+        if (!self || !owner.load()) return false;
+        winrt::com_ptr<::IUnknown> identity;
+        return SUCCEEDED(static_cast<::IUnknown*>(self)->QueryInterface(IID_PPV_ARGS(identity.put()))) &&
+               identity.get() == owner.load();
+    }
+};
+static GhWgiMenuOwner g_wgiMenuOwner;
 #endif
 
 static bool GhPatchVtblSlot(void* obj, int slot, void* hook, void** origOut)
@@ -38500,16 +38550,16 @@ static HRESULT STDMETHODCALLTYPE Hook_WgiPadRead(void* self, GhWgiPadReading* ou
         memset(out, 0, sizeof(*out));
         out->Timestamp = ts;
         return hr;                                                        // #214
-    } else if (g_kmRemapOn) {
-        GhInputMaskWgi(out);
     }
+    const bool menuOwner = GhGuestMenuCapture() && GhWgiMenuOwner::IsReading(g_wgiMenuOwner.gamepad, self);
+    if (g_kmRemapOn || menuOwner) GhInputMaskWgi(out, menuOwner);
 #endif
     if (GhWgiInjectOn()) {
         GhWgiMergeSynth(out);          // #214
 #ifdef GH_LAUNCHER
         // Only these title adapters own the merged input too. Keep other
         // titles' explicitly configured WGI injection probes unchanged.
-        if (GhInputFilterMerged()) GhInputMaskWgi(out);
+        if (GhInputFilterMerged() || menuOwner) GhInputMaskWgi(out, menuOwner);
 #endif
     }
     return hr;
@@ -38523,6 +38573,11 @@ static HRESULT STDMETHODCALLTYPE Hook_WgiNavRead(void* self, GhWgiNavReading* ou
         uint64_t ts = out->Timestamp;
         memset(out, 0, sizeof(*out));
         out->Timestamp = ts;
+    } else if (!g_wgiHostPoll) {
+        const uint32_t captured = GhGuestMenuCapture();
+        if (captured && GhWgiMenuOwner::IsReading(g_wgiMenuOwner.navigation, self))
+            ghinput::FilterNavigationReading<WGI::RequiredUINavigationButtons, WGI::OptionalUINavigationButtons>(
+                captured, out->RequiredButtons, out->OptionalButtons);
     }
 #endif
     return hr;
@@ -38594,6 +38649,9 @@ static void GhPadPollWgi([[maybe_unused]] bool background = false)
     const auto now = GetTickCount64();
     XINPUT_GAMEPAD g{};
     bool connected = false;
+#ifdef GH_LAUNCHER
+    WGI::Gamepad selected{nullptr};
+#endif
     if (retry.Ready(now)) {
         winrt::Windows::Foundation::Collections::IVectorView<WGI::Gamepad> pads{nullptr};
         const auto result = ghinput::PollCurrentPad(g, [&] {
@@ -38611,6 +38669,9 @@ static void GhPadPollWgi([[maybe_unused]] bool background = false)
             sample.sThumbLY = StickToShort(r.LeftThumbstickY);
             sample.sThumbRX = StickToShort(r.RightThumbstickX);
             sample.sThumbRY = StickToShort(r.RightThumbstickY);
+#ifdef GH_LAUNCHER
+            selected = pad;
+#endif
             return sample;
         });
         connected = result == ghinput::PadPollResult::Connected;
@@ -38630,6 +38691,9 @@ static void GhPadPollWgi([[maybe_unused]] bool background = false)
         }
 #endif
     }
+#ifdef GH_LAUNCHER
+    g_wgiMenuOwner.Update(selected, now);
+#endif
     {
         std::lock_guard<std::mutex> lk(g_padMutex);
         g_padState = g;
