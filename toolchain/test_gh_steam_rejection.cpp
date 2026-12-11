@@ -66,6 +66,9 @@ int wmain(int argc, wchar_t** argv)
     host.steamSessionRejected = [] {
         ++rejections;
         assert(GetFileAttributesW((g_ls + ghconsolelogin::kQrRequiredFile).c_str()) != INVALID_FILE_ATTRIBUTES);
+        // An independently loaded DLL has a different mutex. Its path-based
+        // atomic replacement must also be excluded while the old object is retired.
+        assert(!WritePrivateFileAtomic(g_ls + L"gh_cred.txt","fixture\n42\nnot-a-real-session\n"));
     };
     GhAddonApi api{}; api.size = sizeof(api);
     assert(GhAddonInit(&host, GH_ADDON_ABI, &api) == 0 && GH_ADDON_HAS(&api, reportsSteamSessionRejection));
@@ -105,6 +108,14 @@ int wmain(int argc, wchar_t** argv)
     assert(CredWrite(next) && Current(next));
     assert(GetFileAttributesW((g_ls + ghconsolelogin::kQrRequiredFile).c_str()) == INVALID_FILE_ATTRIBUTES);
     assert(!TryLogon(fresh,{8,77}) && Current(next) && rejections == 1);
+    // A sharing violation can leave the old file present. The durable marker
+    // still prevents opening that file, and a fresh approval can replace it.
+    HANDLE reader = CreateFileW((g_ls + L"gh_cred.txt").c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    assert(reader != INVALID_HANDLE_VALUE && TryLogon(next,{8,77}));
+    assert(rejections == 2 && !api.account(label,128));
+    assert(GetFileAttributesW((g_ls + L"gh_cred.txt").c_str()) != INVALID_FILE_ATTRIBUTES);
+    assert(CloseHandle(reader) && CredWrite(old) && Current(old));
     assert(api.signOut());
     assert(RemoveDirectoryW(argv[1]));
     WSACleanup();
