@@ -262,6 +262,8 @@ The player reported that in-game Quit could either crash Half-Life or leave it f
 
 Source inspection found that several 32-bit directory calls could miss the game directory that Nexia uses for file opens. The fix routes graph-directory creation, file attributes and enumeration through the same guest filesystem. A synthetic mapped-directory test covers these calls. Whether this accounts for the guard on Series X is still open.
 
+If the guard stops while movement still works, open **Menu + View** while still on the tram, press **Y**, then **A** to send the sequence report. The last recognized map read, matching graph-file lookup and recent game-frame activity give the next investigation a specific checkpoint. A missing graph can also be rebuilt during normal play.
+
 The console acceptance check is to load a save from before arrival, let the tram reach the platform, and observe the guard opening the door and the player walking through into the next section. A successful map load, a working camera, or a later crash alone cannot establish that result. [Player observation](COMPATIBILITY.md#half-life-tram-arrival-on-xbox-series-x)
 
 ## Steam game sign-in and missing library details on Series X

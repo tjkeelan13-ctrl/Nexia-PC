@@ -3,6 +3,7 @@
 ## Experimental integration builds
 
 - When Steam rejects the current saved sign-in, Nexia signs out that session on the Xbox and requests a new QR approval. A network interruption or game account-confirmation timeout keeps the saved login available while the launcher rechecks. [Steam sign-in](docs/steam/sign-in.md#later-launches)
+- In Half-Life, hold **Menu + View**, press **Y** and select **Send sequence report** to report a stalled guard or door while still in the game. The private report records fixed map, navigation-graph and frame observations and displays a delivery receipt. [Private sequence reports](docs/launcher/crash-report.md)
 - Fixed 32-bit directory lookups that could disagree with file opens in the game's mapped folders, including navigation graph directories. The Half-Life tram arrival remains open for a Series X retest. [Guard and door investigation](KNOWN_ISSUES.md#hl-006--guard-or-door-stalls-at-tram-arrival)
 
 - Nexia saves public descriptions, reviews, covers and backgrounds for every eligible Steam game page on the Xbox, including games you have never opened. Saved pages show when the details were updated. Trailer videos still stream. [Offline game pages](docs/launcher/library.md#steam-game-details)
