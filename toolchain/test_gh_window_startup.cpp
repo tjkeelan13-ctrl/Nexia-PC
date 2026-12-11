@@ -1,6 +1,13 @@
 // Windows x64 regression for a GLFW-style procedure that reads its context on focus.
 // Build with toolchain/nexia/test-window-startup.py.
+#define NOMINMAX
 #include <windows.h>
+#include <xinput.h>
+#include <algorithm>
+#include <filesystem>
+#include <memory>
+#include <thread>
+#include "gh_repo.h"
 #include <atomic>
 #include <cassert>
 #include <cstdio>
@@ -18,13 +25,26 @@ static DWORD g_guestWndTid;
 static LONG_PTR g_fakeWndUser, g_fakeWndStyle, g_fakeWndExStyle;
 static std::mutex g_kmMutex;
 static std::deque<MSG> g_kmQueue;
-static int g_kmCurX, g_kmCurY;
-static constexpr auto kLocalState = L"";
+static LONG g_kmCurX, g_kmCurY, g_winW = 640, g_winH = 480;
+static bool g_kmActive, g_vkDown[256];
+static constexpr size_t kKmQueueCap = 512;
+static std::atomic<bool> g_mouseInPointer{};
+static constexpr UINT32 kGhPointerId = 1;
+struct GhRawEv { RAWINPUT ri; bool used; };
+static std::map<uintptr_t, GhRawEv> g_rawEvents;
+static uintptr_t g_rawNextHandle = 0x7a000001;
+static const HANDLE g_rawMouseDev = reinterpret_cast<HANDLE>(0x1d000001);
+static const HANDLE g_rawKbdDev = reinterpret_cast<HANDLE>(0x1d000002);
+static std::mutex g_rawMutex;
+static unsigned g_rawPushed, g_rawServed;
+static constexpr auto kLocalState = L".\\";
 static bool ReadWholeFile(const std::wstring&, std::vector<uint8_t>&, bool) { return false; }
 static void Diag(const std::string&) {}
 static std::string Hex(uint64_t) { return {}; }
 static void ClickDiagDispatch(const MSG*, const char*) {}
-static int GhRawInput() { return 0; }
+static int rawInputBits;
+static int GhRawInput() { return rawInputBits; }
+#define RECON_ONCE(tag) ((void)0)
 #define RECON_COUNT(tag) ((void)0)
 static void GhCfgTrace(const wchar_t*, const char*, unsigned, unsigned, const char*) {}
 static bool GhTitleKnobDefault(const wchar_t* file, unsigned* value, const char** source) {
@@ -44,11 +64,48 @@ static bool Peek(LPMSG, HWND, UINT, UINT, UINT, bool*) { return false; }
 }
 #include "gh_test_window_beds.inc"
 
-struct Context { bool focused; };
+// Feed XInput samples into the production profile interpreter. The title, pad,
+// filesystem and mouse endpoints are fixtures. Keyboard delivery and polling
+// use the same beds and queue as the launcher.
+struct GhTitle { unsigned steamAppId; std::string input; };
+static GhTitle* g_title;
+static bool g_customRun, g_overlayOpen, g_synSticky, g_guestRunning = true, g_padConnected = true;
+static std::atomic<bool> g_kmRemapOn{}, g_kmPadPointer{}, g_guestInputReady{}, g_guestCursorNull{}, g_guestCursorReported{};
+static std::atomic<int> g_guestCursorCount{};
+static std::wstring g_guestRootDir;
+static std::mutex g_padMutex;
+static XINPUT_GAMEPAD g_padState{};
+struct GhWgiPadReading {
+    unsigned Buttons{};
+    double LeftTrigger{}, RightTrigger{}, LeftThumbstickX{}, LeftThumbstickY{}, RightThumbstickX{}, RightThumbstickY{};
+};
+namespace ghdiag { enum class Cause { SavedProfileUnavailable }; }
+static void GhRecordDiagnostic(ghdiag::Cause) { assert(false); }
+static void EnsureRealDir(const std::wstring& p) { std::filesystem::create_directories(p); }
+static void EnsureParentOf(const std::wstring& p) { EnsureRealDir(std::filesystem::path(p).parent_path().wstring()); }
+static bool ReadWholeFile(const std::wstring& p, std::vector<uint8_t>& b) { return ghrepo::ReadFileAll(p,b,256*1024); }
+static std::wstring GhResolveGuestFilePath(const wchar_t* p) { return std::filesystem::absolute(p).wstring(); }
+static void ApplyMouseSample(unsigned buttons, short, short, short wheel, bool = false) {
+    assert(!buttons && !wheel);
+}
+#include "gh_input.h"
+
+struct Context { bool focused; int item, page, activated, backs, tab; };
 static Context context;
 static std::vector<UINT> lifecycle;
 
 static LRESULT CALLBACK FixtureProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_KEYDOWN) {
+        switch (wp) {
+        case VK_UP:    --context.item; break;
+        case VK_DOWN:  ++context.item; break;
+        case VK_LEFT:  --context.page; break;
+        case VK_RIGHT: ++context.page; break;
+        case VK_RETURN: ++context.activated; break;
+        case VK_ESCAPE: ++context.backs; break;
+        case VK_TAB: context.tab += Bed_GetKeyState(VK_SHIFT) < 0 ? -1 : 1; break;
+        }
+    }
     if (msg == WM_NCCREATE) {
         auto cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
         assert(cs && cs->lpCreateParams == &context);
@@ -62,6 +119,152 @@ static LRESULT CALLBACK FixtureProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_NCCREATE || msg == WM_CREATE || msg == WM_SETFOCUS ||
         msg == WM_DESTROY || msg == WM_NCDESTROY) lifecycle.push_back(msg);
     return Bed_DefWindowProcW(h, msg, wp, lp);
+}
+
+static void sample(WORD buttons = 0, SHORT x = 0, SHORT y = 0) {
+    g_padState = {};
+    g_padState.wButtons = buttons;
+    g_padState.sThumbLX = x;
+    g_padState.sThumbLY = y;
+    GhInputApply();
+}
+
+static void checkKey(HWND h, UINT vk, bool down, bool extended) {
+    MSG peek{}, msg{};
+    const UINT type = down ? WM_KEYDOWN : WM_KEYUP;
+    assert(Bed_PeekMessageW(&peek, h, type, type, PM_NOREMOVE));
+    assert(Bed_PeekMessageW(&msg, h, type, type, PM_REMOVE));
+    assert(peek.message == type && peek.wParam == vk && peek.lParam == msg.lParam);
+    assert(msg.hwnd == h && msg.message == type && msg.wParam == vk);
+    const auto bits = static_cast<uint32_t>(msg.lParam);
+    assert(LOWORD(bits) == 1 && ((bits >> 24) & 1u) == extended);
+    assert((bits >> 30) == (down ? 0u : 3u));
+    BYTE keyboard[256]{};
+    assert(Bed_GetKeyboardState(keyboard));
+    assert((Bed_GetAsyncKeyState(vk) < 0) == down && (Bed_GetKeyState(vk) < 0) == down);
+    assert(keyboard[vk] == (down ? 0x80 : 0));
+    const UINT scan = (bits >> 16) & 0xff;
+    assert(scan != 0);
+    Bed_DispatchMessageW(&msg);
+    if (!(rawInputBits & 4)) return;
+    assert(Bed_PeekMessageW(&msg, h, WM_INPUT, WM_INPUT, PM_REMOVE));
+    const auto handle = reinterpret_cast<HRAWINPUT>(msg.lParam);
+    UINT len = 0;
+    assert(Bed_GetRawInputData(handle, RID_INPUT, nullptr, &len, sizeof(RAWINPUTHEADER)) == 0);
+    assert(len == sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD));
+    RAWINPUT raw{};
+    UINT shortLen = len - 1;
+    assert(Bed_GetRawInputData(handle, RID_INPUT, &raw, &shortLen, sizeof(RAWINPUTHEADER)) == UINT(-1));
+    assert(Bed_GetRawInputData(handle, RID_INPUT, &raw, &len, sizeof(RAWINPUTHEADER)) == len);
+    assert(raw.header.dwSize == len);
+    assert(raw.header.dwType == RIM_TYPEKEYBOARD && raw.header.hDevice == g_rawKbdDev);
+    assert(raw.data.keyboard.VKey == vk && raw.data.keyboard.Message == type && raw.data.keyboard.MakeCode == scan);
+    assert(raw.data.keyboard.Flags == ((down ? RI_KEY_MAKE : RI_KEY_BREAK) | (extended ? RI_KEY_E0 : 0)));
+    assert(Bed_GetRawInputData(handle, RID_INPUT, nullptr, &len, sizeof(RAWINPUTHEADER)) == 0 && !len);
+}
+
+// Invoke the x86 import callback through its real 32-bit argument ABI. Keep
+// the fixture's buffers below 4 GiB, just as the translated guest must.
+static void testRawWidths(HWND h) {
+    BYTE* guest = nullptr;
+    for (uintptr_t base = 0x20000000; !guest && base < 0x30000000; base += 0x10000)
+        guest = static_cast<BYTE*>(VirtualAlloc(reinterpret_cast<void*>(base), 4096,
+                                                 MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    assert(guest);
+    auto* size = reinterpret_cast<UINT*>(guest);
+    BYTE* payload = guest + 8;
+    const auto address = [](void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)); };
+    Machine machine;
+    for (bool keyboard : {false, true}) {
+        if (keyboard) PushRawKeyboard(VK_UP, 0x48, true, true);
+        else PushRawMouse(RI_MOUSE_WHEEL, WHEEL_DELTA, 4, -3);
+        MSG msg{};
+        assert(Bed_PeekMessageW(&msg, h, WM_INPUT, WM_INPUT, PM_REMOVE));
+        uint32_t args[]{static_cast<uint32_t>(msg.lParam), RID_HEADER, 0, address(size), 16};
+        assert(readX86RawInput(machine, args) == 0 && *size == 16);
+        const UINT packetSize = 16 + (keyboard ? sizeof(RAWKEYBOARD) : sizeof(RAWMOUSE));
+        args[2] = address(payload);
+        assert(readX86RawInput(machine, args) == 16);
+        const auto* fields = reinterpret_cast<const uint32_t*>(payload);
+        assert(fields[0] == (keyboard ? RIM_TYPEKEYBOARD : RIM_TYPEMOUSE) && fields[1] == packetSize);
+        assert(fields[2] == address(keyboard ? g_rawKbdDev : g_rawMouseDev) && fields[3] == RIM_INPUT);
+        args[1] = RID_INPUT;
+        args[2] = 0;
+        assert(readX86RawInput(machine, args) == 0 && *size == packetSize);
+        args[2] = address(payload);
+        *size = packetSize - 1;
+        memset(payload, 0xbc, packetSize + 1);
+        assert(readX86RawInput(machine, args) == UINT(-1) && payload[0] == 0xbc);
+        *size = packetSize;
+        assert(readX86RawInput(machine, args) == packetSize && payload[packetSize] == 0xbc);
+        assert(fields[1] == packetSize);
+        if (keyboard) {
+            const auto& key = *reinterpret_cast<const RAWKEYBOARD*>(payload + 16);
+            assert(key.VKey == VK_UP && key.MakeCode == 0x48 && key.Flags == RI_KEY_E0);
+        } else {
+            const auto& mouse = *reinterpret_cast<const RAWMOUSE*>(payload + 16);
+            assert(mouse.lLastX == 4 && mouse.lLastY == -3 && mouse.usButtonData == WHEEL_DELTA);
+        }
+        args[2] = 0;
+        assert(readX86RawInput(machine, args) == 0 && !*size);
+        UINT buffered = 1;
+        assert(Bed_GetRawInputBuffer(nullptr, &buffered, sizeof(RAWINPUTHEADER)) == 0 && !buffered);
+    }
+    assert(VirtualFree(guest, 0, MEM_RELEASE));
+    std::puts("x86 raw input: size and header probes preserve packets for the full guest-width read");
+}
+
+static void testGuestMenu(HWND h) {
+    GhTitle fixture{0, "builtin-gmod"};
+    g_title = &fixture;
+    GhInputOnGuestStart(0, L".", L"fixture.exe");
+    g_guestCursorReported = true;
+    g_guestInputReady = true;
+    g_nexiaFilteredPump = true;
+    sample();
+    MSG unused{};
+    // The selected input preset centers the virtual cursor at startup.
+    if (Bed_PeekMessageW(&unused, h, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE))
+        Bed_DispatchMessageW(&unused);
+    auto empty = [&] { assert(!Bed_PeekMessageW(&unused, h, 0, 0, PM_REMOVE)); };
+    auto press = [&](WORD buttons, SHORT x, SHORT y, UINT vk, bool extended) {
+        sample(buttons, x, y);
+        checkKey(h, vk, true, extended);
+        sample();
+        checkKey(h, vk, false, extended);
+        empty();
+    };
+    for (int mode : {0, 4}) {
+        rawInputBits = mode;
+        sample(XINPUT_GAMEPAD_DPAD_DOWN);
+        bool stolen = true;
+        std::thread other([&] { MSG msg{}; stolen = Bed_PeekMessageW(&msg, h, 0, 0, PM_REMOVE); });
+        other.join();
+        assert(!stolen);
+        assert(!Bed_PeekMessageW(&unused, reinterpret_cast<HWND>(0x1234), WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE));
+        checkKey(h, VK_DOWN, true, true);
+        sample();
+        checkKey(h, VK_DOWN, false, true);
+        press(0, 0, 26000, VK_UP, true);
+        press(0, 26000, 0, VK_RIGHT, true);
+        press(XINPUT_GAMEPAD_DPAD_LEFT, 0, 0, VK_LEFT, true);
+        press(XINPUT_GAMEPAD_A, 0, 0, VK_RETURN, false);
+        press(XINPUT_GAMEPAD_B, 0, 0, VK_ESCAPE, false);
+        press(XINPUT_GAMEPAD_RIGHT_SHOULDER, 0, 0, VK_TAB, false);
+        sample(XINPUT_GAMEPAD_LEFT_SHOULDER);
+        checkKey(h, VK_SHIFT, true, false);
+        checkKey(h, VK_TAB, true, false);
+        assert(context.tab == 0);
+        sample();
+        checkKey(h, VK_TAB, false, false);
+        checkKey(h, VK_SHIFT, false, false);
+        empty();
+    }
+    assert(context.item == 0 && context.page == 0 && context.activated == 2 && context.backs == 2);
+    assert(g_rawPushed && g_rawPushed == g_rawServed);
+    g_guestInputReady = false;
+    g_title = nullptr;
+    std::puts("Guest menu: controller samples reached the Win32 WndProc, key polling and optional raw input");
 }
 
 int main() {
@@ -79,6 +282,8 @@ int main() {
     for (unsigned i = 0; i < 16 && Bed_PeekMessageW(&msg, h, 0, 0, PM_REMOVE); ++i)
         Bed_DispatchMessageW(&msg);
     assert(context.focused);
+    testGuestMenu(h);
+    testRawWidths(h);
     assert(Bed_DestroyWindow(h));
     assert((lifecycle == std::vector<UINT>{WM_NCCREATE, WM_CREATE, WM_SETFOCUS, WM_DESTROY, WM_NCDESTROY}));
     assert(!Bed_GetWindowLongPtrW(h, 0));

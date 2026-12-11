@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the x64 main-window regression against the launcher's actual USER32 beds."""
+"""Build the x64 main-window and guest menu regression against the launcher's actual USER32 beds."""
 import argparse
 import json
 from pathlib import Path
@@ -23,7 +23,8 @@ if (profile["match"]["steamAppId"] != 322170 or
 
 loader = (LOADER / "guest_loader.cpp").read_text(encoding="utf-8")
 for name in ("RegisterClassW", "CreateWindowExW", "DestroyWindow", "SetWindowLongPtrW",
-             "GetWindowLongPtrW", "DefWindowProcW", "PeekMessageW", "DispatchMessageW"):
+             "GetWindowLongPtrW", "DefWindowProcW", "PeekMessageW", "DispatchMessageW",
+             "GetAsyncKeyState", "GetKeyState", "GetKeyboardState", "GetRawInputData"):
     if not re.search(r'\{"' + name + r'",\s*\(void\*\)&Bed_' + name + r"\}", loader):
         raise SystemExit(f"Missing USER32 route for {name}")
 
@@ -41,9 +42,20 @@ sections = (
     ('#include "gh_window_properties.h"', "static BOOL   WINAPI Bed_ShowWindow"),
     ("static LRESULT WINAPI Bed_DefWindowProcW", "static BOOL   WINAPI Bed_PeekMessageA"),
     ("static LRESULT WINAPI Bed_DispatchMessageW", "// Unity also pumps via the ANSI"),
+    ("static void KM_Push(UINT msg, WPARAM wp, LPARAM lp){", "// §57."),
+    ("static void PushRawMouse(USHORT buttonFlags", "// Translate an edge-detected"),
+    ("static SHORT WINAPI Bed_GetAsyncKeyState(int vk){", "static BOOL  WINAPI Bed_GetCursorPos"),
+    ("static UINT WINAPI Bed_GetRawInputBuffer(void* pData", "// The rest of the raw-input family."),
+    ("static UINT GhReadRawInput(HRAWINPUT handle", "// #199 bit 2. Once"),
     ("static LONG_PTR GhFakeWndLong", "static LRESULT  WINAPI Bed_DefWindowProcA"),
 )
 beds = "\n".join(section(start, end) for start, end in sections)
+# Exercise the actual x86 import callback with a 32-bit stdcall argument array.
+x86 = (LOADER / "x86/gh_x86_beds.h").read_text(encoding="utf-8")
+route = x86.index('GH_X86_BED(R, "user32.dll", "GetRawInputData", 20,')
+start = x86.index("[]", route)
+beds += "\nstruct Machine {};\nstatic auto readX86RawInput = " + x86[start:x86.index("});", start) + 1] + ";\n"
+
 def emit(directory):
     (directory / "gh_test_window_beds.inc").write_text(beds, encoding="utf-8")
     knob = profile["knobs"]["gh_window_creation"]

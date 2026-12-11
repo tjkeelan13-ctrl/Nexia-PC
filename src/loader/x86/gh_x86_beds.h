@@ -6452,27 +6452,9 @@ inline void RegisterStdBeds(Machine& m)
         });
     GH_X86_BED(R, "user32.dll", "GetRawInputData", 20,
         [](Machine&, const uint32_t* a) -> uint64_t {
-            constexpr UINT kHdr32 = 16;
-            RAWINPUT ri{};
-            UINT cb = sizeof ri;
-            if (Bed_GetRawInputData((HRAWINPUT)(uintptr_t)a[0], RID_INPUT, &ri, &cb, sizeof(RAWINPUTHEADER)) == 0 ||
-                cb == (UINT)-1 || cb < sizeof(RAWINPUTHEADER)) {
-                if (!a[2] && a[3]) *(uint32_t*)(uintptr_t)a[3] = 0;
-                return 0;
-            }
-            const UINT body = cb - (UINT)sizeof(RAWINPUTHEADER);
-            const UINT want = (a[1] == RID_HEADER) ? kHdr32 : kHdr32 + body;
-            uint32_t* pcb = (uint32_t*)(uintptr_t)a[3];
-            if (!a[2]) { if (pcb) *pcb = want; return 0; }
-            if (!pcb || *pcb < want) return (uint32_t)-1;
-            const uint32_t h32[4] = { ri.header.dwType, kHdr32 + body,
-                                      (uint32_t)(uintptr_t)ri.header.hDevice, (uint32_t)ri.header.wParam };
-            uint8_t* out = (uint8_t*)(uintptr_t)a[2];
-            std::memcpy(out, h32, kHdr32);
-            if (a[1] != RID_HEADER) std::memcpy(out + kHdr32, &ri.data, body);
-            static int n = 0;
-            if (++n <= 4) log("X86 GetRawInputData served type=" + std::to_string(ri.header.dwType) + " bytes=" + std::to_string(want));
-            return want;
+            return GhReadRawInput(reinterpret_cast<HRAWINPUT>(uintptr_t(a[0])), a[1],
+                                  reinterpret_cast<void*>(uintptr_t(a[2])),
+                                  reinterpret_cast<UINT*>(uintptr_t(a[3])), a[4], true);
         });
 #endif
 

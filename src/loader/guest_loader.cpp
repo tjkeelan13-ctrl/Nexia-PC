@@ -35977,7 +35977,7 @@ static void PushRawKeyboard(USHORT vk, USHORT scan, bool down, bool extended)
         h = g_rawNextHandle++;
         RAWINPUT ri{};
         ri.header.dwType  = RIM_TYPEKEYBOARD;
-        ri.header.dwSize  = sizeof(RAWINPUT);
+        ri.header.dwSize  = sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD);
         ri.header.hDevice = g_rawKbdDev;
         ri.header.wParam  = 0;                    // RIM_INPUT (foreground)
         ri.data.keyboard.MakeCode         = scan;
@@ -39595,41 +39595,52 @@ static UINT WINAPI Bed_GetRawInputDeviceList(RAWINPUTDEVICELIST* list, UINT* num
 // handle we handed the game in the WM_INPUT lParam; look it up and copy the stored
 // RAWINPUT (RID_INPUT) or just its header (RID_HEADER). Unknown handles fall back
 // to the old "no data" behaviour so any real raw-input probe stays harmless.
-static UINT WINAPI Bed_GetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData, PUINT pcbSize, UINT /*cbSizeHeader*/)
+// Both guest widths share one packet queue. Probes, header reads and short
+// buffers must leave the event available for the later RID_INPUT read.
+static UINT GhReadRawInput(HRAWINPUT handle, UINT command, void* data, UINT* size,
+                           UINT cbHeader, bool guest32)
+{
+    constexpr UINT x86Header = 4 * sizeof(uint32_t);
+    const UINT header = guest32 ? x86Header : sizeof(RAWINPUTHEADER);
+    if (!size || cbHeader != header || (command != RID_HEADER && command != RID_INPUT)) return UINT(-1);
+    std::lock_guard<std::mutex> lk(g_rawMutex);
+    const auto it = g_rawEvents.find(reinterpret_cast<uintptr_t>(handle));
+    if (it == g_rawEvents.end() || it->second.used) {
+        if (!data) *size = 0;
+        return 0;
+    }
+    const RAWINPUT& ri = it->second.ri;
+    const bool keyboard = ri.header.dwType == RIM_TYPEKEYBOARD;
+    const UINT body = keyboard ? sizeof(RAWKEYBOARD) : sizeof(RAWMOUSE);
+    const UINT packetSize = header + body;
+    const UINT want = command == RID_HEADER ? header : packetSize;
+    if (!data) { *size = want; return 0; }
+    if (*size < want) return UINT(-1);
+    if (guest32) {
+        const uint32_t narrowed[]{ri.header.dwType, packetSize,
+            static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ri.header.hDevice)),
+            static_cast<uint32_t>(ri.header.wParam)};
+        memcpy(data, narrowed, header);
+    } else {
+        memcpy(data, &ri.header, header);
+    }
+    if (command == RID_HEADER) return header;
+    memcpy(static_cast<BYTE*>(data) + header, &ri.data, body);
+    it->second.used = true;
+    ++g_rawServed;
+    const bool edge = keyboard || ri.data.mouse.usButtonFlags;
+    static int n = 0, ne = 0;
+    if (edge ? ++ne <= 200 : ++n <= 20)
+        Diag(std::string("CLICKDIAG GetRawInputData served ") +
+             (keyboard ? "kbd vk=" + Hex(ri.data.keyboard.VKey) + " flags=" + Hex(ri.data.keyboard.Flags)
+                       : "mouse flags=" + Hex(ri.data.mouse.usButtonFlags)));
+    return packetSize;
+}
+
+static UINT WINAPI Bed_GetRawInputData(HRAWINPUT handle, UINT command, LPVOID data, PUINT size, UINT cbHeader)
 {
     RECON_ONCE("GetRawInputData");
-    RAWINPUT ri;
-    bool found = false;
-    {
-        std::lock_guard<std::mutex> lk(g_rawMutex);
-        auto it = g_rawEvents.find((uintptr_t)hRawInput);
-        if (it != g_rawEvents.end() && !it->second.used){ ri = it->second.ri; found = true; }
-    }
-    if (!found){ if (!pData && pcbSize) *pcbSize = 0; return 0; }
-
-    // #199: size by the packet's own type. This was hard-wired to RAWMOUSE, which
-    // would have handed a keyboard packet back short.
-    const UINT full = sizeof(RAWINPUTHEADER) +
-                      (UINT)(ri.header.dwType == RIM_TYPEKEYBOARD ? sizeof(RAWKEYBOARD)
-                                                                  : sizeof(RAWMOUSE));
-    if (uiCommand == RID_HEADER){
-        if (!pData){ if (pcbSize) *pcbSize = sizeof(RAWINPUTHEADER); return 0; }
-        if (!pcbSize || *pcbSize < sizeof(RAWINPUTHEADER)) return (UINT)-1;
-        memcpy(pData, &ri.header, sizeof(RAWINPUTHEADER));
-        return sizeof(RAWINPUTHEADER);
-    }
-    // RID_INPUT (default): copy header + mouse payload.
-    if (!pData){ if (pcbSize) *pcbSize = full; return 0; }
-    if (!pcbSize || *pcbSize < full) return (UINT)-1;
-    memcpy(pData, &ri, full);
-    { std::lock_guard<std::mutex> lk(g_rawMutex); ++g_rawServed;
-      auto it = g_rawEvents.find((uintptr_t)hRawInput); if (it != g_rawEvents.end()) it->second.used = true;
-      const bool edge = ri.header.dwType == RIM_TYPEKEYBOARD || ri.data.mouse.usButtonFlags;
-      static int n=0, ne=0; if(edge ? ++ne<=200 : ++n<=20) Diag(std::string("CLICKDIAG GetRawInputData served ") +
-          (ri.header.dwType == RIM_TYPEKEYBOARD
-             ? ("kbd vk=" + Hex((uint32_t)ri.data.keyboard.VKey) + " flags=" + Hex((uint32_t)ri.data.keyboard.Flags))
-             : ("mouse flags=" + Hex((uint32_t)ri.data.mouse.usButtonFlags)))); }
-    return full;
+    return GhReadRawInput(handle, command, data, size, cbHeader, false);
 }
 // #199 bit 2. Once the device list names two devices the guest asks about them,
 // and answering "nothing" here is how a game decides the device it just found is
