@@ -148,7 +148,7 @@ struct LauncherGfx {
 
     com_ptr<ID3D11Texture2D>      uiTex;      // R8G8B8A8_UNORM target D2D draws into
     com_ptr<ID3D11Texture2D>      ovlSnap[2]; // unused leftover; blit uses baked panels
-    com_ptr<ID3D11Texture2D>      ovlMenu[4][2]; // [sel][remapOn] baked at LuiInit
+    com_ptr<ID3D11Texture2D>      ovlMenu[5][2]; // [sel][remapOn] baked at LuiInit
     com_ptr<ID3D11Texture2D>      ovlConfirm;
     com_ptr<ID3D11Texture2D>      ovlIncoming;
     com_ptr<ID3D11Texture2D>      ovlFriendsChrome[2]; // [0]=no lobby [1]=lobby live
@@ -6562,7 +6562,7 @@ enum { kOvlMenu = 0, kOvlFriends = 1, kOvlIncoming = 2,
        kOvlInputHub = 3, kOvlProfiles = 4, kOvlLayout = 5,
        kOvlOptions = 6, kOvlBind = 7, kOvlDownloads = 8 };
 enum { kOvlStNone = 0, kOvlStHostFirst, kOvlStSent, kOvlStFail };
-static volatile int  g_ovlSel = 0;       // menu: 0 remap, 1 input, 2 friends, 3 quit
+static volatile int  g_ovlSel = 0;       // index into the baked, visible menu rows
 // Whether the BAKED menu panels carry the "Invite friends" row. Navigation reads
 // this, not the live steam-runtime flag: the panels are baked at the first
 // LuiInit, which runs (add-on sign-in) before that flag is
@@ -6572,8 +6572,6 @@ static bool  g_ovlMenuHasInvite = false;
 static std::atomic<int> g_ovlPage{kOvlMenu};
 static int   g_ovlFriendSel = 0;
 static int   g_ovlFriendScroll = 0;
-static WORD  g_ovlPrev = 0xFFFF;
-static DWORD g_ovlLastNav = 0;
 static bool  g_ovlDirty = true;
 static volatile long g_ovlRead = 0;
 static wchar_t g_ovlInName[64] = L"";
@@ -6682,7 +6680,7 @@ static void OverlayPrepareDownloads(const std::vector<LauncherItem>& all, uint32
 static void OverlayDownloadTick(int step, bool start, bool cancel, bool open);
 #endif
 static void OverlayDraw();
-static void OverlayRefreshProfRows();
+static void OverlayRefreshProfRows(bool focusCurrent = false);
 static void OverlayRefreshLayRows();
 static void OverlayRefreshOptRows();
 static void OverlayOpenBind(int src);
@@ -6771,14 +6769,14 @@ static void OverlayPollShim()
 static void OverlayTick()
 {
     static bool wasOpen = false;
-    static bool inputHubActive = false;
-    static bool inputHubUniversal = false;
-    static ghinput::MenuController inputHubController;
+    static int lastInputContext = -1;
+    static uint32_t previousPadEpoch = 0;
+    static ghinput::MenuController navigation;
     static ghinput::MenuBindings inputHubBindings;
     const bool showRoster = g_nexiaPadRosterEnabled.load(std::memory_order_relaxed);
     if (!g_guestRunning) {
         if (showRoster) g_nexiaPadAssignmentOpen.store(false, std::memory_order_relaxed);
-        wasOpen = false; inputHubActive = false;
+        wasOpen = false;
         return;
     }
     // Leave Quit and Downloads available while a worker resolves its title and
@@ -6803,34 +6801,50 @@ static void OverlayTick()
     if (showRoster)
         g_nexiaPadAssignmentOpen.store(g_overlayOpen && g_ovlPage == kOvlInputHub &&
             !g_ovlConfirm && !g_ovlRename, std::memory_order_relaxed);
-    if (!g_overlayOpen) { wasOpen = false; inputHubActive = false; return; }
-    if (g_ovlPage != kOvlInputHub || g_ovlConfirm || g_ovlRename)
-        inputHubActive = false;
-    WORD b, ly_hi = 0, ly_lo = 0;
+    if (!g_overlayOpen) { wasOpen = false; return; }
     ghinput::PadSample pad{};
-    { std::lock_guard<std::mutex> lk(g_padMutex);
-      b = g_padState.wButtons;
-      pad = {b, g_padState.sThumbLX, g_padState.sThumbLY, g_padConnected || g_synSticky};
-      if (g_padState.sThumbLY >  16000) ly_hi = 1;
-      if (g_padState.sThumbLY < -16000) ly_lo = 1; }
+    uint32_t epoch;
+    {
+        std::lock_guard<std::mutex> lk(g_padMutex);
+        epoch = g_padEpoch.load(std::memory_order_relaxed);
+        pad = {g_padState.wButtons, g_padState.sThumbLX, g_padState.sThumbLY,
+               g_padConnected || g_synSticky};
+    }
     if (!wasOpen) {
-        g_ovlPrev = b;          // ignore buttons already held (the chord)
         if (g_ovlPage == kOvlMenu) {
             g_ovlConfirm = false;
             g_ovlSel = 0;
         }
         g_ovlDirty = true;
     }
-    wasOpen = true;
     DWORD now = GetTickCount();
     if (g_ovlStatusKind && now > g_ovlStatusUntil) {
         g_ovlStatusKind = kOvlStNone;
         g_ovlStatusFriend = -1;
         g_ovlDirty = true;
     }
-    bool navGate = (now - g_ovlLastNav) > 160;
-    WORD pressed = (WORD)(b & ~g_ovlPrev);
-    g_ovlPrev = b;
+    // Reset at modal boundaries too: holding A into a confirmation must never
+    // count as accepting it, even when the pad disconnects and reconnects.
+    const int context = g_ovlPage.load() | (g_ovlConfirm ? 16 : 0) |
+                        (g_ovlDelAsk ? 32 : 0) | (g_ovlRename ? 64 : 0);
+    if (!wasOpen || lastInputContext != context || previousPadEpoch != epoch) {
+        previousPadEpoch = epoch;
+        navigation.Reset();
+        lastInputContext = context;
+        inputHubBindings = {};
+        if (context == kOvlInputHub &&
+            LuiFeatureOptIn(L"gh_universal_input.txt", "GH_UNIVERSAL_INPUT")) {
+            const auto app = g_launcherSelectedApp;
+            inputHubBindings = GhUniversalLoadMenuBindings({
+                app ? ghinput::AppSource::Steam : ghinput::AppSource::Local,
+                app ? app : g_ghGameKey.load(), uint8_t(g_inputPlayer)});
+        }
+    }
+    wasOpen = true;
+    WORD pressed = navigation.PollButtons(pad, inputHubBindings, now);
+    // The roster uses Menu with a D-pad direction for player assignment.
+    if (showRoster && context == kOvlInputHub && (pad.buttons & XINPUT_GAMEPAD_START))
+        pressed &= WORD(~(XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT));
 
     if (g_ovlConfirm) {
         if (pressed & XINPUT_GAMEPAD_A) {
@@ -6844,7 +6858,6 @@ static void OverlayTick()
         }
         if (pressed & XINPUT_GAMEPAD_B) {
             g_ovlConfirm = false;
-            g_ovlPrev = b;
             g_ovlDirty = true;
             Diag("OVERLAY quit cancelled");
         }
@@ -6886,16 +6899,14 @@ static void OverlayTick()
         }
         OverlayClampFriends();
         int n = (int)g_ovlFriends.size();
-        if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) {
+        if (pressed & XINPUT_GAMEPAD_DPAD_UP) {
             if (g_ovlFriendSel > 0) g_ovlFriendSel--;
             OverlayClampFriends();
-            g_ovlLastNav = now;
             g_ovlDirty = true;
         }
-        if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate)) {
+        if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) {
             if (n && g_ovlFriendSel < n - 1) g_ovlFriendSel++;
             OverlayClampFriends();
-            g_ovlLastNav = now;
             g_ovlDirty = true;
         }
         if (pressed & XINPUT_GAMEPAD_A) {
@@ -6927,14 +6938,14 @@ static void OverlayTick()
     };
 
     if (g_ovlRename) {
-        if (!g_pickOskOpen) {
+        if (pressed & XINPUT_GAMEPAD_B) {
+            PickerOskHide();
+            g_ovlRename = false;
+            g_ovlDirty = true;
+        } else if (!g_pickOskOpen) {
             if (!g_pickQuery.empty()) GhInputRename(g_pickQuery.c_str());
             g_ovlRename = false;
             OverlayRefreshProfRows();
-            g_ovlDirty = true;
-        } else if (pressed & XINPUT_GAMEPAD_B) {
-            PickerOskHide();
-            g_ovlRename = false;
             g_ovlDirty = true;
         }
         OverlayDraw();
@@ -6957,21 +6968,17 @@ static void OverlayTick()
     }
 
     if (g_ovlPage == kOvlBind) {
-        if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) {
-            OverlayKeyNav(0, -1); g_ovlLastNav = now; g_ovlDirty = true;
+        if (pressed & XINPUT_GAMEPAD_DPAD_UP) {
+            OverlayKeyNav(0, -1); g_ovlDirty = true;
         }
-        if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate)) {
-            OverlayKeyNav(0, 1); g_ovlLastNav = now; g_ovlDirty = true;
+        if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) {
+            OverlayKeyNav(0, 1); g_ovlDirty = true;
         }
-        WORD lx_hi = 0, lx_lo = 0;
-        { std::lock_guard<std::mutex> lk(g_padMutex);
-          if (g_padState.sThumbLX >  16000) lx_hi = 1;
-          if (g_padState.sThumbLX < -16000) lx_lo = 1; }
-        if ((pressed & XINPUT_GAMEPAD_DPAD_LEFT) || (lx_lo && navGate)) {
-            OverlayKeyNav(-1, 0); g_ovlLastNav = now; g_ovlDirty = true;
+        if (pressed & XINPUT_GAMEPAD_DPAD_LEFT) {
+            OverlayKeyNav(-1, 0); g_ovlDirty = true;
         }
-        if ((pressed & XINPUT_GAMEPAD_DPAD_RIGHT) || (lx_hi && navGate)) {
-            OverlayKeyNav(1, 0); g_ovlLastNav = now; g_ovlDirty = true;
+        if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) {
+            OverlayKeyNav(1, 0); g_ovlDirty = true;
         }
         if (pressed & XINPUT_GAMEPAD_A) {
             if (g_ovlKeySel >= 0 && g_ovlKeySel < g_ovlKeyN) {
@@ -7006,45 +7013,67 @@ static void OverlayTick()
         return;
     }
 
+    auto enterInputTab = [](int tab) {
+        g_ovlHubSel = tab;
+        if (tab == 0) {
+            g_ovlPage = kOvlProfiles;
+            OverlayRefreshProfRows();
+        } else if (tab == 1) {
+            g_ovlPage = kOvlLayout;
+            OverlayRefreshLayRows();
+        } else {
+            g_ovlPage = kOvlOptions;
+            OverlayRefreshOptRows();
+        }
+        g_ovlDirty = true;
+    };
+    if (g_ovlPage >= kOvlProfiles && g_ovlPage <= kOvlOptions) {
+        const int tabStep = int((pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0) -
+                            int((pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0);
+        if (tabStep) {
+            enterInputTab(ghguide::StepInputTab(g_ovlHubSel, tabStep));
+            OverlayDraw();
+            return;
+        }
+    }
+
     if (g_ovlPage == kOvlProfiles) {
         int n = (int)g_ovlProfRows.size();
         clampList(g_ovlProfSel, g_ovlProfScroll, n, kOvlFriendVis);
-        if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) {
+        if (pressed & XINPUT_GAMEPAD_DPAD_UP) {
             if (g_ovlProfSel > 0) g_ovlProfSel--;
             clampList(g_ovlProfSel, g_ovlProfScroll, n, kOvlFriendVis);
-            g_ovlLastNav = now; g_ovlDirty = true;
+            g_ovlDirty = true;
         }
-        if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate)) {
+        if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) {
             if (n && g_ovlProfSel < n - 1) g_ovlProfSel++;
             clampList(g_ovlProfSel, g_ovlProfScroll, n, kOvlFriendVis);
-            g_ovlLastNav = now; g_ovlDirty = true;
+            g_ovlDirty = true;
         }
         if (pressed & XINPUT_GAMEPAD_A) {
             GhProfileInfo list[64];
             int ln = GhInputList(list, 64);
-            if (g_ovlProfSel >= 0 && g_ovlProfSel < ln)
+            if (g_ovlProfSel == n - 1) {
+                GhInputNewFrom("builtin-mouse");
+            } else if (g_ovlProfSel >= 0 && g_ovlProfSel < ln) {
                 GhInputSelectId(list[g_ovlProfSel].id, true);
-            OverlayRefreshProfRows();
+            }
+            OverlayRefreshProfRows(true);
             g_ovlDirty = true;
         }
-        if (pressed & XINPUT_GAMEPAD_X) {
+        if (g_ovlProfSel < n - 1 && (pressed & XINPUT_GAMEPAD_X)) {
             g_pickQuery = g_ghProf.name;
             g_pickQueryChanged = false;
             PickerOskShow();
             g_ovlRename = true;
             g_ovlDirty = true;
         }
-        if (pressed & XINPUT_GAMEPAD_Y) {
+        if (g_ovlProfSel < n - 1 && (pressed & XINPUT_GAMEPAD_Y)) {
             GhInputDuplicate();
-            OverlayRefreshProfRows();
+            OverlayRefreshProfRows(true);
             g_ovlDirty = true;
         }
-        if (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) {
-            GhInputNewFrom("builtin-mouse");
-            OverlayRefreshProfRows();
-            g_ovlDirty = true;
-        }
-        if (pressed & XINPUT_GAMEPAD_BACK) {
+        if (g_ovlProfSel < n - 1 && (pressed & XINPUT_GAMEPAD_BACK)) {
             if (!GhInputIsBuiltinId(g_ghProf.id)) {
                 g_ovlDelAsk = true;
                 g_ovlDirty = true;
@@ -7059,8 +7088,8 @@ static void OverlayTick()
     }
 
     if (g_ovlPage == kOvlLayout) {
-        if (pressed & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER)) {
-            const int direction = (pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 1 : -1;
+        if (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)) {
+            const int direction = (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : -1;
             const int layers = ghcontrols::ButtonCount+1;  // unmodified + one per button
             g_ovlModifier = (g_ovlModifier+1+direction+layers)%layers-1;
             OverlayRefreshLayRows();
@@ -7068,15 +7097,15 @@ static void OverlayTick()
         }
         int n = g_ovlModifier<0 ? GH_SRC_COUNT : GH_SRC_LS;
         clampList(g_ovlLaySel, g_ovlLayScroll, n, kOvlFriendVis);
-        if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) {
+        if (pressed & XINPUT_GAMEPAD_DPAD_UP) {
             if (g_ovlLaySel > 0) g_ovlLaySel--;
             clampList(g_ovlLaySel, g_ovlLayScroll, n, kOvlFriendVis);
-            g_ovlLastNav = now; g_ovlDirty = true;
+            g_ovlDirty = true;
         }
-        if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate)) {
+        if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) {
             if (g_ovlLaySel < n - 1) g_ovlLaySel++;
             clampList(g_ovlLaySel, g_ovlLayScroll, n, kOvlFriendVis);
-            g_ovlLastNav = now; g_ovlDirty = true;
+            g_ovlDirty = true;
         }
         if (pressed & XINPUT_GAMEPAD_A) {
             OverlayOpenBind(g_ovlLaySel);
@@ -7096,36 +7125,27 @@ static void OverlayTick()
     }
 
     if (g_ovlPage == kOvlOptions) {
-        if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) {
+        if (pressed & XINPUT_GAMEPAD_DPAD_UP) {
             if (g_ovlOptSel > 0) g_ovlOptSel--;
-            g_ovlLastNav = now; g_ovlDirty = true;
+            g_ovlDirty = true;
         }
-        if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate)) {
+        if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) {
             if (g_ovlOptSel < 2) g_ovlOptSel++;
-            g_ovlLastNav = now; g_ovlDirty = true;
+            g_ovlDirty = true;
         }
-        WORD lx_hi = 0, lx_lo = 0;
-        { std::lock_guard<std::mutex> lk(g_padMutex);
-          if (g_padState.sThumbLX >  16000) lx_hi = 1;
-          if (g_padState.sThumbLX < -16000) lx_lo = 1; }
-        bool left = (pressed & XINPUT_GAMEPAD_DPAD_LEFT) || (lx_lo && navGate);
-        bool right = (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) || (lx_hi && navGate);
-        if (left || right) {
+        const bool left = (pressed & XINPUT_GAMEPAD_DPAD_LEFT) != 0;
+        const bool right = (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) != 0;
+        const bool select = (pressed & XINPUT_GAMEPAD_A) != 0;
+        if (left || right || select) {
+            const int step = left ? -1 : 1;
             if (g_ovlOptSel == 0)
-                GhInputSetSens(g_ghProf.sens + (right ? 5 : -5));
+                GhInputSetSens(g_ghProf.sens + step * 5);
             else if (g_ovlOptSel == 1)
-                GhInputSetInvert(!g_ghProf.invertY);
+                GhInputSetInvert(left ? false : right ? true : !g_ghProf.invertY);
             else
-                GhInputSetDead(g_ghProf.dead + (right ? 500 : -500));
+                GhInputSetDead(g_ghProf.dead + step * 500);
             OverlayRefreshOptRows();
-            g_ovlLastNav = now; g_ovlDirty = true;
-        }
-        if (pressed & XINPUT_GAMEPAD_A) {
-            if (g_ovlOptSel == 1) {
-                GhInputSetInvert(!g_ghProf.invertY);
-                OverlayRefreshOptRows();
-                g_ovlDirty = true;
-            }
+            g_ovlDirty = true;
         }
         if (pressed & XINPUT_GAMEPAD_B) {
             g_ovlPage = kOvlInputHub;
@@ -7136,52 +7156,21 @@ static void OverlayTick()
     }
 
     if (g_ovlPage == kOvlInputHub) {
-        bool up = (pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate);
-        bool down = (pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate);
-        bool open = (pressed & XINPUT_GAMEPAD_A) != 0;
-        bool back = (pressed & XINPUT_GAMEPAD_B) != 0;
-        if (!inputHubActive) {
-            inputHubActive = true;
-            inputHubUniversal = LuiFeatureOptIn(L"gh_universal_input.txt", "GH_UNIVERSAL_INPUT");
-            if (inputHubUniversal) {
-                const auto app = g_launcherSelectedApp;
-                inputHubBindings = GhUniversalLoadMenuBindings({
-                    app ? ghinput::AppSource::Steam : ghinput::AppSource::Local,
-                    app ? app : g_ghGameKey.load(), uint8_t(g_inputPlayer)});
-                inputHubController.Reset();
-            }
-        }
-        if (inputHubUniversal) {
-            const auto actions = inputHubController.Poll(pad, inputHubBindings, now);
-            up = (actions & ghinput::Up) != 0;
-            down = (actions & ghinput::Down) != 0;
-            back = (actions & ghinput::Back) != 0;
-            open = !back && (actions & ghinput::Open) != 0;
-        }
+        const bool up = (pressed & XINPUT_GAMEPAD_DPAD_UP) != 0;
+        const bool down = (pressed & XINPUT_GAMEPAD_DPAD_DOWN) != 0;
+        const bool open = (pressed & XINPUT_GAMEPAD_A) != 0;
+        const bool back = (pressed & XINPUT_GAMEPAD_B) != 0;
         if (showRoster && (open || back))
             g_nexiaPadAssignmentOpen.store(false, std::memory_order_relaxed);
         if (up) {
             if (g_ovlHubSel > 0) g_ovlHubSel--;
-            g_ovlLastNav = now; g_ovlDirty = true;
+            g_ovlDirty = true;
         }
         if (down) {
             if (g_ovlHubSel < 2) g_ovlHubSel++;
-            g_ovlLastNav = now; g_ovlDirty = true;
-        }
-        if (open) {
-            if (g_ovlHubSel == 0) {
-                g_ovlPage = kOvlProfiles;
-                OverlayRefreshProfRows();
-            } else if (g_ovlHubSel == 1) {
-                g_ovlPage = kOvlLayout;
-                g_ovlModifier = -1;
-                OverlayRefreshLayRows();
-            } else {
-                g_ovlPage = kOvlOptions;
-                OverlayRefreshOptRows();
-            }
             g_ovlDirty = true;
         }
+        if (open) enterInputTab(g_ovlHubSel);
         if (back) {
             g_ovlPage = kOvlMenu;
             g_ovlDirty = true;
@@ -7195,9 +7184,8 @@ static void OverlayTick()
         if (pressed & XINPUT_GAMEPAD_B) {
             g_ovlPage = kOvlMenu;
         } else {
-            const bool up = (pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate);
-            const bool down = (pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate);
-            if (up || down) g_ovlLastNav = now;
+            const bool up = (pressed & XINPUT_GAMEPAD_DPAD_UP);
+            const bool down = (pressed & XINPUT_GAMEPAD_DPAD_DOWN);
             OverlayDownloadTick(int(down) - int(up), (pressed & XINPUT_GAMEPAD_A) != 0, (pressed & XINPUT_GAMEPAD_X) != 0, false);
         }
         OverlayDraw();
@@ -7211,35 +7199,36 @@ static void OverlayTick()
     }
 #endif
 
-    // menu
-    if ((pressed & XINPUT_GAMEPAD_DPAD_UP) || (ly_hi && navGate)) {
-        if (g_ovlSel > 0) g_ovlSel--;
-        if (g_ovlSel == 2 && !g_ovlMenuHasInvite) g_ovlSel = 1;   // no friends row without Steam
-        g_ovlLastNav = now;
+    const ghguide::Menu menu(g_ovlMenuHasInvite, ghguide::HasDownloads);
+    const int vertical = int((pressed & XINPUT_GAMEPAD_DPAD_DOWN) != 0) -
+                         int((pressed & XINPUT_GAMEPAD_DPAD_UP) != 0);
+    if (vertical) {
+        g_ovlSel = std::clamp(int(g_ovlSel) + vertical, 0, menu.count - 1);
         g_ovlDirty = true;
     }
-    if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) || (ly_lo && navGate)) {
-        if (g_ovlSel < 3) g_ovlSel++;
-        if (g_ovlSel == 2 && !g_ovlMenuHasInvite) g_ovlSel = 3;
-        g_ovlLastNav = now;
-        g_ovlDirty = true;
-    }
+    const auto item = menu.rows[std::clamp(int(g_ovlSel), 0, menu.count - 1)];
     if (pressed & XINPUT_GAMEPAD_A) {
-        if (g_ovlSel == 0) {
+        if (item == ghguide::Item::Remap) {
             if (inputReady) OverlaySetRemap(!g_kmRemapOn);
-        } else if (g_ovlSel == 1) {
+        } else if (item == ghguide::Item::Input) {
             if (!inputReady) return;
             g_ovlPage = kOvlInputHub;
             g_ovlHubSel = 0;
+            g_ovlModifier = -1;
             g_ovlDirty = true;
             Diag("OVERLAY input settings");
-        } else if (g_ovlSel == 2) {
+        } else if (item == ghguide::Item::Friends) {
             g_ovlPage = kOvlFriends;
             g_ovlFriendSel = 0;
             g_ovlFriendScroll = 0;
             OverlayRefreshFriendRows();
             g_ovlDirty = true;
             Diag("OVERLAY friends");
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        } else if (item == ghguide::Item::Downloads) {
+            OverlayDownloadTick(0, false, false, true);
+            g_ovlPage = kOvlDownloads;
+#endif
         } else {
             g_ovlConfirm = true;
             g_ovlDirty = true;
@@ -7960,7 +7949,7 @@ static void OverlayOpenBind(int src)
     OverlayFocusBindKey();
 }
 
-static void OverlayRefreshProfRows()
+static void OverlayRefreshProfRows(bool focusCurrent)
 {
     GhProfileInfo list[64];
     int n = GhInputList(list, 64);
@@ -7968,6 +7957,7 @@ static void OverlayRefreshProfRows()
     for (int i = 0; i < n; ++i) {
         OvlTexRow r{};
         bool cur = (strcmp(list[i].id, g_ghProf.id) == 0);
+        if (cur && focusCurrent) g_ovlProfSel = i;
         // A bare dot and a bare "on" were two unlabelled markers in one row.
         // The rest of the launcher says "in use"; so does this.
         swprintf(r.text, 80, L"%s%s%s", list[i].name,
@@ -7977,6 +7967,11 @@ static void OverlayRefreshProfRows()
         OverlayBakeRowAny(r.text, true,  r.on);
         g_ovlProfRows.push_back(std::move(r));
     }
+    OvlTexRow create{};
+    wcscpy_s(create.text, L"Create profile");
+    OverlayBakeRowAny(create.text, false, create.off);
+    OverlayBakeRowAny(create.text, true, create.on);
+    g_ovlProfRows.push_back(std::move(create));
     if (g_ovlProfSel >= (int)g_ovlProfRows.size())
         g_ovlProfSel = g_ovlProfRows.empty() ? 0 : (int)g_ovlProfRows.size() - 1;
 }
@@ -8022,7 +8017,7 @@ static void OverlayBakePanels()
     if (!g_lui.dc || !g_gfx.d11) return;
     int ok = 0;
     g_ovlMenuHasInvite = GhSteamRuntimeProvided();
-    for (int sel = 0; sel < 4; ++sel) {
+    for (int sel = 0; sel < ghguide::Menu(g_ovlMenuHasInvite, ghguide::HasDownloads).count; ++sel) {
         for (int on = 0; on < 2; ++on) {
             if (!OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlMenu[sel][on])) continue;
             OverlayPaintMenu(sel, on != 0);
@@ -8096,18 +8091,18 @@ static void OverlayBakePanels()
     if (OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlLayoutChrome)) {
         static const GhUiHint kLay[] = {
             { GH_GLYPH_A, L"Assign" }, { GH_GLYPH_X, L"Clear" }, { GH_GLYPH_B, L"Back" },
-            { GH_GLYPH_UPDOWN, L"Scroll" },
+            { GH_GLYPH_LEFTRIGHT, L"Modifier" },
         };
-        OverlayPaintListChrome(L"Layout  ·  LB / RB changes the modifier", kLay, 4);
+        OverlayPaintListChrome(L"Layout  ·  LB / RB switches tabs", kLay, 4);
         ++ok;
     }
     if (OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlOptionsChrome)) {
         static const GhUiHint kOpt[] = {
-            { GH_GLYPH_A, L"Toggle" }, { GH_GLYPH_LEFTRIGHT, L"Adjust" }, { GH_GLYPH_B, L"Back" },
+            { GH_GLYPH_A, L"Change" }, { GH_GLYPH_LEFTRIGHT, L"Adjust" }, { GH_GLYPH_B, L"Back" },
         };
         // The sub-line used to carry "\u25C0 \u25B6 adjust" because there was no
         // footer to put it in; it is a control, so it belongs in the hints.
-        OverlayPaintListChrome(L"Options  ·  per profile", kOpt, 3);
+        OverlayPaintListChrome(L"Options  ·  LB / RB switches tabs", kOpt, 3);
         ++ok;
     }
     if (OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlBindChrome)) {
@@ -8193,7 +8188,7 @@ static void OverlayRebakeMenuIfStale()
     if (g_ovlMenuHasInvite == GhSteamRuntimeProvided()) return;
     g_ovlMenuHasInvite = GhSteamRuntimeProvided();
     int ok = 0;
-    for (int sel = 0; sel < 4; ++sel)
+    for (int sel = 0; sel < ghguide::Menu(g_ovlMenuHasInvite, ghguide::HasDownloads).count; ++sel)
         for (int on = 0; on < 2; ++on) {
             if (!OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlMenu[sel][on])) continue;
             OverlayPaintMenu(sel, on != 0);
@@ -8539,14 +8534,13 @@ static void OverlayBlit(ID3D11Resource* dst)
     else if (g_ovlPage == kOvlOptions)  src = g_lui.ovlOptionsChrome.get();
     else if (g_ovlPage == kOvlBind)     src = g_lui.ovlBindChrome.get();
     else {
-        int sel = g_ovlSel;
-        if (sel < 0) sel = 0;
-        if (sel > 3) sel = 3;
+        const ghguide::Menu menu(g_ovlMenuHasInvite, ghguide::HasDownloads);
+        const int sel = std::clamp(int(g_ovlSel), 0, menu.count - 1);
         src = g_lui.ovlMenu[sel][g_kmRemapOn ? 1 : 0].get();
         staticReveal = reveal(sel);
         idlePanel = g_lui.ovlMenu[sel == 0 ? 1 : 0][g_kmRemapOn ? 1 : 0].get();
-        focusTop = 140 + 68 * (sel == 3 && !g_ovlMenuHasInvite ? 2 : sel);
-        focusHeight = 64;
+        focusTop = menu.Top(sel);
+        focusHeight = menu.Height();
     }
     if (!src) return;
     g_gfx.d11ctx->CopySubresourceRegion(dst, 0, (UINT)px, (UINT)py, 0, src, 0, nullptr);

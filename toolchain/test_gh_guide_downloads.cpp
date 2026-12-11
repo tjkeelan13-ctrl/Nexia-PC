@@ -1,9 +1,32 @@
 #include "gh_guide_downloads.h"
+#include "gh_guide_menu.h"
 #include <cassert>
 #include <cstdio>
 
 int main()
 {
+    using ghguide::Item;
+    for (bool friends : {false, true}) {
+        for (bool downloads : {false, true}) {
+            ghguide::Menu rows(friends, downloads);
+            int i = 0;
+            assert(rows.rows[i++] == Item::Remap);
+            assert(rows.rows[i++] == Item::Input);
+            if (friends) assert(rows.rows[i++] == Item::Friends);
+            if (downloads) assert(rows.rows[i++] == Item::Downloads);
+            assert(rows.rows[i++] == Item::Quit);
+            assert(i == rows.count);
+            assert(rows.Top(rows.count - 1) + rows.Height() < 476); // footer starts at 476
+        }
+    }
+    for (int tab = 0; tab < 3; ++tab) {
+        const int previous = ghguide::StepInputTab(tab, -1);
+        const int next = ghguide::StepInputTab(tab, 1);
+        assert(previous >= 0 && next < 3 && previous != next);
+        assert(ghguide::StepInputTab(previous, 1) == tab);
+        assert(ghguide::StepInputTab(next, -1) == tab);
+    }
+
     using ghguidedl::Eligible;
     assert(Eligible(2, 1, true, true, false, true, false));
     assert(Eligible(2, 1, true, false, true, true, false));
@@ -29,5 +52,5 @@ int main()
     assert(c.selected == 0 && c.first == 0);
     c.Move(995, 100000);
     assert(c.selected == 995 && c.first == 992);
-    std::puts("In-game download eligibility, four-row scrolling and completion selection passed");
+    std::puts("Guide navigation, input tabs and download selection passed");
 }

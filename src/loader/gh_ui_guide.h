@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gh_ui.h"
+#include "gh_guide_menu.h"
 
 // Paint-only guide UI, shared by the pre-guest texture bake and the WIC preview.
 // Its fixed pixel coordinates match the texture copies in OverlayBlit.
@@ -114,12 +115,23 @@ inline void GhUiGuideMenu(int selected, bool remapOn, bool hasInvite)
 {
     GhUiGuideChrome();
     GhUiGuideSub(L"Menu + View to close");
-    constexpr float rowH = 64.f;
-    GhUiGuideRow(140.f, rowH, selected == 0, L"Controller remap", remapOn ? L"ON" : L"OFF", remapOn);
-    GhUiGuideRow(208.f, rowH, selected == 1, L"Input settings");
-    if (hasInvite) GhUiGuideRow(276.f, rowH, selected == 2, L"Invite friends");
-    GhUiGuideRow(hasInvite ? 344.f : 276.f, rowH, selected == 3,
-                 GhUiGuideNexia() ? L"Return to Nexia PC" : L"Return to " GH_PRODUCT_NAME_W);
+    ghguide::Menu menu(hasInvite, ghguide::HasDownloads);
+    for (int i = 0; i < menu.count; ++i) {
+        const auto item = menu.rows[i];
+        const wchar_t* label = L"";
+        switch (item) {
+        case ghguide::Item::Remap: label = L"Controller remap"; break;
+        case ghguide::Item::Input: label = L"Input settings"; break;
+        case ghguide::Item::Friends: label = L"Invite friends"; break;
+        case ghguide::Item::Downloads: label = L"Downloads"; break;
+        case ghguide::Item::Quit:
+            label = GhUiGuideNexia() ? L"Return to Nexia PC" : L"Return to " GH_PRODUCT_NAME_W;
+            break;
+        }
+        const bool remap = item == ghguide::Item::Remap;
+        GhUiGuideRow(float(menu.Top(i)), float(menu.Height()), selected == i, label,
+                     remap ? (remapOn ? L"ON" : L"OFF") : nullptr, remap && remapOn);
+    }
     const GhUiHint hints[] = {
         { GH_GLYPH_A, L"Select" },
 #ifdef GH_PACKAGED_STEAM_LIBRARY
@@ -155,12 +167,12 @@ inline void GhUiGuideInputHub(int selected, bool showRoster)
 inline void GhUiGuideProfilesChrome()
 {
     GhUiGuideChrome();
-    GhUiGuideSub(L"Profiles  ·  remembered per game");
+    GhUiGuideSub(L"Profiles  ·  LB / RB switches tabs");
     const GhUiHint hints[] = {
         { GH_GLYPH_A, L"Use" }, { GH_GLYPH_X, L"Rename" }, { GH_GLYPH_Y, L"Duplicate" },
-        { GH_GLYPH_LB, L"New" }, { GH_GLYPH_VIEW, L"Delete" }, { GH_GLYPH_B, L"Back" },
+        { GH_GLYPH_VIEW, L"Delete" }, { GH_GLYPH_B, L"Back" },
     };
-    GhUiGuideHints(hints, 6);
+    GhUiGuideHints(hints, int(std::size(hints)));
 }
 
 inline void GhUiGuideConfirm()

@@ -94,7 +94,7 @@ precision 1
 
 `sens` is 25 to 200, `dead` is 0 to 30000. Lines starting with `#` are comments.
 
-**Button combinations** assigns one hold modifier and an additional action to each digital button or trigger. For example, hold LB and press X to scroll up while tapping X alone still reloads. A mapped modifier's own action fires on release when tapped alone. Using it as a modifier consumes its tap. An unbound modifier is reserved for combinations. Menu + View always opens the guide. In the in-game layout editor LB and RB cycle the modifier, including the ordinary unmodified layer.
+**Button combinations** assigns one hold modifier and an additional action to each digital button or trigger. For example, hold LB and press X to scroll up while tapping X alone still reloads. A mapped modifier's own action fires on release when tapped alone. Using it as a modifier consumes its tap. An unbound modifier is reserved for combinations. Menu + View always opens the guide. In the in-game layout editor, move left or right to cycle the modifier, including the ordinary unmodified layer. LB and RB switch between the three input settings tabs.
 
 **Stick and menu settings** separates the left-stick movement threshold from the right-stick look threshold. Older custom layouts continue using their saved single deadzone unless you set a separate look value. The Half-Life and Garry’s Mod presets use roughly 24% for walking and 9% for aiming. Digital walking waits for a centred stick after launch, reconnect, guide use or a live binding change. A lower release threshold keeps small fluctuations from toggling a direction.
 
@@ -116,8 +116,9 @@ Developer knobs touching input (`gh_pad_poll_ms.txt`, `gh_pad_ui_poll.txt`) are 
 
 ## Experimental Universal Input Engine
 
-Set `LocalState\gh_universal_input.txt` to `1` and restart the app to try semantic
-controller navigation on the in-game overlay’s **Input settings** hub. The D-pad
+The in-game guide uses the shared menu controls on every panel. Set
+`LocalState\gh_universal_input.txt` to `1` and restart to enable per-player
+alternate buttons on the **Input settings** hub. The D-pad
 and left stick move focus without a virtual mouse. A opens the selected item
 and B goes back. The hub ignores input held on entry or reconnection until it
 is released, and repeats directions after a short hold.
@@ -140,8 +141,8 @@ the hub in this pilot.
 
 All three settings are optional. The alternate buttons can be X or Y and must
 be distinct. A and B remain available. An absent or invalid profile uses
-stock bindings. Other menu pages and guest input continue to use the existing
-Greenhouse paths. Host coverage is available via
+stock bindings. The hub alone reads these alternate bindings. Guest controls continue to follow
+the selected game profile. Host coverage is available via
 `toolchain/test_gh_universal_input.sh`. Xbox validation is pending.
 
 ## Experimental controller assignment

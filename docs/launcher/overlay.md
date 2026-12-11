@@ -7,7 +7,7 @@ Note on names: `src/loader/gh_ovl.h` is not this overlay. It is a file overlay t
 
 ## Install a game while playing
 
-In the experimental Steam build, press **Menu + View**, then **X Downloads**.
+In the experimental Steam build, press **Menu + View**, highlight **Downloads** and press **A**. **X** opens Downloads directly.
 Select another owned title and press **A** to install or resume it. **B** returns
 to the guide and **B** again returns to gameplay. The worker continues while
 Nexia PC stays active. Up to two games download at once. Additional games
@@ -25,7 +25,7 @@ It also opens itself in two cases: when an invite arrives (the incoming-invite p
 
 | Panel | Contents |
 |---|---|
-| Menu (`kOvlMenu`) | Controller remap on/off, Input settings, Invite friends (only when the Steam runtime is provided to this game), return to the launcher |
+| Menu (`kOvlMenu`) | Controller remap on/off, Input settings, Invite friends (only when the Steam runtime is provided to this game), Downloads in the Steam build, return to the launcher |
 | Input hub (`kOvlInputHub`) | Profiles, Layout, Options |
 | Profiles (`kOvlProfiles`) | Choose, create, duplicate, rename, delete a pad-to-keyboard profile |
 | Layout (`kOvlLayout`), Bind (`kOvlBind`) | Bind each control to a key or mouse action, using a d-pad on-screen keyboard |
@@ -36,7 +36,7 @@ It also opens itself in two cases: when an invite arrives (the incoming-invite p
 
 Profiles are described in [input.md](input.md). Invites and the friends list come from the Steam add-on; see [../steam/README.md](../steam/README.md).
 
-Navigation is d-pad or left stick with a 160 ms gate, A to select, B to go back. `OverlayTick` runs on the UI pump and handles all of it.
+The D-pad and left stick move one selection at a time. Held directions repeat. **A** selects and **B** goes back one level. In Input settings, **LB** and **RB** switch between Profiles, Layout, and Options. On Layout, left and right change the button-combination modifier. On Profiles, select **Create profile** to add a profile. Buttons held through a page change or controller reconnection must be released before they can activate an item. Back takes priority when pressed with A.
 
 ## How it is drawn
 
