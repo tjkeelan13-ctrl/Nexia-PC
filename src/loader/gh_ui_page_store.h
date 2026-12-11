@@ -158,7 +158,7 @@ inline void GhUiPageStoreProduct(const GhStoreProductVM& vm) {
     Fill(right,Color(GH_ROLE_PANEL_ALT));
     right=GhUiInset(right,pad,pad);
     if (!vm.card.price.empty()) Text(vm.card.price.c_str(),Type::Feature,GhUiCutTop(right,65.f*fs),Color(GH_ROLE_TEXT));
-    const wchar_t* actions[]={L"Open Steam on Xbox",L"Show Steam QR code",vm.confirmed ? L"Open in library" : L"Check my library"};
+    const wchar_t* actions[]={L"Open Steam on Xbox",L"Show Steam QR code",vm.confirmed ? L"Open in library" : L"Check ownership"};
     for (int i=0;i<3;++i) {
         auto button=GhUiCutTop(right,(std::min)(67.f*fs,GhUiH(area)*.15f));
         const bool focus=vm.selected==i;

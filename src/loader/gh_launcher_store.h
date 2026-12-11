@@ -86,8 +86,9 @@ static uint32_t LuiSteamCatalogProduct(const GhStoreCard& card) {
             vm.status.clear();
             if (showLicense) vm.status=LuiStoreOwnershipMessage(ownership.Poll());
             else if (link.Result()==Status::Opening) vm.status=L"Opening the Steam page on Xbox…";
-            else if (link.Result()==Status::Opened) vm.status=L"Steam opened in the browser. After checkout, choose Check my library.";
+            else if (link.Result()==Status::Opened) vm.status=L"Steam opened in the browser. After checkout, choose Check ownership.";
             else if (link.Result()==Status::Unavailable) vm.status=L"The Xbox browser couldn’t open Steam. Choose Show Steam QR code to continue on another device.";
+            ghart::BeginFrame();
             g_lui.dc->BeginDraw(); GhUiPageStoreProduct(vm); g_lui.dc->EndDraw();
         }
         LuiPresent(); Sleep(16);
@@ -226,6 +227,7 @@ static uint32_t LuiOpenSteamStore(bool resume = false) {
             input.Reset();
         }
         vm.category=cursor.category; vm.selected=cursor.selected; vm.rail=cursor.rail; vm.query=place.term;
+        ghart::BeginFrame();
         g_lui.dc->BeginDraw(); GhUiPageStore(vm); g_lui.dc->EndDraw();
         LuiPresent(); Sleep(16);
     }
