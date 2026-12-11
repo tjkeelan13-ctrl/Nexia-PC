@@ -386,8 +386,8 @@ static void checkGameLoginWait() {
 
 static void checkSavedLoginResults() {
     CheckCachedGameBridge();
-    for (int transient : {0, 2, 3, 10, 84}) assert(!ghdl::saved_login_needs_qr(transient));
-    for (int rejected : {5, 26, 27}) assert(ghdl::saved_login_needs_qr(rejected));
+    for (int transient : {0, 2, 3, 6, 10, 15, 34, 63, 71, 84, 131}) assert(!ghdl::saved_login_needs_qr(transient));
+    for (int rejected : {5, 26, 27, 77, 126}) assert(ghdl::saved_login_needs_qr(rejected));
 }
 
 #if defined(_WIN32)
@@ -494,7 +494,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(contents(legacy).empty());
     api.enumerate(nullptr, [](void*, const GhAddonRow*) { assert(false); }); // former account's rows cannot leak
     assert(DeleteFileW(synthetic.c_str()));
-    assert(api.refreshLibrary() == -2); // network-free when signed out
+    assert(api.refreshLibrary() == -3); // missing working credential is not a Steam rejection
     if (api.shutdown) api.shutdown();
     assert(FreeLibrary(dll));
     // The signed-out background refresh did not create any account files.
