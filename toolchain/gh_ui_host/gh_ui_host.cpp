@@ -1178,6 +1178,11 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
                                L"trace the vanished expedition and decide which routes to open for the next ship.";
             game.meta = L"Exploration  ·  Single-player";
             game.confirmed = page == "store-owned";
+            if (game.confirmed) {
+                game.selected = 2;
+                game.compatibility = L"Xbox compatibility unknown";
+                game.status = L"This game is in your Steam library.";
+            }
             GhUiPageStoreProduct(game);
             return true;
         }
