@@ -106,7 +106,10 @@ struct Movement {
         dead=std::clamp(dead,0,30000);
         const int release=dead*3/4;
         if (!neutralSeen) {
-            neutralSeen=x>=-release && x<=release && y>=-release && y<=release;
+            // Even with a zero custom deadzone, a resting stick can report a
+            // small offset. Use this tolerance only when arming movement.
+            const int neutral = (std::max)(release, 750);
+            neutralSeen=x>=-neutral && x<=neutral && y>=-neutral && y<=neutral;
             return 0;
         }
         const int strength[]{y,-y,-x,x};

@@ -41,6 +41,10 @@ int main()
     stick={};
     for (int tick=0;tick<20;++tick) assert(!stick.Poll(11000,0,8000)); // reconnect or new layout
     assert(!stick.Poll(0,0,8000));
+    Movement noDeadzone;
+    assert(!noDeadzone.Poll(15000,0,0));
+    assert(!noDeadzone.Poll(-200,175,0));
+    assert(noDeadzone.Poll(1,0,0)==(1u<<Right));
     ghcontrols::StickPointer look;
     int distance=0;
     for (int i=0;i<100;++i) {

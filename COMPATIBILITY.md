@@ -91,6 +91,8 @@ A private report from Nexia PC 0.1.2.28 reached a frame and then recorded an int
 
 The December 11 Series X report names Half-Life as the reference for how aiming should feel. In other games, the player described uneven camera motion, particularly when moving in the opposite direction to the camera turn. The report did not identify the affected game or its active player profile.
 
+A Windows host replay held both sticks for one second. Before the change, the Half-Life 2, Portal and generic WASD presets dropped the smaller axis of a diagonal look and turned four times farther at 120 input samples per second than at 30. The revised presets reproduced Half-Life’s movements sample by sample with the left stick centred, strafing in the same direction or strafing in the opposite direction. These sample rates measure input processing. The Xbox comparison inside the games remains open.
+
 For a console comparison, start in gameplay facing a fixed landmark. Hold the right stick at a steady, shallow angle. Move the left stick left, release it, then move it right while keeping the right stick steady. Repeat with the right stick pointing the other way. Watch for a change in turn direction, pauses or jumps when the strafe changes. Record the game and layout if it happens. Each game can set its own sensitivity and field of view.
 
 ## Hardware baseline test #003
