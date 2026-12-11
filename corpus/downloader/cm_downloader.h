@@ -714,14 +714,11 @@ struct CmClient {
         return true;
     }
 
-    bool connect_and_secure() {
-        if (secured && s!=INVALID_SOCKET) return true;
-        if (cancelled()) return false;
-        WSADATA wsa{};
-        if (WSAStartup(MAKEWORD(2,2),&wsa)!=0) return false;
-        winsockStarted=true;
+    // Winsock is active for this call. Only a completed encrypted channel
+    // remains open, so the next candidate always starts with a fresh socket.
+    bool try_channels(const std::vector<CmEndpoint>& candidates) {
         unsigned attempt=0;
-        const bool ok=TryCmEndpoints(ReadCmDirectory(),[&](const CmEndpoint& endpoint) {
+        return TryCmEndpoints(candidates,[&](const CmEndpoint& endpoint) {
             ++attempt;
             s=connect_cm(endpoint,GetTickCount64()+4000);
             if (s==INVALID_SOCKET) {
@@ -734,6 +731,15 @@ struct CmClient {
             s=INVALID_SOCKET;
             return false;
         },cancelled);
+    }
+
+    bool connect_and_secure() {
+        if (secured && s!=INVALID_SOCKET) return true;
+        if (cancelled()) return false;
+        WSADATA wsa{};
+        if (WSAStartup(MAKEWORD(2,2),&wsa)!=0) return false;
+        winsockStarted=true;
+        const bool ok=try_channels(ReadCmDirectory());
         if (!ok) { WSACleanup(); winsockStarted=false; }
         return ok;
     }

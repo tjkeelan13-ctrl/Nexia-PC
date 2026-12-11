@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the Windows downloader against four synthetic encrypted chunks on loopback."""
+"""Exercise Steam connection failover and synthetic encrypted downloads on loopback."""
 
 import argparse
 from collections import Counter
@@ -27,6 +27,15 @@ def build_msvc(work, archive):
         tar.extractall(work, filter="data")
     zlib = work / "zlib-1.3.1"
     vendor = ROOT / "corpus/downloader/vendor"
+    # Run against the native Windows cryptographic provider and Winsock using
+    # the same CM client and pinned zlib CRC as the staged add-on.
+    channel = work / "cm-channel.exe"
+    subprocess.run([
+        "cl.exe", "/nologo", "/O1", "/EHsc", "/MT", "/utf-8", "/std:c++20",
+        f"/I{ROOT / 'corpus/downloader'}", f"/I{zlib}",
+        ROOT / "toolchain/test_gh_steam_cm_channel.cpp", zlib / "crc32.c", f"/Fe:{channel}",
+    ], check=True, cwd=work)
+    subprocess.run([channel], cwd=work, check=True, timeout=35)
     exe = work / "transfer.exe"
     subprocess.run([
         "cl.exe", "/nologo", "/O1", "/EHsc", "/MT", "/utf-8", "/std:c++20",
