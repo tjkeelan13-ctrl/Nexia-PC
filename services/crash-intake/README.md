@@ -22,6 +22,22 @@ Reports live in the Nexia PC crash intake Site's `DB` binding, table `reports`. 
 
 Run `node --test services/crash-intake/test.mjs` from the repository root with Node 18+ and Python 3 to check submission, access controls, storage bounds and expiry. The expiration job requires no repository checkout or secret and accepts only HTTP 204. [Cleanup workflow](https://github.com/tjkeelan13-ctrl/Nexia-PC/actions/workflows/nexia-expire-crash-reports.yml)
 
+## Discord Lab reports
+
+Browser Lab 0.1.7.1 kept its latest startup checkpoint in its own local settings. That build had no report sender. New clients can send a short sequence of observations when the player chooses to share it.
+
+`POST /v1/discord-lab` requires `Content-Type: application/json` and a fresh, random, lowercase UUIDv4 in `X-Nexia-Report-ID`. The body contains exactly `schema` (`nexia.discord-lab/1`), `packageVersion` (canonical four-part version), and `events` (1–12 observations in recorded order). Every observation contains exactly three strings.
+
+| Field | Accepted values |
+| --- | --- |
+| `surface` | `unknown`, `discord`, `headset`, `video` |
+| `stage` | `layout`, `runtime`, `configure`, `navigate`, `discord_controls`, `discord_recovery`, `clear_data`, `ready`, `page_options`, `page_pointer`, `microphone`, `screen_picker`, `screen_preview`, `native_headset`, `capture_support`, `page_paint`, `page_script`, `page_network`, `page_document` |
+| `outcome` | `started`, `failed`, `timed_out`, `cancelled`, `completed`, `unsupported`, `denied`, `unavailable`, `empty`, `no_frame` |
+
+The body limit is 1,024 bytes. The service rejects free text, identifiers, URLs, DOM contents, error strings and media. HTTP 201 confirms storage and HTTP 200 confirms an identical retry. Both echo the submitted ID in `X-Nexia-Receipt`. HTTP 409 indicates conflicting reuse. HTTP 429 indicates the table has reached its independent 2,048-report limit.
+
+Owner-side reads use the private `discord_lab_reports` table and `received_at > unixepoch() - 259200` for unexpired reports. The public route supports writes only. The existing hourly cleanup and valid submissions remove reports at 72 hours. Retries preserve the original receipt time. Setting the optional string binding `NEXIA_DISCORD_LAB_INTAKE=0` closes submissions while cleanup continues. [Lab table migration](drizzle/0003_discord_lab_reports.sql)
+
 ## Temporary memory experiment inbox
 
 The experimental launcher can share the saved outcome of its 128 MiB or 6 GiB synthetic memory test. The same write-only origin accepts `POST /v1/memory-experiments`. Each request needs a random UUIDv4 in `X-Nexia-Report-ID` and a canonical four-part version in `X-Nexia-Package-Version`. The version identifies the client that first recorded the result in the local delivery journal. An older local result can therefore carry a newer submitting build. A retry reuses both headers. An identical retry returns 200 and the original receipt without changing the first-received time. The first write returns 201. Conflicting reuse returns 409. Both successful responses return `X-Nexia-Receipt`.

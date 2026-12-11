@@ -249,11 +249,48 @@ export function validMemoryExperiment(r) {
 async function storeMemoryExperiment(db, now, r, id, version) {
   if (!validReceiptId(id) || !validVersion(version) || !validMemoryExperiment(r)) return response(400);
   const values = [version, r.status, ...metricNames.map(k => r[k])];
+  return storeDiagnostic(db, now, id, values, pruneExperiments, insertExperiment,
+    'SELECT content_hash FROM memory_experiments WHERE receipt = ?');
+}
+
+// The browser lab has its own retention/capacity and accepts only these enums.
+const labSurfaces = new Set(['unknown', 'discord', 'headset', 'video']);
+const labStages = new Set(['layout', 'runtime', 'configure', 'navigate', 'discord_controls', 'discord_recovery',
+  'clear_data', 'ready', 'page_options', 'page_pointer', 'microphone', 'screen_picker', 'screen_preview',
+  'native_headset', 'capture_support', 'page_paint', 'page_script', 'page_network', 'page_document']);
+const labOutcomes = new Set(['started', 'failed', 'timed_out', 'cancelled', 'completed', 'unsupported',
+  'denied', 'unavailable', 'empty', 'no_frame']);
+const pruneLab = 'DELETE FROM discord_lab_reports WHERE received_at <= ?';
+const insertLab = `INSERT INTO discord_lab_reports (receipt,received_at,package_version,events,content_hash)
+  SELECT ?,?,?,?,? WHERE (SELECT count(*) FROM discord_lab_reports) < 2048
+  ON CONFLICT(receipt) DO NOTHING`;
+
+function exactKeys(data, keys) {
+  return data !== null && typeof data === 'object' && !Array.isArray(data) &&
+    Object.keys(data).length === keys.length && keys.every(key => Object.hasOwn(data, key));
+}
+
+async function storeDiscordLab(db, now, r, id) {
+  if (!validReceiptId(id) || !exactKeys(r, ['schema', 'packageVersion', 'events']) ||
+      r.schema !== 'nexia.discord-lab/1' || !validVersion(r.packageVersion) ||
+      !Array.isArray(r.events) || r.events.length < 1 || r.events.length > 12) return response(400);
+  const events = [];
+  for (const event of r.events) {
+    if (!exactKeys(event, ['surface', 'stage', 'outcome']) || !labSurfaces.has(event.surface) ||
+        !labStages.has(event.stage) || !labOutcomes.has(event.outcome)) return response(400);
+    // Normalize key order for idempotent retries. Keep the original event sequence.
+    events.push({surface:event.surface, stage:event.stage, outcome:event.outcome});
+  }
+  return storeDiagnostic(db, now, id, [r.packageVersion, JSON.stringify(events)], pruneLab, insertLab,
+    'SELECT content_hash FROM discord_lab_reports WHERE receipt = ?');
+}
+
+async function storeDiagnostic(db, now, id, values, prune, insert, lookup) {
   const hash = await sha256(JSON.stringify(values));
   const [, inserted, found] = await db.batch([
-    db.prepare(pruneExperiments).bind(now - retentionSeconds),
-    db.prepare(insertExperiment).bind(id, now, ...values, hash),
-    db.prepare('SELECT content_hash FROM memory_experiments WHERE receipt = ?').bind(id)
+    db.prepare(prune).bind(now - retentionSeconds),
+    db.prepare(insert).bind(id, now, ...values, hash),
+    db.prepare(lookup).bind(id)
   ]);
   if (inserted.meta.changes === 1) return response(201, id);
   if (!found.results?.length) return response(429);
@@ -264,18 +301,21 @@ export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
     const experiment = path === '/v1/memory-experiments';
+    const lab = path === '/v1/discord-lab';
     if (experiment && env.NEXIA_MEMORY_EXPERIMENT_INTAKE !== '1') return response(404);
-    if (!experiment && !['/v1/crashes', '/v1/checkpoints', '/v1/expire'].includes(path)) return response(404);
+    if (lab && env.NEXIA_DISCORD_LAB_INTAKE === '0') return response(404);
+    if (!lab && !experiment && !['/v1/crashes', '/v1/checkpoints', '/v1/expire'].includes(path)) return response(404);
     if (request.method !== 'POST') return response(405);
     const now = Math.floor(Date.now() / 1000);
     try {
       if (path === '/v1/expire') {
-        await env.DB.batch([pruneSql, pruneCheckpoints, pruneExperiments].map(sql => env.DB.prepare(sql).bind(now - retentionSeconds)));
+        await env.DB.batch([pruneSql, pruneCheckpoints, pruneExperiments, pruneLab].map(sql => env.DB.prepare(sql).bind(now - retentionSeconds)));
         return response(204);
       }
       if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return response(415);
       if (Number(request.headers.get('Content-Length')) > maxBodyBytes) return response(413);
       const r = await parseBody(request);
+      if (lab) return await storeDiscordLab(env.DB, now, r, request.headers.get('X-Nexia-Report-ID'));
       if (experiment) return await storeMemoryExperiment(env.DB, now, r,
         request.headers.get('X-Nexia-Report-ID'), request.headers.get('X-Nexia-Package-Version'));
       return path === '/v1/checkpoints' ? await storeCheckpoint(env.DB, now, r)
