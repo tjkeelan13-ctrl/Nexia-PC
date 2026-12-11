@@ -61,7 +61,7 @@ Rates use decimal units and a rolling window of about two seconds. The screen sh
 
 ### Background transfers
 
-The packaged Steam provider runs up to two game installs or resumes concurrently while Nexia is active. Additional requests wait in order, up to 16 running and queued games combined. On a waiting game’s transfer page or in the in-game Downloads guide, press **Y** for **Download this next**. It starts when a running transfer frees a slot. Each game has its own progress, destination and stop action. Open the game from Installed to inspect its transfer. Press **X** to stop only that game. The downloading game stays locked against play, verify and uninstall until its worker has finished.
+The packaged Steam provider runs up to two game installs or resumes concurrently while Nexia is active. Additional requests wait in order, up to 16 running and queued games combined. On a waiting game’s transfer page or in the in-game Downloads guide, press **Y** for **Download this next**. The row shows **Up next** and starts when a running transfer frees a slot. Nexia saves the order for pending transfers on the same account across restarts. Each game has its own progress, destination and stop action. Open the game from Installed to inspect its transfer. Press **X** to stop only that game. The downloading game stays locked against play, verify and uninstall until its worker has finished.
 
 Steam metadata sign-ins take turns while obtaining the manifests and keys. Starting an installed Steam game can briefly wait for that step. Each download closes its metadata session before independent CDN reads and disk writes continue. Space checks allow for data the other job still needs to write to the same drive.
 
