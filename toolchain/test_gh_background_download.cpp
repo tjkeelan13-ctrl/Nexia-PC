@@ -37,8 +37,61 @@ static void testSteamSessions() {
     assert(second.get());
 }
 
+static void testDownloadNext() {
+    BackgroundDownload<int> queue;
+    std::promise<void> release[7], started[7];
+    for (unsigned app = 1; app <= 6; ++app) {
+        assert(queue.Start(app, false, 0, [&, app](auto&) {
+            started[app].set_value();
+            return release[app].get_future().wait_for(5s) == std::future_status::ready;
+        }));
+    }
+    auto waitForStart = [&](unsigned app) {
+        assert(started[app].get_future().wait_for(5s) == std::future_status::ready);
+    };
+    waitForStart(1);
+    waitForStart(2);
+    assert(queue.WaitingPosition(1) == 0 && queue.WaitingPosition(99) == 0);
+    assert(queue.WaitingPosition(3) == 1 && queue.WaitingPosition(6) == 4);
+    queue.Cancel(5);
+    assert(queue.WaitingPosition(5) == 0);
+    const auto revision = queue.Revision();
+    for (unsigned app : {1, 2, 3, 5, 99}) assert(!queue.DownloadNext(app));
+    assert(queue.Revision() == revision);
+    assert(queue.DownloadNext(6) && queue.Revision() == revision + 1);
+    assert(queue.WaitingPosition(6) == 1 && queue.WaitingPosition(3) == 2 && queue.WaitingPosition(4) == 3);
+    assert(!queue.DownloadNext(6));
+    for (unsigned app : {1, 2}) assert(queue.Find(app)->Status() == Result::Running && !queue.Find(app)->stop);
+    release[1].set_value();
+    waitForStart(6);
+    assert(!queue.DownloadNext(1) && !queue.DownloadNext(6));
+    assert(queue.WaitingPosition(6) == 0 && queue.WaitingPosition(3) == 1);
+    release[6].set_value();
+    waitForStart(3);
+    release[3].set_value();
+    waitForStart(4);
+    release[4].set_value();
+    release[2].set_value();
+    for (unsigned app : {1, 2, 3, 4, 6}) waitFor(queue.Find(app), Result::Installed);
+    assert(queue.Find(5)->Status() == Result::Stopped);
+}
+
+static void testSavedOrder() {
+    const auto order = ParseOrder("42 18446744073709551615\n37 1234567890\n");
+    assert(order.size() == 2 && order[0].app == 42 && order[0].written == UINT64_MAX);
+    assert(order[1].app == 37 && order[1].written == 1234567890);
+    for (const auto* invalid : {"", "0 12\n", "2 0\n", "2 33", "2 33 trailing\n", "2 3\n2 4\n",
+                                "4294967296 4\n", "2 18446744073709551616\n", "2 -1\n"})
+        assert(ParseOrder(invalid).empty());
+    std::string full;
+    for (unsigned app = 1; app <= MaxPending; ++app) full += std::to_string(app) + " 4\n";
+    assert(ParseOrder(full).size() == MaxPending && ParseOrder(full + "99 5\n").empty());
+}
+
 int main() {
     testSteamSessions();
+    testDownloadNext();
+    testSavedOrder();
     const std::string hash(64, 'a');
     std::string_view account;
     uint32_t app;

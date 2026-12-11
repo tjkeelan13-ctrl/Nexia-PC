@@ -154,7 +154,7 @@ inline void GhUiGuideGameControlsChrome()
 
 inline constexpr wchar_t kGuideDownloadsSub[] = L"Downloads  ·  owned games";
 inline const GhUiHint kGuideDownloadHints[] = {
-    { GH_GLYPH_A, L"Install" }, { GH_GLYPH_X, L"Stop" }, { GH_GLYPH_UPDOWN, L"Scroll" }, { GH_GLYPH_B, L"Back" },
+    { GH_GLYPH_A, L"Install" }, { GH_GLYPH_Y, L"Download this next" }, { GH_GLYPH_X, L"Stop" }, { GH_GLYPH_B, L"Back" },
 };
 
 inline void GhUiGuideInputHub(int selected, bool showRoster)

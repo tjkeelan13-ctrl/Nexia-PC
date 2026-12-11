@@ -27,6 +27,31 @@ inline bool ParseTicket(std::string_view text, std::string_view& account, uint32
     return parsed.ec == std::errc{} && parsed.ptr == end && app != 0;
 }
 
+// A saved order matches one generation of each ticket. A later install of the
+// same game must take its ordinary FIFO position.
+struct TicketId {
+    uint32_t app;
+    uint64_t written;
+};
+
+inline constexpr size_t MaxPending = 16;
+inline std::vector<TicketId> ParseOrder(std::string_view text) {
+    std::vector<TicketId> rows;
+    while (!text.empty()) {
+        if (rows.size() == MaxPending) return {};
+        TicketId ticket{};
+        const char* end = text.data() + text.size();
+        const auto app = std::from_chars(text.data(), end, ticket.app);
+        if (app.ec != std::errc{} || !ticket.app || app.ptr == end || *app.ptr != ' ') return {};
+        const auto stamp = std::from_chars(app.ptr + 1, end, ticket.written);
+        if (stamp.ec != std::errc{} || !ticket.written || stamp.ptr == end || *stamp.ptr != '\n') return {};
+        if (std::any_of(rows.begin(), rows.end(), [&](TicketId row) { return row.app == ticket.app; })) return {};
+        rows.push_back(ticket);
+        text.remove_prefix(stamp.ptr + 1 - text.data());
+    }
+    return rows;
+}
+
 // Hold a Steam CM lease until the account-specific metadata or login finishes.
 // UI callers can present frames and handle B. Workers can cancel without a socket.
 template<class Wait>
@@ -116,7 +141,7 @@ template<class Progress> class BackgroundDownload {
     }
 public:
     static constexpr unsigned MaxRunning = 2;
-    static constexpr size_t MaxPending = 16;
+    static constexpr size_t MaxPending = ghdownload::MaxPending;
     std::vector<std::shared_ptr<Transfer>> Snapshot() const {
         std::lock_guard lock(state->mutex);
         std::vector<std::shared_ptr<Transfer>> result;
@@ -145,6 +170,28 @@ public:
         std::lock_guard lock(state->mutex);
         return size_t(std::count_if(state->entries.begin(), state->entries.end(),
             [](const auto& e) { return e.job->Running(); })) >= MaxPending;
+    }
+    unsigned WaitingPosition(uint32_t app) const {
+        std::lock_guard lock(state->mutex);
+        unsigned position = 0;
+        for (const auto& e : state->entries) {
+            if (!e.acquire) continue;
+            ++position;
+            if (e.job->app == app) return position;
+        }
+        return 0;
+    }
+    bool DownloadNext(uint32_t app) {
+        std::lock_guard lock(state->mutex);
+        auto& entries = state->entries;
+        auto first = std::find_if(entries.begin(), entries.end(), [](const Entry& e) { return bool(e.acquire); });
+        auto selected = std::find_if(first, entries.end(), [app](const Entry& e) {
+            return e.acquire && e.job->app == app;
+        });
+        if (selected == entries.end() || selected == first) return false;
+        std::rotate(first, selected, selected + 1);
+        ++state->revision;
+        return true;
     }
     void Cancel(uint32_t app) {
         std::lock_guard lock(state->mutex);

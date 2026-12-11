@@ -2763,39 +2763,82 @@ static std::wstring LuiTransferTicketPath(uint32_t app)
 struct LuiSavedTransfer {
     std::wstring path;
     ULONGLONG created;
+    size_t priority;
 };
+
+static std::wstring LuiTransferOrderPath() { return std::wstring(kLocalState) + L"nexia_download_order.txt"; }
+
+static uint64_t LuiFileTime(FILETIME stamp)
+{
+    return (uint64_t(stamp.dwHighDateTime) << 32) | stamp.dwLowDateTime;
+}
+
+// Launcher and guide actions update the same tickets and queue. Workers can
+// transfer data and finish while the UI saves a new order.
+static std::mutex g_luiTransferRequests;
+static void LuiDownloadNext(uint32_t app)
+{
+    std::lock_guard lock(g_luiTransferRequests);
+    if (!g_luiTransfer.DownloadNext(app)) return;
+    std::string order;
+    for (const auto& job : g_luiTransfer.Snapshot()) {
+        if (!job->Running() || job->stop || job->signedOut) continue;
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        if (GetFileAttributesExW(LuiTransferTicketPath(job->app).c_str(), GetFileExInfoStandard, &data))
+            order += std::to_string(job->app) + " " + std::to_string(LuiFileTime(data.ftLastWriteTime)) + "\n";
+    }
+    if (!ghrepo::WriteFileAtomic(LuiTransferOrderPath(), order))
+        Diag("DOWNLOAD could not save queue order");
+}
+
+static std::wstring LuiWaitingLabel(unsigned position)
+{
+    if (position == 1) return L"Up next";
+    if (position > 1) return L"Queue position " + std::to_wstring(position);
+    return L"Queued";
+}
 
 // Read each job independently. A failed write to one ticket leaves every other job intact.
 static std::vector<LuiSavedTransfer> LuiTransferTickets()
 {
     std::vector<LuiSavedTransfer> rows;
     const std::wstring base(kLocalState);
+    std::string text;
+    (void)ghmods::ReadAll(LuiTransferOrderPath(), text, 1024);
+    const auto order = ghdownload::ParseOrder(text);
+    std::vector<std::pair<std::wstring, uint64_t>> ranked;
+    for (auto ticket : order) ranked.emplace_back(LuiTransferTicketPath(ticket.app), ticket.written);
     const auto legacy = base + L"nexia_transfer.pending";
-    if (GetFileAttributesW(legacy.c_str()) != INVALID_FILE_ATTRIBUTES) rows.push_back({legacy, 0});
+    if (GetFileAttributesW(legacy.c_str()) != INVALID_FILE_ATTRIBUTES) rows.push_back({legacy, 0, ranked.size()});
     WIN32_FIND_DATAW data{};
     HANDLE find = FindFirstFileW((base + L"nexia_transfer_*.pending").c_str(), &data);
     if (find != INVALID_HANDLE_VALUE) {
         do {
-            if (!(data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
-                rows.push_back({base + data.cFileName,
-                    (uint64_t(data.ftCreationTime.dwHighDateTime) << 32) | data.ftCreationTime.dwLowDateTime});
+            if (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+            auto path = base + data.cFileName;
+            const auto found = std::find(ranked.begin(), ranked.end(), std::make_pair(path, LuiFileTime(data.ftLastWriteTime)));
+            rows.push_back({std::move(path), LuiFileTime(data.ftCreationTime), static_cast<size_t>(found - ranked.begin())});
         } while (FindNextFileW(find, &data));
         FindClose(find);
     }
     std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+        if (a.priority != b.priority) return a.priority < b.priority;
         return a.created != b.created ? a.created < b.created : a.path < b.path;
     });
     return rows;
 }
 static void LuiCancelTransfer(uint32_t app)
 {
+    std::lock_guard lock(g_luiTransferRequests);
     DeleteFileW(LuiTransferTicketPath(app).c_str());
     g_luiTransfer.Cancel(app);
 }
 
 enum class LuiStartDl { Unsupported, Busy, Full, Failed, Started };
-static LuiStartDl LuiStartTransfer(LauncherItem it, LuiAcquireMode mode, const std::string& previousAccount = {})
+static LuiStartDl LuiStartTransfer(LauncherItem it, LuiAcquireMode mode, const std::string& previousAccount = {},
+                                   bool reuseTicket = false)
 {
+    std::lock_guard lock(g_luiTransferRequests);
     if (g_luiTransfer.Active(it.app)) return LuiStartDl::Busy;
     if (g_luiTransfer.Full()) return LuiStartDl::Full;
     std::string account;
@@ -2809,12 +2852,13 @@ static LuiStartDl LuiStartTransfer(LauncherItem it, LuiAcquireMode mode, const s
     initial.steamAcquire = true;
     const bool fast = LuiSteamFastDownloadsSetting();
     const std::wstring ticket = LuiTransferTicketPath(it.app);
-    const std::wstring tmp = ticket + L".tmp";
-    if (!ghmods::WriteAll(tmp, account + "\n" + std::to_string(it.app) + (initial.verify ? "\nverify" : "")) ||
-        !MoveFileExW(tmp.c_str(), ticket.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(tmp.c_str());
-        return LuiStartDl::Failed;
-    }
+    // A recovered ticket retains the write time used to identify this install
+    // in the player's saved queue order, even across another restart.
+    const auto request = account + "\n" + std::to_string(it.app) + (initial.verify ? "\nverify" : "");
+    if (reuseTicket) {
+        std::string current;
+        if (!ghmods::ReadAll(ticket, current, 128) || current != request) return LuiStartDl::Failed;
+    } else if (!ghrepo::WriteFileAtomic(ticket, request)) return LuiStartDl::Failed;
     const uint32_t app = it.app; // evaluated before moving the row into the worker
     const auto retryAfterLogin = std::make_shared<std::atomic<bool>>(false);
     const bool started = g_luiTransfer.Start(app, fast, std::move(initial),
@@ -2866,7 +2910,7 @@ static LuiStartDl LuiStartTransfer(LauncherItem it, LuiAcquireMode mode, const s
                 g_webLibDirty.store(true);
             } else DeleteFileW(ticket.c_str());
         });
-    if (!started) DeleteFileW(ticket.c_str());
+    if (!started && !reuseTicket) DeleteFileW(ticket.c_str());
     return started ? LuiStartDl::Started : LuiStartDl::Failed;
 }
 
@@ -3150,7 +3194,7 @@ static std::vector<LauncherItem> LuiEnumerate()
 // Returns the picker header line: the first signed-in add-on's label, else the
 // last label any of them wrote, else "not signed in".
 // A guest may request a fresh launcher process for its compatibility profile.
-// Recover a single interrupted transfer only on the same signed-in account,
+// Recover interrupted transfers only on the same signed-in account,
 // after its source has enumerated a positive ownership row for this app.
 static void LuiRestoreTransfer(uint32_t launching, const std::vector<LauncherItem>* known = nullptr)
 {
@@ -3174,7 +3218,8 @@ static void LuiRestoreTransfer(uint32_t launching, const std::vector<LauncherIte
         for (const auto& it : all) {
             if (it.app != app || !it.acq) continue;
             if (!verify && it.kind == LauncherItem::kLaunch && !it.incomplete) DeleteFileW(saved.path.c_str());
-            else if (LuiStartTransfer(it, verify ? kAcqVerify : kAcqResume, std::string(owner)) == LuiStartDl::Started &&
+            else if (LuiStartTransfer(it, verify ? kAcqVerify : kAcqResume, std::string(owner),
+                                      saved.path == LuiTransferTicketPath(app)) == LuiStartDl::Started &&
                      saved.path != LuiTransferTicketPath(app)) DeleteFileW(saved.path.c_str());
             break;
         }
@@ -5614,6 +5659,7 @@ static bool LauncherPackages(bool forSteamPlay = false)
                         LuiCancelTransfer(transfer->app);
                     }
                     for (const auto& saved : LuiTransferTickets()) DeleteFileW(saved.path.c_str());
+                    DeleteFileW(LuiTransferOrderPath().c_str());
                 }
                 bool recoveryCleared = true;
 #ifdef GH_PACKAGED_STEAM_LIBRARY
@@ -6806,7 +6852,7 @@ static void OverlayPrepareDownloads(const std::vector<LauncherItem>& all, uint32
     g_ovlDownloadFrame.reset();
 }
 
-static void OverlayDownloadTick(int step, bool start, bool cancel, bool open);
+static void OverlayDownloadTick(int step, WORD pressed, bool open);
 #endif
 static void OverlayDraw();
 static void OverlayRefreshProfRows(bool focusCurrent = false);
@@ -7344,13 +7390,13 @@ static void OverlayTick()
         } else {
             const bool up = (pressed & XINPUT_GAMEPAD_DPAD_UP);
             const bool down = (pressed & XINPUT_GAMEPAD_DPAD_DOWN);
-            OverlayDownloadTick(int(down) - int(up), (pressed & XINPUT_GAMEPAD_A) != 0, (pressed & XINPUT_GAMEPAD_X) != 0, false);
+            OverlayDownloadTick(int(down) - int(up), pressed, false);
         }
         OverlayDraw();
         return;
     }
     if (g_ovlPage == kOvlMenu && (pressed & XINPUT_GAMEPAD_X)) {
-        OverlayDownloadTick(0, false, false, true);
+        OverlayDownloadTick(0, 0, true);
         g_ovlPage = kOvlDownloads;
         OverlayDraw();
         return;
@@ -7386,7 +7432,7 @@ static void OverlayTick()
             Diag("OVERLAY friends");
 #ifdef GH_PACKAGED_STEAM_LIBRARY
         } else if (item == ghguide::Item::Downloads) {
-            OverlayDownloadTick(0, false, false, true);
+            OverlayDownloadTick(0, 0, true);
             g_ovlPage = kOvlDownloads;
 #endif
         } else {
@@ -7778,10 +7824,11 @@ static bool OverlayBakeRowAny(const wchar_t* name, bool on, com_ptr<ID3D11Textur
 }
 
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-static void OverlayDownloadTick(int step, bool start, bool cancel, bool open)
+static void OverlayDownloadTick(int step, WORD pressed, bool open)
 {
     const ULONGLONG now = GetTickCount64();
-    if (!open && !step && !start && !cancel && now < g_ovlDownloadRefreshAt) return;
+    WORD actions = pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X | XINPUT_GAMEPAD_Y);
+    if (!open && !step && !actions && now < g_ovlDownloadRefreshAt) return;
     g_ovlDownloadRefreshAt = now + 750;
     auto& games = g_ovlDownloadGames;
     auto& cursor = g_ovlDownloadCursor;
@@ -7795,13 +7842,14 @@ static void OverlayDownloadTick(int step, bool start, bool cancel, bool open)
             if (job->Status() == ghdownload::Result::Installed) {
                 const auto index = static_cast<int>(it - games.begin());
                 games.erase(it);
-                if (cursor.Removing(index)) start = cancel = false;
+                if (cursor.Removing(index)) actions = 0;
             } else it->resume = true;
         }
     }
     cursor.Move(step, static_cast<int>(games.size()));
-    if (cancel && !games.empty()) LuiCancelTransfer(games[cursor.selected].app);
-    if (start && !cancel && !games.empty()) {
+    if (!games.empty() && (actions & XINPUT_GAMEPAD_X)) LuiCancelTransfer(games[cursor.selected].app);
+    else if (!games.empty() && (actions & XINPUT_GAMEPAD_Y)) LuiDownloadNext(games[cursor.selected].app);
+    else if (!games.empty() && (actions & XINPUT_GAMEPAD_A)) {
         const auto& row = games[cursor.selected];
         LuiStartDl result = LuiStartDl::Busy;
         if (row.app != g_launcherSelectedApp) {
@@ -7841,7 +7889,8 @@ static void OverlayDownloadTick(int step, bool start, bool cancel, bool open)
         tile.app = game.app;
         bool queued = false;
         const int pct = static_cast<int>(LuiTransferPercent(game.app, queued));
-        tile.label = pct >= 0 ? game.name + (queued ? L"   ·  Queued" : L"   ·  " + std::to_wstring(pct) + L"%")
+        tile.label = pct >= 0 ? game.name + L"   ·  " + (queued ? LuiWaitingLabel(g_luiTransfer.WaitingPosition(game.app))
+                                                                : std::to_wstring(pct) + L"%")
                               : (game.resume ? L"Resume   " + game.name : game.name);
         if (previous) for (const auto& cached : previous->games) {
             if (cached.app != tile.app || cached.label != tile.label) continue;
@@ -10569,6 +10618,10 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                         continue;
                     }
                     if ((pressed & XINPUT_GAMEPAD_X) && transfer->Running()) LuiCancelTransfer(transfer->app);
+                    else if ((pressed & XINPUT_GAMEPAD_Y) && state == ghdownload::Result::Queued) {
+                        LuiDownloadNext(transfer->app);
+                        titleView.nextTransferRefresh = 0;
+                    }
                     LuiDrawTitlePage(items[sel], titleView, 0, nullptr);
                     LuiPresent();
                     Sleep(16);

@@ -31,6 +31,7 @@ struct LuiTitleView {
     ghdownload::ProgressFrame lastFrame;
     std::wstring transferAction, transferNote, lastSpaceHint;
     bool canStop = false;
+    unsigned waitingPosition = 0;
 
     bool Attach(const LauncherItem& it, uint32_t sourceApp) {
         Refresh(it);
@@ -58,9 +59,10 @@ struct LuiTitleView {
             const bool active = state == Result::Queued || state == Result::Running;
             const bool stopping = active && transfer->stop.load();
             canStop = active && !stopping;
+            waitingPosition = state == Result::Queued ? g_luiTransfer.WaitingPosition(transfer->app) : 0;
             transferAction = active ? L"Continue in background" : L"Back to library";
             switch (state) {
-                case Result::Queued: tray.phase = L"Queued"; break;
+                case Result::Queued: tray.phase = LuiWaitingLabel(waitingPosition); break;
                 case Result::Running: tray.phase = p.phase.empty() ? L"Installing" : p.phase; break;
                 case Result::Installed: tray.phase = p.verify ? L"Files verified" : L"Installed"; break;
                 case Result::Stopped: tray.phase = L"Stopped"; break;
@@ -100,6 +102,7 @@ struct LuiTitleView {
         vm.addHint(GH_GLYPH_UPDOWN, L"Scroll");
         if (canStop) {
             vm.addHint(GH_GLYPH_LEFTRIGHT, L"Choose action");
+            if (waitingPosition > 1) vm.addHint(GH_GLYPH_Y, L"Download this next");
             vm.addHint(GH_GLYPH_X, L"Stop");
         }
         vm.addHint(GH_GLYPH_B, L"Back");
