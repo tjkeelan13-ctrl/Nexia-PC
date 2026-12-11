@@ -9,6 +9,7 @@ int main()
     scope.owned.clear();
     assert(scope.Fetch(322170) && !scope.Fetch(70));
     assert(ghart::SteamPublicAppId("  322170\r\n") == 322170);
+    assert(ghart::SteamPublicAppId("\xef\xbb\xbf" "70\n") == 70);
     for (auto s : {"","app_322170","0","-2","70other","4294967296","+4","70 42"})
         assert(ghart::SteamPublicAppId(s) == 0);
     const std::vector<uint32_t> owned{0,10,20,10,30,50}, local{30,40,0,30};

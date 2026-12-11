@@ -75,6 +75,11 @@ int main()
     ghart::FetchOne({99,GH_ART_HERO},false,fresh);
     assert(GetFileAttributesW(hero.c_str()) != INVALID_FILE_ATTRIBUTES);
     assert(GetFileAttributesW(ghart::CachePath(99,GH_ART_HERO).c_str()) == INVALID_FILE_ATTRIBUTES);
+    // Both idle workers must observe an immediate shutdown after startup.
+    for (int i=0; i<8; ++i) {
+        assert(ghart::Init(ctx.dir,ctx.alternate,6ull << 20,nullptr));
+        ghart::Shutdown();
+    }
     std::filesystem::remove_all(dir);
     CoUninitialize();
     std::cout << "Offline WIC cache reads, legacy location, fallback scope, atomic writes and budget passed\n";

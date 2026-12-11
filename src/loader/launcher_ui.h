@@ -592,10 +592,13 @@ static uint32_t LuiReadAppIdFile(const std::wstring& dir, bool* fromSteamIdFile 
     std::vector<uint8_t> b;
     if (ReadWholeFile(dir + L"steam_appid.txt", b, true) && !b.empty()) {
         std::string s(b.begin(), b.end());
-        if (uint32_t a = (uint32_t)strtoul(s.c_str(), nullptr, 10)) {
-            if (fromSteamIdFile) *fromSteamIdFile = ghart::SteamPublicAppId(s) == a;
-            return a;
+        if (const auto id = ghart::SteamPublicAppId(s)) {
+            if (fromSteamIdFile) *fromSteamIdFile = true;
+            return id;
         }
+        // Keep legacy launcher matching for noncanonical files, without using
+        // their partial numeric prefix as public media evidence.
+        if (uint32_t a = (uint32_t)strtoul(s.c_str(), nullptr, 10)) return a;
     }
     b.clear();
     if (ReadWholeFile(dir + L"gh_install.txt", b, true) && !b.empty()) {

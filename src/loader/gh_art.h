@@ -163,10 +163,8 @@ struct Ctx {
     uint64_t retryNetworkAt = 0;
     std::condition_variable fetchCv;
     bool                    allowAll = false; // only the preview harness sets this
-    // Covers to put on disk whether or not anything is drawing them, in the
-    // order the library reported -- which is the order the wall is in. Drained
-    // only when `queue` is empty, so a tile on screen is never behind a
-    // prefetch. See Prefetch() for why this is separate from `queue`.
+    // Covers and banners for eligible games that are not currently visible.
+    // The network worker serves a visible disk miss before taking its next item.
     std::deque<std::pair<uint32_t,int>> prefetch;
     std::vector<uint32_t> previousOrder;
 
@@ -404,6 +402,7 @@ inline bool FetchAsset(uint32_t app, int kind, std::vector<uint8_t>& bytes,
 {
     absent = false;
     bytes.clear();
+    why.clear();
     uint64_t got = 0;
     const std::string flat = std::string(kHost) + std::to_string(app) + "/" + AssetName(kind);
     if (ghrepo::HttpGet(flat, kMaxFetchBytes, &bytes, nullptr, nullptr, &got, why) &&
@@ -416,6 +415,7 @@ inline bool FetchAsset(uint32_t app, int kind, std::vector<uint8_t>& bytes,
     const std::string url = ResolveAssetUrl(app, kind, absent);
     if (!url.empty()) {
         bytes.clear();
+        why.clear();
         if (ghrepo::HttpGet(url, kMaxFetchBytes, &bytes, nullptr, nullptr, &got, why) && bytes.size() > 64) {
             ++g_art.resolved;
             return true;
@@ -426,6 +426,7 @@ inline bool FetchAsset(uint32_t app, int kind, std::vector<uint8_t>& bytes,
         // A valid public wide header is a useful banner for older games.
         const auto header = std::string(kHost) + std::to_string(app) + "/header.jpg";
         bytes.clear();
+        why.clear();
         if (ghrepo::HttpGet(header, kMaxFetchBytes, &bytes, nullptr, nullptr, &got, why) && bytes.size() > 64)
             return true;
         absent = absent && MissingAsset(why);
@@ -537,7 +538,7 @@ inline void FetchOne(Asset asset, bool demanded, Fetch fetch)
     {
         std::lock_guard lock(g_art.mu);
         if (!Allowed(app)) return;
-        if (!fetched && !absent) {
+        if (!fetched && !absent && !MissingAsset(why)) {
             g_art.retryNetworkAt = GetTickCount64() + kRetryMs;
             // The background pass resumes after backoff; local reads continue.
         }
@@ -823,9 +824,8 @@ inline void Warm(void* /*ctx*/, uint32_t app, int kind)
 // ---------------------------------------------------------------------------
 // Lifecycle
 // ---------------------------------------------------------------------------
-// `apps` is the app ids the library reported for the signed-in account. Called
-// again after every enumeration; a title that leaves the list keeps whatever is
-// already cached (it is still the same account's) but is not re-fetched.
+// Recompute public media scope on each enumeration, including account changes.
+// The stored images remain on disk but cannot drive library membership.
 inline void Allow(const std::vector<uint32_t>& apps, const std::vector<uint32_t>& local)
 {
     std::lock_guard<std::mutex> lk(g_art.mu);
@@ -926,7 +926,7 @@ inline bool Init(const std::wstring& dir, const std::wstring& alternate, uint64_
         g_art.worker = std::thread(&WorkerLoop);
         g_art.network = std::thread(&NetworkLoop);
     } catch (...) {
-        g_art.stop = true;
+        { std::lock_guard lock(g_art.mu); g_art.stop = true; }
         g_art.cv.notify_all();
         if (g_art.worker.joinable()) g_art.worker.join();
         return false;
@@ -941,7 +941,7 @@ inline bool Init(const std::wstring& dir, const std::wstring& alternate, uint64_
 inline void Shutdown()
 {
     if (!g_art.running.load()) return;
-    g_art.stop.store(true);
+    { std::lock_guard lock(g_art.mu); g_art.stop = true; }
     g_art.cv.notify_all();
     g_art.fetchCv.notify_all();
     if (g_art.network.joinable()) g_art.network.join();

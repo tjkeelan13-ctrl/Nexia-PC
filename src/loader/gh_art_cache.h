@@ -15,10 +15,9 @@ struct LibraryAccess {
     bool Fetch(uint32_t app) const { return app && (owned.contains(app) || local.contains(app)); }
 };
 
-// Keep the most recently played local titles first, then the rest of the
-// owned library. Each title contributes a cover and a banner to the disk pass.
 inline uint32_t SteamPublicAppId(std::string_view text)
 {
+    if (text.starts_with("\xef\xbb\xbf")) text.remove_prefix(3);
     const auto begin = text.find_first_not_of(" \r\t\n");
     if (begin == text.npos) return 0;
     const char* first = text.data() + begin;
@@ -28,6 +27,8 @@ inline uint32_t SteamPublicAppId(std::string_view text)
     return parsed.ec == std::errc{} && parsed.ptr == end ? id : 0;
 }
 
+// Keep the most recently played local titles first, then the rest of the
+// owned library. Each title contributes a cover and a banner to the disk pass.
 inline std::vector<uint32_t> PrefetchOrder(const std::vector<uint32_t>& owned,
                                            const std::vector<uint32_t>& priority, size_t limit)
 {
