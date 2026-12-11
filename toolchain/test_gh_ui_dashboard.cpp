@@ -1,6 +1,7 @@
 #include "../src/loader/gh_binding_preview.h"
 #include "../src/loader/gh_metro_menu.h"
 #include "../src/loader/gh_settings_menu.h"
+#include "../src/loader/gh_manage_menu.h"
 #include <set>
 #include <vector>
 
@@ -210,6 +211,31 @@ static void CheckMosaic()
 
 int main()
 {
+    {
+        using ghmanage::Action;
+        ghmanage::Menu manage;
+        const auto local = ghmanage::Browsers(false, true, true);
+        assert(manage.Input(local,ghinput::Open) == Action::None);
+        assert(manage.Input(local,ghinput::Open) == Action::TurnOn);
+        manage.Input(local,ghinput::Down);
+        assert(manage.Input(local,ghinput::Open) == Action::ForgetBrowsers);
+        manage.Input(local,ghinput::Right);
+        assert(manage.Input(local,ghinput::Open) == Action::Remote);
+        const auto updated = ghmanage::Browsers(false, false, false);
+        assert(manage.Input(updated,ghinput::Open) == Action::None && manage.Row() == 0);
+        assert(manage.Input(updated,ghinput::Back | ghinput::Open) == Action::Back);
+        const auto phones = ghmanage::Phones(true, false, true);
+        manage.Input(phones,0);
+        assert(manage.Input(phones,ghinput::Open) == Action::Pair);
+        manage.Input(phones,ghinput::Right);
+        assert(manage.Input(phones,ghinput::Open) == Action::ForgetPhones);
+        manage.Input(phones,ghinput::Down);
+        assert(manage.Input(phones,ghinput::Open) == Action::TurnOff);
+        const auto scanning = ghmanage::Phones(true, true, true);
+        manage.Input(scanning,0);
+        assert(manage.Input(scanning,ghinput::Open) == Action::StopPairing);
+    }
+
     CheckMosaic();
     static_assert(GhCanInstallPackage(true, false, 1, 0));
     static_assert(GhCanInstallPackage(true, true, 2, 1));

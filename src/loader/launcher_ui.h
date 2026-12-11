@@ -8803,6 +8803,22 @@ static void LuiWebStop()
     Diag("WEB stopped");
 }
 
+#include "gh_manage_menu.h"
+
+static void LuiManageChoices(GhUiQrVM& vm, const ghmanage::Choices& choices, int row)
+{
+    const auto action = ghmanage::Label(choices.rows[row]);
+    if (choices.count > 1) {
+        const auto text = std::to_wstring(row + 1) + L" / " + std::to_wstring(choices.count) + L"    " + action;
+        vm.status.setElided(text.c_str());
+        vm.chrome.addHint(GH_GLYPH_LEFTRIGHT, L"Move");
+    } else {
+        vm.status.set(action);
+    }
+    vm.chrome.addHint(GH_GLYPH_A, L"Select");
+    vm.chrome.addHint(GH_GLYPH_B, L"Back");
+}
+
 // A browser asked to pair: the TV shows its code and asks. A counts only once the
 // question has been on screen for half a second, so a press already on its way
 // (the player was choosing a game) cannot answer a question nobody read.
@@ -8813,13 +8829,19 @@ static bool LuiWebPairModal()
     if (!LuiWebApi().PairPending(code, label)) return false;
     Diag("WEB pair prompt up");
     const ULONGLONG t0 = GetTickCount64();
-    WORD prev = 0xFFFF;
+    ghinput::MenuController nav;
+    ghdialog::Focus focus;
     for (;;) {
-        const WORD p = LuiPadPressed(prev);
+        const auto keys = ghinput::MenuController::Actions(LuiMenuPressed(nav));
         std::string c2, l2;
         if (!LuiWebApi().PairPending(c2, l2) || c2 != code) { Diag("WEB pair prompt gone (expired or replaced)"); return true; }
-        if ((p & XINPUT_GAMEPAD_A) && GetTickCount64() - t0 >= 500) { LuiWebApi().PairAnswer(true);  return true; }
-        if (p & XINPUT_GAMEPAD_B) { LuiWebApi().PairAnswer(false); return true; }
+        const auto command = focus.Apply(keys, 2);
+        const bool allow = command == ghdialog::Command::Select && focus.Row() == 0;
+        if (command == ghdialog::Command::Back ||
+            (command == ghdialog::Command::Select && (!allow || GetTickCount64() - t0 >= 500))) {
+            LuiWebApi().PairAnswer(allow);
+            return true;
+        }
         GhUiModalVM mv;
         mv.overPage = false;
         mv.heading.set(L"PAIR A BROWSER");
@@ -8829,8 +8851,11 @@ static bool LuiWebPairModal()
         mv.detail.set(d.c_str());
         mv.note.set(L"Only if your browser shows this same code. It can add, run and delete the games you "
                     L"added from a PC — nothing else. Forget it any time under From your PC.");
-        mv.addChoice(L"A  Allow");
-        mv.addChoice(L"B  Deny");
+        mv.addChoice(L"Allow");
+        mv.addChoice(L"Deny");
+        mv.sel = focus.Row();
+        mv.addHint(GH_GLYPH_A, L"Select");
+        mv.addHint(GH_GLYPH_B, L"Back");
         g_lui.dc->BeginDraw();
         GhUiPageModal(mv);
         g_lui.dc->EndDraw();
@@ -9293,14 +9318,17 @@ static bool LuiRemotePairModal()
     if (!g_remote->s.Prompt(pp)) return false;
     Diag("REMOTE pair prompt up");
     const ULONGLONG t0 = GetTickCount64();
-    WORD prev = 0xFFFF;
+    ghinput::MenuController nav;
+    ghdialog::Focus focus;
     for (;;) {
-        const WORD p = LuiPadPressed(prev);
+        const auto keys = ghinput::MenuController::Actions(LuiMenuPressed(nav));
         ghremote::PairPrompt now;
         if (!g_remote->s.Prompt(now) || now.phone != pp.phone) { Diag("REMOTE pair prompt gone"); return true; }
-        const bool a = (p & XINPUT_GAMEPAD_A) && GetTickCount64() - t0 >= 500;
-        if (a || (p & XINPUT_GAMEPAD_B)) {
-            g_remote->s.ResolvePair(a, (int64_t)::time(nullptr));
+        const auto command = focus.Apply(keys, 2);
+        const bool allow = command == ghdialog::Command::Select && focus.Row() == 0;
+        if (command == ghdialog::Command::Back ||
+            (command == ghdialog::Command::Select && (!allow || GetTickCount64() - t0 >= 500))) {
+            g_remote->s.ResolvePair(allow, (int64_t)::time(nullptr));
             g_remote->Kick();
             return true;
         }
@@ -9316,8 +9344,11 @@ static bool LuiRemotePairModal()
         mv.detail.set(d.c_str());
         mv.note.set(L"Allow only if your phone shows this code. It can install, cancel and uninstall games, "
                     L"each with Face ID or a fingerprint. It can't start games.");
-        mv.addChoice(L"A  Allow");
-        mv.addChoice(L"B  Deny");
+        mv.addChoice(L"Allow");
+        mv.addChoice(L"Deny");
+        mv.sel = focus.Row();
+        mv.addHint(GH_GLYPH_A, L"Select");
+        mv.addHint(GH_GLYPH_B, L"Back");
         g_lui.dc->BeginDraw();
         GhUiPageModal(mv);
         g_lui.dc->EndDraw();
@@ -9330,49 +9361,56 @@ static bool LuiRemotePairModal()
 static void LauncherRemote()
 {
     if (!LuiInit()) return;
-    WORD prev = 0xFFFF;
+    using ghmanage::Action;
+    ghinput::MenuController nav;
+    ghmanage::Menu menu;
     std::string err, link;
     std::vector<uint8_t> qr;
     int qn = 0;
     Diag("LAUNCHER manage-from-anywhere page");
     for (;;) {
-        if (LuiRemotePairModal()) { prev = 0xFFFF; link.clear(); qr.clear(); continue; }
-        const WORD p = LuiPadPressed(prev);
+        if (LuiRemotePairModal()) { nav.Reset(); link.clear(); qr.clear(); continue; }
+        const WORD p = LuiMenuPressed(nav);
         const int64_t now = (int64_t)::time(nullptr);
         const bool on = g_remote && g_remote->on.load() && LuiRemoteEnabled();
         if (!link.empty() && !(on && g_remote->s.PairingOpen(now))) { link.clear(); qr.clear(); }
         const bool pairing = !link.empty();
         const auto phones = on ? g_remote->s.PhoneList() : std::vector<std::pair<std::string, std::string>>{};
-        if (p & XINPUT_GAMEPAD_B) {
-            if (pairing) { g_remote->s.CancelPairing(); link.clear(); qr.clear(); continue; }
-            return;
+        const bool full = phones.size() >= (size_t)ghremote::kMaxPhones;
+        const auto choices = ghmanage::Phones(on, pairing, !phones.empty());
+        auto action = menu.Input(choices, ghinput::MenuController::Actions(p));
+        if (on && !pairing && (p & XINPUT_GAMEPAD_X) && !phones.empty()) action = Action::ForgetPhones;
+        if (on && !pairing && (p & XINPUT_GAMEPAD_Y)) action = Action::TurnOff;
+        if (action == Action::Back && !pairing) return;
+        if (action == Action::Back || action == Action::StopPairing) {
+            g_remote->s.CancelPairing();
+            link.clear(); qr.clear(); nav.Reset();
+            continue;
         }
-        if (!on) {
-            if (p & XINPUT_GAMEPAD_A) { err.clear(); LuiRemoteTurnOn(err); prev = 0xFFFF; continue; }
-        } else if (!pairing) {
-            if (p & XINPUT_GAMEPAD_A) {
-                err.clear();
-                if (phones.size() >= (size_t)ghremote::kMaxPhones) err = "Five phones are paired already. Forget them first (X).";
-                else {
-                    link = g_remote->s.StartPairing(LuiRemoteOrigin(), now);
-                    if (link.empty()) err = "Could not start pairing.";
-                    else { qr.clear(); qn = 0; LuiQrMatrix(link, qr, qn); g_remote->Kick(); }
-                }
-                prev = 0xFFFF;
-                continue;
-            }
-            if ((p & XINPUT_GAMEPAD_X) && !phones.empty()) {
-                for (const auto& ph : phones) g_remote->s.Forget(ph.first, true);
-                g_remote->Kick();
-                continue;
-            }
-            if (p & XINPUT_GAMEPAD_Y) { LuiRemoteTurnOff(); err.clear(); prev = 0xFFFF; continue; }
+        if (action == Action::TurnOn) {
+            err.clear(); LuiRemoteTurnOn(err); nav.Reset();
+            continue;
         }
+        if (action == Action::Pair) {
+            if (full) { err = "Five phones are already paired. Choose Forget phones to pair another."; continue; }
+            err.clear();
+            link = g_remote->s.StartPairing(LuiRemoteOrigin(), now);
+            if (link.empty()) err = "Could not start pairing.";
+            else { qr.clear(); qn = 0; LuiQrMatrix(link, qr, qn); g_remote->Kick(); }
+            nav.Reset();
+            continue;
+        }
+        if (action == Action::ForgetPhones) {
+            for (const auto& ph : phones) g_remote->s.Forget(ph.first, true);
+            g_remote->Kick();
+            continue;
+        }
+        if (action == Action::TurnOff) { LuiRemoteTurnOff(); err.clear(); nav.Reset(); continue; }
 
         GhUiQrVM vm;
         vm.chrome.title.set(LuiDashboardLabels().title);
         vm.heading.set(L"Manage from anywhere");
-        std::wstring cap, sub, foot;
+        std::wstring cap, sub;
         if (pairing) {
             vm.modules = qr.empty() ? nullptr : qr.data();
             vm.size = qn;
@@ -9382,7 +9420,6 @@ static void LauncherRemote()
             wchar_t t[16]; swprintf(t, 16, L"%d:%02d", (int)(left / 60), (int)(left % 60));
             cap = L"Scan with your phone's camera  ·  this code works for " + std::wstring(t);
             sub = L"Check that the phone shows the same code as the TV before you press A.";
-            foot = L"B  Stop pairing";
         } else if (on) {
             std::wstring names;
             for (const auto& ph : phones) names += (names.empty() ? L"" : L", ") + GhUtf8ToW(ph.second);
@@ -9396,19 +9433,16 @@ static void LauncherRemote()
             sub = err.empty() ? link2 + L"  Phones can install, cancel and uninstall games; each change needs the "
                                         L"phone's passkey. Keep the launcher open on the TV."
                               : ghrepo::Widen(err);
-            foot = std::wstring(phones.size() < (size_t)ghremote::kMaxPhones ? L"A  Pair a phone    " : L"") +
-                   (phones.empty() ? L"" : L"X  Forget phones    ") + L"Y  Turn off    B  Back";
         } else {
             cap = err.empty() ? std::wstring(L"Off. Turn it on to install, cancel and uninstall games from your phone, "
                                              L"wherever you are.")
                               : L"Could not turn on: " + ghrepo::Widen(err);
             sub = L"Encrypted end to end through the site; every change needs your phone's passkey. "
                   L"Keep the launcher open on the TV.";
-            foot = L"A  Turn on    B  Back";
         }
         vm.caption.setElided(cap.c_str());
         vm.sub.setElided(sub.c_str());
-        vm.chrome.footer.set(foot.c_str());
+        LuiManageChoices(vm, choices, menu.Row());
         g_lui.dc->BeginDraw();
         GhUiPageQr(vm);
         GhUiRevealMenu(ghuimotion::MenuPage::Remote);
@@ -9426,17 +9460,18 @@ static bool LuiRemotePairModal() { return false; }
 static void LuiRemoteStartup() {}
 #endif
 
-// From your PC (RB on the wall): the switch, the address and its QR, and the
-// paired browsers.
-#ifdef GH_REMOTE_RELAY
-#define LUI_REMOTE_HINT L"Y  Manage from anywhere    "
-#else
-#define LUI_REMOTE_HINT L""
-#endif
+// System > Manage: local browser access and pairing.
 static void LauncherFromPc()
 {
     if (!LuiInit()) return;
-    WORD prev = 0xFFFF;
+    using ghmanage::Action;
+    ghinput::MenuController nav;
+    ghmanage::Menu menu;
+#ifdef GH_REMOTE_RELAY
+    constexpr bool remoteAvailable = true;
+#else
+    constexpr bool remoteAvailable = false;
+#endif
     std::string lan = LuiWebLanAddr(), err;
     ULONGLONG lanAt = GetTickCount64();
     std::vector<uint8_t> qr;
@@ -9446,53 +9481,53 @@ static void LauncherFromPc()
     for (;;) {
         // This page is where someone stands when they scan its QR, so the pairing
         // question has to be able to appear here too, not only on the wall.
-        if (LuiWebPairModal()) { prev = 0xFFFF; continue; }
-        if (LuiRemotePairModal()) { prev = 0xFFFF; continue; }                     // §66
-        const WORD p = LuiPadPressed(prev);
-        if (p & XINPUT_GAMEPAD_B) return;
+        if (LuiWebPairModal()) { nav.Reset(); continue; }
+        if (LuiRemotePairModal()) { nav.Reset(); continue; }                     // §66
+        const WORD p = LuiMenuPressed(nav);
         const bool on = g_webServer.Running();
-        if (p & XINPUT_GAMEPAD_A) {
+        const size_t nb = LuiWebApi().BrowserLabels().size();
+        const auto choices = ghmanage::Browsers(on, nb > 0, remoteAvailable);
+        auto action = menu.Input(choices, ghinput::MenuController::Actions(p));
+        if (action == Action::Back) return;
+        if ((p & XINPUT_GAMEPAD_X) && nb) action = Action::ForgetBrowsers;
+        if (remoteAvailable && (p & XINPUT_GAMEPAD_Y)) action = Action::Remote;
+        if (action == Action::TurnOn || action == Action::TurnOff) {
             err.clear();
             if (on) { LuiWebStop(); LuiWebSetEnabled(false); }
             else if (LuiWebStart(err)) LuiWebSetEnabled(true);
-            prev = 0xFFFF;
+            nav.Reset();
             continue;
         }
-        if ((p & XINPUT_GAMEPAD_X) && !LuiWebApi().BrowserLabels().empty()) LuiWebApi().ForgetBrowsers();
+        if (action == Action::ForgetBrowsers) { LuiWebApi().ForgetBrowsers(); continue; }
 #ifdef GH_REMOTE_RELAY
-        if (p & XINPUT_GAMEPAD_Y) { LauncherRemote(); prev = 0xFFFF; continue; }     // §66
+        if (action == Action::Remote) { LauncherRemote(); nav.Reset(); continue; }
 #endif
         if (GetTickCount64() - lanAt > 5000) { lan = LuiWebLanAddr(); lanAt = GetTickCount64(); }
         const std::string url = (on && !lan.empty()) ? "http://" + lan + ":" + std::to_string(g_webServer.Port()) + "/" : "";
         if (url != qrFor) { qrFor = url; qr.clear(); qn = 0; if (!url.empty()) LuiQrMatrix(url, qr, qn); }
 
-        const size_t nb = LuiWebApi().BrowserLabels().size();
         GhUiQrVM vm;
         vm.chrome.title.set(LuiDashboardLabels().title);
         vm.heading.set(L"Manage from a browser");
-        std::wstring cap, sub, foot;
+        std::wstring cap, sub;
         if (on && !url.empty()) {
             vm.modules = qr.empty() ? nullptr : qr.data();
             vm.size = qn;
             cap = L"On  ·  " + ghrepo::Widen(url);
             sub = nb == 0 ? std::wstring(L"no browsers paired yet")
                           : std::to_wstring(nb) + (nb == 1 ? L" browser paired" : L" browsers paired");
-            foot = nb ? L"A  Turn off    X  Forget browsers    " LUI_REMOTE_HINT L"B  Back"
-                      : L"A  Turn off    " LUI_REMOTE_HINT L"B  Back";
         } else if (on) {
             cap = L"On, but this console has no home-network address right now.";
             sub = L"Check the network connection.";
-            foot = L"A  Turn off    " LUI_REMOTE_HINT L"B  Back";
         } else {
             cap = err.empty() ? std::wstring(L"Off. Turn it on to add your own games from a PC on the same network.")
                               : L"Could not turn on: " + ghrepo::Widen(err);
             sub = L"Games you add are unverified and run without Steam. "
                   L"The page works only while the launcher is open on the TV.";
-            foot = L"A  Turn on    " LUI_REMOTE_HINT L"B  Back";
         }
         vm.caption.setElided(cap.c_str());
         vm.sub.setElided(sub.c_str());
-        vm.chrome.footer.set(foot.c_str());
+        LuiManageChoices(vm, choices, menu.Row());
         g_lui.dc->BeginDraw();
         GhUiPageQr(vm);
         GhUiRevealMenu(ghuimotion::MenuPage::Manage);
