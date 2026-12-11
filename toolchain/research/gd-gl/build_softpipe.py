@@ -70,7 +70,8 @@ def build(directory, app):
                 "-Fh", directory/"dxil_marker_bytes.h", "-Vn", "nexiaDxilMarker", ROOT/"presentation/dxil_marker.hlsl")
             run("cl", *flags, f"/I{directory}", "/DWINAPI_FAMILY=WINAPI_FAMILY_APP", "/DNEXIA_UWP_GL_PROBE",
                 ROOT/"softpipe_app.cpp", ROOT/"provider/store_client.cpp", f"/Fe:{appdir/'probe.exe'}", "/link", "/APPCONTAINER",
-                "/SUBSYSTEM:WINDOWS", "windowsapp.lib", "d3d11.lib", "d3d12.lib", "dxgi.lib", cwd=directory)
+                "/SUBSYSTEM:WINDOWS", "windowsapp.lib", "d3d11.lib", "d3d12.lib", "dxgi.lib",
+                "d2d1.lib", "dwrite.lib", "windowscodecs.lib", cwd=directory)
         else:
             run("cl", *flags, f"/Fe:{appdir/'probe.exe'}", cwd=directory)
             frame = appdir / "frame-16x16.rgba"

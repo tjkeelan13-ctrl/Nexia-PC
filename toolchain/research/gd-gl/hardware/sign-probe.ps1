@@ -71,18 +71,7 @@ try {
     $installed = $true
     $package = Get-AppxPackage -Name $packageId
     if ($package.Version -ne $version -or $package.Publisher -ne $subject) { throw 'Unexpected installed package.' }
-    $receipt = Join-Path $env:LOCALAPPDATA "Packages/$($package.PackageFamilyName)/LocalState/softpipe-result.txt"
-    if (Test-Path -LiteralPath $receipt) { Remove-Item -LiteralPath $receipt }
-    Start-Process explorer.exe "shell:AppsFolder\$($package.PackageFamilyName)!App"
-    $timer = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        Start-Sleep -Milliseconds 250
-        if ((Test-Path -LiteralPath $receipt) -and (Get-Item -LiteralPath $receipt).Length) { break }
-    } while ($timer.Elapsed.TotalSeconds -lt 60)
-    if (!(Test-Path -LiteralPath $receipt)) { throw 'Signed package did not return a receipt.' }
-    $status = Get-Content -LiteralPath $receipt -Raw
-    if ($status -cne 'passed') { throw 'The installed signed package failed its renderer test.' }
-    & "$PSScriptRoot/check-dxil.ps1" -LocalState (Split-Path $receipt)
+    & "$PSScriptRoot/check-dxil.ps1" -Package $package -Scenario Run
     # Microsoft lists this Retail UWP framework for distribution with sideloaded apps.
     # Keep the original signed file outside our MSIX for Device Portal's dependency picker.
     $framework = Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs/Windows Kits/10/ExtensionSDKs/Microsoft.VCLibs/14.0/AppX/Retail/x64/Microsoft.VCLibs.x64.14.00.appx'

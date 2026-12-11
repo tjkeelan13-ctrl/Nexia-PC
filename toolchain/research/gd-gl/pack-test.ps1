@@ -22,17 +22,9 @@ New-ItemProperty -Path $key -Name AllowDevelopmentWithoutDevLicense -PropertyTyp
 Add-AppxPackage -Register "$layout/AppxManifest.xml"
 $package = Get-AppxPackage -Name $name
 try {
-    Start-Process explorer.exe "shell:AppsFolder\$($package.PackageFamilyName)!App"
-    $result = Join-Path $env:LOCALAPPDATA "Packages\$($package.PackageFamilyName)\LocalState\softpipe-result.txt"
-    $limit = [Diagnostics.Stopwatch]::StartNew()
-    while (!(Test-Path $result) -and $limit.Elapsed.TotalSeconds -lt 50) { Start-Sleep -Milliseconds 250 }
-    if (!(Test-Path $result)) { throw 'UWP produced no render result before deadline.' }
-    $status = Get-Content $result -Raw
-    if ($status -ne 'passed') {
-        if ($status -notmatch '^[a-z0-9-]{1,48}$') { throw 'Unexpected probe result.' }
-        throw "UWP desktop OpenGL probe failed at $status."
+    foreach ($scenario in 'Cancel','Run','Stall') {
+        & "$PSScriptRoot/hardware/check-dxil.ps1" -Package $package -Scenario $scenario
     }
-    & "$PSScriptRoot/hardware/check-dxil.ps1" -LocalState (Split-Path $result)
     Write-Host 'PASS: Windows UWP rendered 240 checked desktop shader pixels and two changing 703-pixel frames through the packaged WGL DLL to a CoreWindow swapchain.'
 } finally {
     Remove-AppxPackage $package.PackageFullName
