@@ -13,6 +13,8 @@
 #include "x86/gh_x86_keyboard.h"
 #include <filesystem>
 #include <fstream>
+#include <set>
+#include "gh_ovl.h"
 
 // Walk the actual linker outputs with the same PE/export lookup used by a guest.
 static std::vector<uint8_t> MapCrtDll(ghx86::Machine::GuestDll& dll, const std::filesystem::path& path)
@@ -254,6 +256,101 @@ static std::wstring FixtureFile(const wchar_t* guest)
     return (fixtureRoot / path.substr(prefix.size())).wstring();
 }
 
+// Feed the real search implementations a synthetic virtual root and overlay.
+// Q:\fixture does not exist on the host; a direct kernel call cannot find it.
+static std::wstring MapFindPattern(const wchar_t* path) { return FixtureFile(path); }
+static bool GhHideSymbolProbe(const std::wstring&) { return false; }
+static void VfsTrace(const char*, const wchar_t*, const std::wstring&) {}
+static BOOL Bed_CreateDirectoryW(const wchar_t* path, SECURITY_ATTRIBUTES* security) {
+    return CreateDirectoryW(FixtureFile(path).c_str(), security);
+}
+static DWORD Bed_GetFileAttributesW(const wchar_t* path) {
+    return GetFileAttributesW(FixtureFile(path).c_str());
+}
+static BOOL Bed_GetFileAttributesExW(const wchar_t* path, GET_FILEEX_INFO_LEVELS level, void* data) {
+    return GetFileAttributesExW(FixtureFile(path).c_str(), level, data);
+}
+static HANDLE GhModOvlFind(const wchar_t* pattern, FINDEX_INFO_LEVELS level, WIN32_FIND_DATAW* first) {
+    if (std::wcscmp(pattern, L"Q:\\fixture\\merged\\*.node")) return nullptr;
+    std::vector<WIN32_FIND_DATAW> rows;
+    assert(ghovl::Merge((fixtureRoot / L"graphs").wstring(), (fixtureRoot / L"overlay").wstring(),
+                        L"*.node", level, rows));
+    return ghovl::Open(std::move(rows), first);
+}
+#include "gh_vfs_find.h"
+#include "x86/gh_x86_file_search.h"
+
+static SECURITY_ATTRIBUTES* NoAttributes(uint32_t address) { assert(address == 0); return nullptr; }
+
+static void CheckGuestDirectorySearch(ghx86::Machine& machine)
+{
+    namespace fs = std::filesystem;
+    fixtureRoot = fs::temp_directory_path() /
+        (L"nexia-x86-search-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    assert(fs::create_directory(fixtureRoot));
+    auto* page = static_cast<char*>(ghx86::low_reserve(4096));
+    assert(page && VirtualAlloc(page, 4096, MEM_COMMIT, PAGE_READWRITE));
+    const auto addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(page));
+    auto path = [&](const char* suffix) {
+        const auto guest = std::string("Q:\\fixture\\") + suffix;
+        assert(guest.size() + 1 <= 512);
+        std::memcpy(page, guest.c_str(), guest.size() + 1);
+        assert(MultiByteToWideChar(CP_ACP, 0, page, -1, reinterpret_cast<wchar_t*>(page + 512), 256));
+    };
+    ghx86::RegisterFileSearchBeds<NoAttributes>(machine.registry);
+    auto call = [&](const char* name, std::initializer_list<uint32_t> args) {
+        const auto* api = machine.registry.find("kernel32.dll", name);
+        assert(api && api->stack_bytes == args.size() * 4);
+        return static_cast<uint32_t>(api->invoke(machine, args.begin()));
+    };
+    path("graphs");
+    assert(call("CreateDirectoryA", {addr, 0}) && fs::is_directory(fixtureRoot / L"graphs"));
+    path("overlay");
+    assert(call("CreateDirectoryW", {addr + 512, 0}) && fs::is_directory(fixtureRoot / L"overlay"));
+    std::ofstream(fixtureRoot / L"graphs/a.node") << "one";
+    std::ofstream(fixtureRoot / L"graphs/b.node") << "two";
+    std::ofstream(fixtureRoot / L"overlay/c.node") << "three";
+    path("graphs\\a.node");
+    const auto attributes = call("GetFileAttributesA", {addr});
+    assert(attributes != INVALID_FILE_ATTRIBUTES && attributes == call("GetFileAttributesW", {addr + 512}));
+    for (bool wide : {false, true}) {
+        assert(call(wide ? "GetFileAttributesExW" : "GetFileAttributesExA",
+                    {wide ? addr + 512 : addr, GetFileExInfoStandard, addr + 1024}));
+        assert(reinterpret_cast<WIN32_FILE_ATTRIBUTE_DATA*>(page + 1024)->nFileSizeLow == 3);
+        for (bool extended : {false, true}) for (bool merged : {false, true}) {
+            path(merged ? "merged\\*.node" : "graphs\\*.node");
+            const uint32_t name = wide ? addr + 512 : addr;
+            const uint32_t data = addr + 1024;
+            uint32_t token = extended
+                ? call(wide ? "FindFirstFileExW" : "FindFirstFileExA",
+                       {name, FindExInfoBasic, data, FindExSearchNameMatch, 0, 0})
+                : call(wide ? "FindFirstFileW" : "FindFirstFileA", {name, data});
+            assert(token != UINT32_MAX && (token & 0xffff0000u) == ghx86::Machine::kHostHandleTag);
+            std::set<std::wstring> names;
+            do {
+                if (wide) assert(names.insert(reinterpret_cast<WIN32_FIND_DATAW*>(page + 1024)->cFileName).second);
+                else {
+                    const std::string found = reinterpret_cast<WIN32_FIND_DATAA*>(page + 1024)->cFileName;
+                    assert(names.emplace(found.begin(), found.end()).second);
+                }
+            } while (call(wide ? "FindNextFileW" : "FindNextFileA", {token, data}));
+            assert(GetLastError() == ERROR_NO_MORE_FILES);
+            std::set<std::wstring> expected{L"a.node", L"b.node"};
+            if (merged) expected.insert(L"c.node");
+            assert(names == expected && call("FindClose", {token}));
+            assert(!call("FindClose", {token}) && GetLastError() == ERROR_INVALID_HANDLE);
+        }
+        path("graphs\\a.node");
+    }
+    path("graphs\\missing.*");
+    assert(call("FindFirstFileA", {addr, addr + 1024}) == UINT32_MAX);
+    assert(GetLastError() == ERROR_FILE_NOT_FOUND);
+    assert(ghovl::H().live.empty());
+    std::puts("x86 mapped graph directory creation, attributes, and ANSI/wide wildcard enumeration passed");
+    VirtualFree(page, 0, MEM_RELEASE);
+    assert(fs::remove_all(fixtureRoot) == 6);
+}
+
 static void CheckGuestConfigCommit(ghx86::Machine& machine)
 {
     namespace fs = std::filesystem;
@@ -362,6 +459,7 @@ static void CheckGuestProcessExit()
 int wmain(int argc, wchar_t** argv)
 {
     ghx86::Machine machine;
+    CheckGuestDirectorySearch(machine);
     CheckGuestConfigCommit(machine);
     CheckGuestKeys(machine);
     CheckGuestProcessExit();

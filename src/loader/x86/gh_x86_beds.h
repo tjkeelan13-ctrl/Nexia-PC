@@ -42,6 +42,7 @@
 
 #include "gh_x86_win.h"
 #include "gh_x86_file_commit.h"
+#include "gh_x86_file_search.h"
 #include "gh_x86_keyboard.h"
 #include "gh_x86_process_exit.h"
 // The COM boundary. Included here rather than beside the run loop so that the
@@ -4273,60 +4274,7 @@ inline void RegisterStdBeds(Machine& m)
                     std::string((const char*)(uintptr_t)a[0] ? (const char*)(uintptr_t)a[0] : ""));
             return (uint64_t)(uintptr_t)h;
         });
-    // -- directory enumeration ---------------------------------------------
-    //
-    // Beds rather than forwards because a find handle is NOT a kernel handle:
-    // it is a pointer into the host's heap, above 4GB, and the M2 rule is that
-    // anything returning a pointer has to be a bed. The loader's own detector
-    // caught this one -- "returned a host pointer 0x1CA539831A0 above 4GB" --
-    // which is the entire reason forwards check their return value.
-    //
-    // WIN32_FIND_DATA{A,W} needs no translation: every field is a DWORD, a
-    // FILETIME or an inline character array, so the struct is byte-identical in
-    // both bitnesses. Only the handle crosses.
-    GH_X86_BED(R, "kernel32.dll", "FindFirstFileW", 8,
-        [](Machine& m, const uint32_t* a) -> uint64_t {
-            return m.host_handle_token(Bed_FindFirstFileW((LPCWSTR)(uintptr_t)a[0],
-                                                          (LPWIN32_FIND_DATAW)(uintptr_t)a[1]));
-        });
-    GH_X86_BED(R, "kernel32.dll", "FindFirstFileExW", 24,
-        [](Machine& m, const uint32_t* a) -> uint64_t {
-            // Unity asks for FindExInfoBasic/FindExSearchNameMatch, which the
-            // plain form answers identically apart from cAlternateFileName --
-            // and routing through Bed_FindFirstFileW is what puts the pattern
-            // through the VFS, which the Ex form otherwise would not get.
-            return m.host_handle_token(Bed_FindFirstFileW((LPCWSTR)(uintptr_t)a[0],
-                                                          (LPWIN32_FIND_DATAW)(uintptr_t)a[2]));
-        });
-    GH_X86_BED(R, "kernel32.dll", "FindFirstFileA", 8,
-        [](Machine& m, const uint32_t* a) -> uint64_t {
-            return m.host_handle_token(FindFirstFileA((LPCSTR)(uintptr_t)a[0],
-                                                      (LPWIN32_FIND_DATAA)(uintptr_t)a[1]));
-        });
-    GH_X86_BED(R, "kernel32.dll", "FindFirstFileExA", 24,
-        [](Machine& m, const uint32_t* a) -> uint64_t {
-            return m.host_handle_token(FindFirstFileA((LPCSTR)(uintptr_t)a[0],
-                                                      (LPWIN32_FIND_DATAA)(uintptr_t)a[2]));
-        });
-    GH_X86_BED(R, "kernel32.dll", "FindNextFileW", 8,
-        [](Machine& m, const uint32_t* a) -> uint64_t {
-            return FindNextFileW(m.host_handle_of(a[0]),
-                                 (LPWIN32_FIND_DATAW)(uintptr_t)a[1]) ? 1u : 0u;
-        });
-    GH_X86_BED(R, "kernel32.dll", "FindNextFileA", 8,
-        [](Machine& m, const uint32_t* a) -> uint64_t {
-            return FindNextFileA(m.host_handle_of(a[0]),
-                                 (LPWIN32_FIND_DATAA)(uintptr_t)a[1]) ? 1u : 0u;
-        });
-    GH_X86_BED(R, "kernel32.dll", "FindClose", 4,
-        [](Machine& m, const uint32_t* a) -> uint64_t {
-            HANDLE h = m.host_handle_of(a[0]);
-            m.host_handle_drop(a[0]);
-            return (h != INVALID_HANDLE_VALUE && FindClose(h)) ? 1u : 0u;
-        });
-
-    GH_X86_FWD(R, "kernel32.dll", GetFileAttributesA);
-    GH_X86_FWD(R, "kernel32.dll", GetFileAttributesW);
+    RegisterFileSearchBeds<sa32_translate>(R);
     GH_X86_FWD(R, "kernel32.dll", MultiByteToWideChar);
     GH_X86_FWD(R, "kernel32.dll", WideCharToMultiByte);
     GH_X86_FWD(R, "kernel32.dll", lstrlenA);

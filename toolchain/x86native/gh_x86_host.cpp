@@ -43,7 +43,17 @@ static HRESULT WINAPI Bed_D3D11CreateDeviceAndSwapChain(IDXGIAdapter*, D3D_DRIVE
     if (ctx) *ctx = nullptr;
     return E_NOTIMPL;
 }
-static HANDLE WINAPI Bed_FindFirstFileW(LPCWSTR pattern, LPWIN32_FIND_DATAW fd) { return FindFirstFileW(pattern, fd); }
+// The standalone host imports these from the outer launcher, including its VFS.
+static constexpr auto Bed_CreateDirectoryW = CreateDirectoryW;
+static constexpr auto Bed_GetFileAttributesW = GetFileAttributesW;
+static constexpr auto Bed_GetFileAttributesExW = GetFileAttributesExW;
+static constexpr auto Bed_FindFirstFileA = FindFirstFileA;
+static constexpr auto Bed_FindFirstFileW = FindFirstFileW;
+static constexpr auto Bed_FindFirstFileExA = FindFirstFileExA;
+static constexpr auto Bed_FindFirstFileExW = FindFirstFileExW;
+static constexpr auto Bed_FindNextFileA = FindNextFileA;
+static constexpr auto Bed_FindNextFileW = FindNextFileW;
+static constexpr auto Bed_FindClose = FindClose;
 // Plain calls here; under the Launcher, this exe's own imports are its VFS beds.
 static HANDLE WINAPI Bed_CreateFileW(LPCWSTR n, DWORD acc, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp,
                                      DWORD flags, HANDLE tmpl) { return CreateFileW(n, acc, share, sa, disp, flags, tmpl); }
