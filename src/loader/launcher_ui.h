@@ -1869,15 +1869,21 @@ static std::atomic<unsigned> g_luiSteamAccountGeneration{0};   // launcher-threa
 
 #ifdef GH_PACKAGED_STEAM_LIBRARY
 static ghsteamlib::Reauthentication g_luiReauth;
+static std::atomic<bool> g_luiRejectedRecoveryPending{false};
 static bool LuiSteamQrRequired() { return g_luiReauth.Blocked(g_luiSteamAccountGeneration.load()); }
 
+static void LuiFenceRejectedRecovery()
+{
+    const auto result = ghconsolelogin::RejectRecovery(kLocalState,kDevRoot);
+    g_luiRejectedRecoveryPending = !ghconsolelogin::CanSignOut(result, ghconsolelogin::HasReceipt(kLocalState));
+}
 static void LuiSteamSessionRejected()
 {
     // Called under the bundled provider's compare-and-replace guard, before
     // a fresh QR can publish a replacement, including for the same account.
     g_luiReauth.Report(g_luiSteamAccountGeneration.load());
     g_remSignedIn = false;
-    ghconsolelogin::RejectRecovery(kLocalState,kDevRoot);
+    LuiFenceRejectedRecovery();
 }
 #endif
 
@@ -3450,7 +3456,7 @@ static std::wstring LauncherAddonsSignIn(bool steamOnly = false, bool renew = fa
             if (restored == ghconsolelogin::Result::QrRequired) {
                 // A previous process may have stopped just after recording
                 // the rejection. Exclude its reinstall copy before a new QR.
-                ghconsolelogin::RejectRecovery(kLocalState,kDevRoot);
+                LuiFenceRejectedRecovery();
                 LuiRequireFreshSteamQr();
                 g_luiReauth.prompt = false; // this call is presenting the challenge
                 renew = true;
@@ -3495,7 +3501,8 @@ static std::wstring LauncherAddonsSignIn(bool steamOnly = false, bool renew = fa
         // Register all account labels with the scrubber before displaying any of them.
         if (label[0]) ghcrash::AddSensitive(LuiNarrow(label));
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-        if (steamOnly && steam) g_luiSteamAccountLabel = label;
+        if (steam && (steamOnly || renew))
+            g_luiSteamAccountLabel = LuiSteamQrRequired() ? L"Steam signed out" : label;
 #endif
         if (!signedIn && label[0]) header = label;
         if (ok) signedIn = true;
@@ -3532,7 +3539,9 @@ static bool LuiPromptRejectedSteamSession()
     session.unlock();
     LauncherAddonsSignIn(true,true);
     if (LuiSteamQrRequired()) {
-        g_luiLibraryStatus = L"Steam signed out · open Updates → Steam to scan again";
+        g_luiLibraryStatus = g_luiRejectedRecoveryPending.load()
+            ? L"Steam signed out · open Updates → Steam to renew console sign-in recovery"
+            : L"Steam signed out · open Updates → Steam to scan again";
         g_luiSteamAccountLabel = L"Steam signed out";
     }
     g_webLibDirty = true;
