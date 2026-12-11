@@ -1,6 +1,7 @@
 // Exercise the same page loop as the Xbox launcher with real VA and file I/O.
 #define GH_NEXIA_CRASH_COLLECTION_TEST
 #include "gh_memory_report.h"
+#include "gh_memory_experiment_menu.h"
 #include <cassert>
 #include <cerrno>
 #include <cstdio>
@@ -132,6 +133,15 @@ static void CheckFieldSharing(const Result& measurement)
 
 int main(int argc, char** argv)
 {
+    TestMenu menu;
+    assert(menu.Input(ghinput::A, 0) == QuickBytes);
+    assert(menu.Input(ghinput::DpadRight, 0) == 0 && menu.target == FullBytes);
+    assert(menu.Input(ghinput::A, 0) == FullBytes);
+    assert(menu.Input(0, 1) == 0 && menu.target == QuickBytes);
+    assert(menu.Input(0, -1) == 0 && menu.target == FullBytes);
+    assert(menu.Input(ghinput::DpadLeft, 0) == 0 && menu.target == QuickBytes);
+    assert(menu.Input(ghinput::X, 0) == FullBytes);
+
     const uint64_t target = argc == 1 ? QuickBytes : FullBytes;
     if (argc > 2 || (argc == 2 && std::string_view(argv[1]) != "--full")) return 2;
     auto free = std::filesystem::space(std::filesystem::temp_directory_path()).available;

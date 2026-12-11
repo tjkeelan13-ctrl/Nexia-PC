@@ -4,7 +4,7 @@ The experimental launcher includes a controller-operated LZ4 memory experiment. 
 
 ## Run the Xbox memory experiment
 
-Open **Settings → Diagnostics → Memory experiment** at the dashboard. Press **A** for a 128 MiB test or **X** for a 6 GiB test. **B** cancels during a run. At the result, **X** toggles the measurements. Each run writes the latest aggregate result to `LocalState/NexiaMemoryExperiment.json`.
+Open **Settings → Diagnostics → Memory experiment** at the dashboard. Choose the 128 MiB quick test or the 6 GiB full test with the D-pad, left stick or bumpers, then press **A** to run the selected test. **X** is a shortcut to the full test. **B** cancels during a run. At the result, **LB/RB** switch between the summary and measurements. Each run writes the latest aggregate result to `LocalState/NexiaMemoryExperiment.json`.
 
 With **Auto reports** enabled, finishing a test sends its status and numeric measurements to the private Nexia inbox in the background. On an in-place update, the launcher also checks for a saved result from an earlier build. It can send that result automatically if automatic sharing was already enabled when the console saved it and is still enabled. The console keeps separate delivery records for the latest quick and full runs, including when automatic sharing is off. On the experiment start screen, press **D-pad left** for the quick result or **D-pad right** for the full result. **Y** sends or retries only the selected result. Each size displays its own receipt after delivery. The package version identifies the build that first saved the delivery record, which can be newer than the build that ran an imported test.
 

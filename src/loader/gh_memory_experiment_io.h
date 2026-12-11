@@ -2,6 +2,7 @@
 // single-use backing file on normal exit, cancellation and process teardown.
 #pragma once
 #include "gh_memory_experiment_win.h"
+#include "gh_memory_experiment_menu.h"
 #include "gh_memory_report_io.h"
 #include <thread>
 #include <mutex>
@@ -85,8 +86,8 @@ static void LuiMemoryExperiment()
     ConsoleJob job;
     std::jthread worker;
     ghinput::MenuController nav;
+    TestMenu menu;
     bool measurements = false;
-    uint64_t selectedTarget = QuickBytes;
     for (;;) {
         const WORD pressed = LuiMenuPressed(nav);
         Result result;
@@ -97,27 +98,26 @@ static void LuiMemoryExperiment()
             done = job.done;
             saved = job.saved;
         }
-        if (!worker.joinable()) {
-            if (pressed & XINPUT_GAMEPAD_DPAD_LEFT) selectedTarget = QuickBytes;
-            if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) selectedTarget = FullBytes;
+        if (pressed & XINPUT_GAMEPAD_B) {
+            if (!worker.joinable() || done) return;
+            worker.request_stop();
         }
-        const uint64_t reportTarget = done ? result.target : selectedTarget;
+        const int tabStep = int(bool(pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER)) -
+                            int(bool(pressed & XINPUT_GAMEPAD_LEFT_SHOULDER));
+        uint64_t requested = 0;
+        if (!worker.joinable() && !done) requested = menu.Input(pressed, tabStep);
+        const uint64_t reportTarget = done ? result.target : menu.target;
         const bool showReport = (done && saved) || !worker.joinable();
         const auto report = showReport ? ghmemreport::View(reportTarget) : ghmemreport::Display{};
         if (report.canSend && (pressed & XINPUT_GAMEPAD_Y)) {
             LuiDashboardSound(ghdashsound::Cue::Select);
             ghmemreport::LoadSaved(true, reportTarget);
         }
-        if (done && (pressed & XINPUT_GAMEPAD_X)) measurements = !measurements;
-        if (pressed & XINPUT_GAMEPAD_B) {
-            if (!worker.joinable() || done) return;
-            worker.request_stop();
-        }
-        if (!worker.joinable() && !done && (pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X))) {
-            const uint64_t target = (pressed & XINPUT_GAMEPAD_X) ? FullBytes : selectedTarget;
-            result.target = target;
+        if (done && (tabStep || (pressed & XINPUT_GAMEPAD_X))) measurements = !measurements;
+        if (requested) {
+            result.target = requested;
             job.result = result;
-            try { worker = std::jthread(RunOnConsole, std::ref(job), target); }
+            try { worker = std::jthread(RunOnConsole, std::ref(job), requested); }
             catch (...) { job.result.state = State::Memory; job.done = true; continue; }
         }
         g_lui.dc->BeginDraw();
@@ -128,12 +128,14 @@ static void LuiMemoryExperiment()
             vm.body.set(L"Write synthetic pages, release them from RAM and verify them on readback. "
                         L"The quick test covers 128 MiB. The full test covers 6 GiB and needs 768 MiB free on the development drive. "
                         L"Auto reports share experiment measurements with the private Nexia inbox for three days.");
-            const std::wstring label = selectedTarget == QuickBytes ? L"Quick test  ·  " : L"Full test  ·  ";
+            vm.chrome.addTab(L"Quick test");
+            vm.chrome.addTab(L"Full test");
+            vm.chrome.tab = menu.target == FullBytes ? 1 : 0;
+            const std::wstring label = menu.target == QuickBytes ? L"Quick test  ·  " : L"Full test  ·  ";
             vm.chrome.status.set((label + (report.text.empty() ? L"No saved result" : report.text)).c_str());
             vm.chrome.addHint(GH_GLYPH_LEFTRIGHT, L"Choose test");
             if (report.canSend) vm.chrome.addHint(GH_GLYPH_Y, L"Send saved result");
             vm.chrome.addHint(GH_GLYPH_A, L"Run selected test");
-            vm.chrome.addHint(GH_GLYPH_X, L"Full test");
             vm.chrome.addHint(GH_GLYPH_B, L"Back");
             GhUiPageMessage(vm);
         } else {
@@ -167,7 +169,13 @@ static void LuiMemoryExperiment()
                 vm.chrome.status.set(report.text.c_str());
                 if (report.canSend) vm.chrome.addHint(GH_GLYPH_Y, L"Send result");
             }
-            if (done) vm.chrome.addHint(GH_GLYPH_X, measurements ? L"Summary" : L"Measurements");
+            if (done) {
+                vm.chrome.addTab(L"Summary");
+                vm.chrome.addTab(L"Measurements");
+                vm.chrome.tab = measurements ? 1 : 0;
+                vm.chrome.addHint(GH_GLYPH_LB, L"Previous tab");
+                vm.chrome.addHint(GH_GLYPH_RB, L"Next tab");
+            }
             vm.chrome.addHint(GH_GLYPH_B, done ? L"Back" : L"Cancel");
             GhUiPageProgress(vm);
         }
