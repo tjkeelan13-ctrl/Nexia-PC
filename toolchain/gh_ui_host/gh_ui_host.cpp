@@ -1097,7 +1097,7 @@ static void PaintTokenSheet(const GhTheme& t)
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
     "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-transition", "dashboard-transition-home", "dashboard-system", "dashboard-library", "settings", "settings-dropdown", "settings-diagnostics", "bindings", "bindings-player", "bindings-local", "title", "title-owned", "title-wall",
-    "store", "store-search", "store-empty", "store-product", "store-owned",
+    "store", "store-search", "store-keyboard", "store-empty", "store-product", "store-owned",
     "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "trailer-fullscreen", "trailer-fullscreen-unknown", "title-install", "title-install-trailer", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "workshop-item", "entry", "crash", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
@@ -1160,6 +1160,10 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
     // list shows ten. GhUiPageGrid falls back to the list renderer for `list`
     // and `blades`, which have no tile view, so one call covers all three.
     if (page == "picker" || page == "wall") { GhUiPageGrid(MakePickerFixture()); return true; }
+    if (page == "store-keyboard") {
+        GhUiPageStoreSearch(L"Orbital relay", 4, 3, false);
+        return true;
+    }
     if (page == "store" || page == "store-search" || page == "store-empty" ||
         page == "store-product" || page == "store-owned") {
         GhStoreBrowseVM vm;
