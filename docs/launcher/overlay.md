@@ -21,11 +21,23 @@ Hold **Menu + View** (Start + Back) together while a game runs. `OverlayPollChor
 
 It also opens itself in two cases: when an invite arrives (the incoming-invite panel) and when the game asks for its invite dialog (the friends panel).
 
+## Navigating a game's own menus
+
+Open the game's menu first. Hold **Menu + View**, then press **A** on **Game controls**, the first item. The active mode is highlighted and marked **Active**. Move with the D-pad or left stick. **A** applies the selected mode and returns to the game. **B** returns to the guide with the current mode intact.
+
+- **Menu focus** sends keyboard navigation to the running game. Use the D-pad or left stick to move, **A** to select, **B** to go back, and **LB/RB** to change tabs where the menu accepts those keys.
+- **Virtual pointer** provides a fallback for menus that require mouse input.
+- **Game profile** restores the title's normal controls, including native controller input or its selected remapping profile. Reopen **Menu + View → Game controls** and choose this when you finish using a menu.
+- **Game profile remapping** toggles the existing saved remap setting and leaves the picker open.
+
+Menu focus and Virtual pointer last for the current game session. Titles choose which navigation keys their menus support.
+
 ## What it contains
 
 | Panel | Contents |
 |---|---|
-| Menu (`kOvlMenu`) | Controller remap on/off, Input settings, Invite friends (only when the Steam runtime is provided to this game), Downloads in the Steam build, return to the launcher |
+| Menu (`kOvlMenu`) | Game controls, Input settings, Invite friends (only when the Steam runtime is provided to this game), Downloads in the Steam build, return to the launcher |
+| Game controls (`kOvlGameControls`) | Game profile, Menu focus, Virtual pointer, and the saved profile’s remapping switch |
 | Input hub (`kOvlInputHub`) | Profiles, Layout, Options |
 | Profiles (`kOvlProfiles`) | Choose, create, duplicate, rename, delete a pad-to-keyboard profile |
 | Layout (`kOvlLayout`), Bind (`kOvlBind`) | Bind each control to a key or mouse action, using a d-pad on-screen keyboard |

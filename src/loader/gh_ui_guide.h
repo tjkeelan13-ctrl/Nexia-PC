@@ -111,7 +111,7 @@ inline void GhUiGuideButton(float top, float bottom, int fillRole, const wchar_t
     GhUiTextDraw(label, GH_TYPE_ITEM, GhUiInset(box, 20.f, 0.f), textRole);
 }
 
-inline void GhUiGuideMenu(int selected, bool remapOn, bool hasInvite)
+inline void GhUiGuideMenu(int selected, bool hasInvite)
 {
     GhUiGuideChrome();
     GhUiGuideSub(L"Menu + View to close");
@@ -120,7 +120,7 @@ inline void GhUiGuideMenu(int selected, bool remapOn, bool hasInvite)
         const auto item = menu.rows[i];
         const wchar_t* label = L"";
         switch (item) {
-        case ghguide::Item::Remap: label = L"Controller remap"; break;
+        case ghguide::Item::GameControls: label = L"Game controls"; break;
         case ghguide::Item::Input: label = L"Input settings"; break;
         case ghguide::Item::Friends: label = L"Invite friends"; break;
         case ghguide::Item::Downloads: label = L"Downloads"; break;
@@ -128,9 +128,7 @@ inline void GhUiGuideMenu(int selected, bool remapOn, bool hasInvite)
             label = GhUiGuideNexia() ? L"Return to Nexia PC" : L"Return to " GH_PRODUCT_NAME_W;
             break;
         }
-        const bool remap = item == ghguide::Item::Remap;
-        GhUiGuideRow(float(menu.Top(i)), float(menu.Height()), selected == i, label,
-                     remap ? (remapOn ? L"ON" : L"OFF") : nullptr, remap && remapOn);
+        GhUiGuideRow(float(menu.Top(i)), float(menu.Height()), selected == i, label);
     }
     const GhUiHint hints[] = {
         { GH_GLYPH_A, L"Select" },
@@ -140,6 +138,18 @@ inline void GhUiGuideMenu(int selected, bool remapOn, bool hasInvite)
         { GH_GLYPH_B, L"Close" }
     };
     GhUiGuideHints(hints, static_cast<int>(std::size(hints)));
+}
+
+inline void GhUiGuideGameControlsChrome()
+{
+    GhUiGuideChrome(L"Game controls");
+    GhUiGuideSub(L"Controller mode for this game");
+    GhUiTextDraw(L"Menu focus uses arrow keys, Enter and Esc.", GH_TYPE_SMALL,
+                 D2D1::RectF(40.f, 378.f, kOvlW - 40.f, 417.f), GH_ROLE_TEXT_DIM);
+    GhUiTextDraw(L"Choose Game profile to resume gameplay.", GH_TYPE_SMALL,
+                 D2D1::RectF(40.f, 417.f, kOvlW - 40.f, 456.f), GH_ROLE_TEXT_DIM);
+    const GhUiHint hints[] = { { GH_GLYPH_A, L"Select" }, { GH_GLYPH_B, L"Back" } };
+    GhUiGuideHints(hints, 2);
 }
 
 inline constexpr wchar_t kGuideDownloadsSub[] = L"Downloads  ·  owned games";

@@ -148,7 +148,9 @@ struct LauncherGfx {
 
     com_ptr<ID3D11Texture2D>      uiTex;      // R8G8B8A8_UNORM target D2D draws into
     com_ptr<ID3D11Texture2D>      ovlSnap[2]; // unused leftover; blit uses baked panels
-    com_ptr<ID3D11Texture2D>      ovlMenu[5][2]; // [sel][remapOn] baked at LuiInit
+    com_ptr<ID3D11Texture2D>      ovlMenu[5]; // [selection] baked at LuiInit
+    com_ptr<ID3D11Texture2D>      ovlGameControls;
+    com_ptr<ID3D11Texture2D>      ovlGameControlRows[std::size(ghguide::ControlLabels)][2];
     com_ptr<ID3D11Texture2D>      ovlConfirm;
     com_ptr<ID3D11Texture2D>      ovlIncoming;
     com_ptr<ID3D11Texture2D>      ovlFriendsChrome[2]; // [0]=no lobby [1]=lobby live
@@ -466,7 +468,7 @@ static bool LuiInit()
     g_lui.ready = true;
     OverlayBakePanels();
     Diag("LAUNCHER LuiInit OK " + std::to_string(g_lui.w) + "x" + std::to_string(g_lui.h) +
-         (g_lui.ovlMenu[0][0] && g_lui.ovlConfirm ? " ovl-baked" : " ovl-bake-FAIL"));
+         (g_lui.ovlMenu[0] && g_lui.ovlConfirm ? " ovl-baked" : " ovl-bake-FAIL"));
     return true;
 }
 
@@ -6537,7 +6539,7 @@ static bool LuiModsStreakGate(const std::wstring& guest)
 static const int   kOvlFriendVis = 5;
 enum { kOvlMenu = 0, kOvlFriends = 1, kOvlIncoming = 2,
        kOvlInputHub = 3, kOvlProfiles = 4, kOvlLayout = 5,
-       kOvlOptions = 6, kOvlBind = 7, kOvlDownloads = 8 };
+       kOvlOptions = 6, kOvlBind = 7, kOvlDownloads = 8, kOvlGameControls = 9 };
 enum { kOvlStNone = 0, kOvlStHostFirst, kOvlStSent, kOvlStFail };
 static volatile int  g_ovlSel = 0;       // index into the baked, visible menu rows
 // Whether the BAKED menu panels carry the "Invite friends" row. Navigation reads
@@ -6547,6 +6549,7 @@ static volatile int  g_ovlSel = 0;       // index into the baked, visible menu r
 // does not have -- selectable and invisible.
 static bool  g_ovlMenuHasInvite = false;
 static std::atomic<int> g_ovlPage{kOvlMenu};
+static std::atomic<int> g_ovlControlSel{0};
 static int   g_ovlFriendSel = 0;
 static int   g_ovlFriendScroll = 0;
 static bool  g_ovlDirty = true;
@@ -6826,6 +6829,7 @@ static void OverlayTick()
     if (g_ovlConfirm) {
         if (pressed & XINPUT_GAMEPAD_A) {
             g_guestUserQuit = true;
+            if (inputReady) GhInputResumeFromGuide();
             g_overlayQuitNow = true;
             g_overlayOpen = false;
             g_overlayDrawn = false;
@@ -6846,6 +6850,7 @@ static void OverlayTick()
         if (pressed & XINPUT_GAMEPAD_A) {
             int ok = g_ghAcceptInvite ? g_ghAcceptInvite() : 0;
             Diag(ok ? "OVERLAY invite accepted" : "OVERLAY invite accept FAIL");
+            if (inputReady) GhInputResumeFromGuide();
             g_overlayOpen = false;
             g_overlayDrawn = false;
             g_ovlPage = kOvlMenu;
@@ -6856,6 +6861,7 @@ static void OverlayTick()
         if (pressed & XINPUT_GAMEPAD_B) {
             if (g_ghDeclineInvite) g_ghDeclineInvite();
             Diag("OVERLAY invite declined");
+            if (inputReady) GhInputResumeFromGuide();
             g_overlayOpen = false;
             g_overlayDrawn = false;
             g_ovlPage = kOvlMenu;
@@ -7132,6 +7138,32 @@ static void OverlayTick()
         return;
     }
 
+    if (g_ovlPage == kOvlGameControls) {
+        int row = g_ovlControlSel.load();
+        if (inputReady) {
+            row = ghguide::MoveControlRow(row, (pressed & XINPUT_GAMEPAD_DPAD_UP) != 0,
+                                         (pressed & XINPUT_GAMEPAD_DPAD_DOWN) != 0);
+            g_ovlControlSel = row;
+        }
+        const auto action = ghguide::ChooseControl(row, (pressed & XINPUT_GAMEPAD_A) != 0,
+                                                   (pressed & XINPUT_GAMEPAD_B) != 0, inputReady);
+        if (action == ghguide::ControlAction::Back) g_ovlPage = kOvlMenu;
+        if (action == ghguide::ControlAction::ToggleRemap) OverlaySetRemap(!g_kmRemapOn);
+        if (action == ghguide::ControlAction::ApplyMode) {
+            static constexpr ghguestmenu::Mode modes[] = {
+                ghguestmenu::Mode::Gameplay, ghguestmenu::Mode::Focus, ghguestmenu::Mode::Pointer
+            };
+            GhSetGuestMenuMode(modes[row]);
+            g_ovlPage = kOvlMenu;
+            g_overlayOpen = false;
+            g_overlayDrawn = false;
+            return;
+        }
+        g_ovlDirty = true;
+        OverlayDraw();
+        return;
+    }
+
     if (g_ovlPage == kOvlInputHub) {
         const bool up = (pressed & XINPUT_GAMEPAD_DPAD_UP) != 0;
         const bool down = (pressed & XINPUT_GAMEPAD_DPAD_DOWN) != 0;
@@ -7185,8 +7217,10 @@ static void OverlayTick()
     }
     const auto item = menu.rows[std::clamp(int(g_ovlSel), 0, menu.count - 1)];
     if (pressed & XINPUT_GAMEPAD_A) {
-        if (item == ghguide::Item::Remap) {
-            if (inputReady) OverlaySetRemap(!g_kmRemapOn);
+        if (item == ghguide::Item::GameControls) {
+            g_ovlControlSel = static_cast<int>(GhGetGuestMenuMode());
+            g_ovlPage = kOvlGameControls;
+            g_ovlDirty = true;
         } else if (item == ghguide::Item::Input) {
             if (!inputReady) return;
             g_ovlPage = kOvlInputHub;
@@ -7213,6 +7247,7 @@ static void OverlayTick()
         }
     }
     if (pressed & XINPUT_GAMEPAD_B) {
+        if (inputReady) GhInputResumeFromGuide();
         g_overlayOpen = false;
         g_overlayDrawn = false;
         g_ovlConfirm = false;
@@ -7268,10 +7303,10 @@ struct OverlayPaint {
     OverlayPaint& operator=(const OverlayPaint&) = delete;
 };
 
-static void OverlayPaintMenu(int sel, bool remapOn)
+static void OverlayPaintMenu(int sel)
 {
     OverlayPaint p;
-    GhUiGuideMenu(sel, remapOn, g_ovlMenuHasInvite);
+    GhUiGuideMenu(sel, g_ovlMenuHasInvite);
 }
 
 static void OverlayPaintConfirm()
@@ -7995,10 +8030,21 @@ static void OverlayBakePanels()
     int ok = 0;
     g_ovlMenuHasInvite = GhSteamRuntimeProvided();
     for (int sel = 0; sel < ghguide::Menu(g_ovlMenuHasInvite, ghguide::HasDownloads).count; ++sel) {
-        for (int on = 0; on < 2; ++on) {
-            if (!OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlMenu[sel][on])) continue;
-            OverlayPaintMenu(sel, on != 0);
-            ++ok;
+        if (!OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlMenu[sel])) continue;
+        OverlayPaintMenu(sel);
+        ++ok;
+    }
+    if (OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlGameControls)) {
+        OverlayPaint p;
+        GhUiGuideGameControlsChrome();
+        ++ok;
+    }
+    for (size_t i = 0; i < std::size(ghguide::ControlLabels); ++i) {
+        for (int selected = 0; selected <= 1; ++selected) {
+            if (OverlayBakeTo(kOvlRowW, kOvlRowPh, g_lui.ovlGameControlRows[i][selected])) {
+                OverlayPaintFriendRow(ghguide::ControlLabels[i], selected != 0);
+                ++ok;
+            }
         }
     }
     if (OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlConfirm)) {
@@ -8165,12 +8211,11 @@ static void OverlayRebakeMenuIfStale()
     if (g_ovlMenuHasInvite == GhSteamRuntimeProvided()) return;
     g_ovlMenuHasInvite = GhSteamRuntimeProvided();
     int ok = 0;
-    for (int sel = 0; sel < ghguide::Menu(g_ovlMenuHasInvite, ghguide::HasDownloads).count; ++sel)
-        for (int on = 0; on < 2; ++on) {
-            if (!OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlMenu[sel][on])) continue;
-            OverlayPaintMenu(sel, on != 0);
-            ++ok;
-        }
+    for (int sel = 0; sel < ghguide::Menu(g_ovlMenuHasInvite, ghguide::HasDownloads).count; ++sel) {
+        if (!OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlMenu[sel])) continue;
+        OverlayPaintMenu(sel);
+        ++ok;
+    }
     g_lui.dc->SetTarget(g_lui.uiTarget.get());
     Diag(std::string("OVERLAY menu re-baked invite=") + (g_ovlMenuHasInvite ? "1" : "0") +
          " panels=" + std::to_string(ok));
@@ -8463,7 +8508,7 @@ static void LauncherSettings(const std::vector<LauncherItem>& games,
 static void OverlayDraw()
 {
     if (!g_overlayOpen) return;
-    if (g_lui.ovlMenu[0][0] || g_lui.ovlConfirm) g_overlayDrawn = true;
+    if (g_lui.ovlMenu[0] || g_lui.ovlConfirm) g_overlayDrawn = true;
     g_ovlDirty = false;
 }
 
@@ -8503,7 +8548,8 @@ static void OverlayBlit(ID3D11Resource* dst)
         idlePanel = g_lui.ovlInputHub[s == 0 ? 1 : 0].get();
         focusTop = 148 + 80 * s;
         focusHeight = 72;
-    } else if (g_ovlPage == kOvlProfiles) src = g_lui.ovlProfilesChrome.get();
+    } else if (g_ovlPage == kOvlGameControls) src = g_lui.ovlGameControls.get();
+    else if (g_ovlPage == kOvlProfiles) src = g_lui.ovlProfilesChrome.get();
 #ifdef GH_PACKAGED_STEAM_LIBRARY
     else if (g_ovlPage == kOvlDownloads) src = g_lui.ovlDownloadsChrome.get();
 #endif
@@ -8513,9 +8559,9 @@ static void OverlayBlit(ID3D11Resource* dst)
     else {
         const ghguide::Menu menu(g_ovlMenuHasInvite, ghguide::HasDownloads);
         const int sel = std::clamp(int(g_ovlSel), 0, menu.count - 1);
-        src = g_lui.ovlMenu[sel][g_kmRemapOn ? 1 : 0].get();
+        src = g_lui.ovlMenu[sel].get();
         staticReveal = reveal(sel);
-        idlePanel = g_lui.ovlMenu[sel == 0 ? 1 : 0][g_kmRemapOn ? 1 : 0].get();
+        idlePanel = g_lui.ovlMenu[sel == 0 ? 1 : 0].get();
         focusTop = menu.Top(sel);
         focusHeight = menu.Height();
     }
@@ -8541,6 +8587,18 @@ static void OverlayBlit(ID3D11Resource* dst)
         D3D11_BOX rest{(UINT)(shown * width), 0, 0, width, height, 1};
         g_gfx.d11ctx->CopySubresourceRegion(dst, 0, x + rest.left, y, 0, idle, 0, &rest);
     };
+
+    if (g_ovlPage == kOvlGameControls) {
+        const bool ready = g_guestInputReady.load();
+        const int active = static_cast<int>(GhGetGuestMenuMode());
+        const int selected = g_ovlControlSel.load();
+        for (int i = 0; i <= (ready ? ghguide::RemapRow : 0); ++i) {
+            const int art = ready ? ghguide::ControlArt(i, active, g_kmRemapOn) : ghguide::PreparingControls;
+            const auto& row = g_lui.ovlGameControlRows[art];
+            copyItem(row[0].get(), row[1].get(), i, ready && i == selected,
+                     px + (int)kOvlRowX, py + (int)kOvlRowY0 + i * (int)kOvlRowH, kOvlRowW, kOvlRowPh);
+        }
+    }
 
     if (!g_ovlConfirm && g_ovlPage == kOvlInputHub &&
         g_nexiaPadRosterEnabled.load(std::memory_order_relaxed)) {

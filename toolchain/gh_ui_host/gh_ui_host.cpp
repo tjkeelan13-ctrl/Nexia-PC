@@ -1101,14 +1101,14 @@ static const char* kPages[] = {
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "workshop-item", "entry", "crash", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
     "onboard1", "onboard4",
-    "guide", "guide-input", "guide-profiles", "guide-downloads", "guide-leave",
+    "guide", "guide-controls", "guide-input", "guide-profiles", "guide-downloads", "guide-leave",
 };
 static const int kPageCount = (int)(sizeof kPages / sizeof kPages[0]);
 
 static bool PaintPage(const std::string& page, const GhTheme& t)
 {
     if (page == "tokens")   { PaintTokenSheet(t); return true; }
-    if (page == "guide" || page == "guide-input" || page == "guide-profiles" || page == "guide-downloads" || page == "guide-leave") {
+    if (page == "guide" || page == "guide-controls" || page == "guide-input" || page == "guide-profiles" || page == "guide-downloads" || page == "guide-leave") {
         auto* rt = g_host.rt.get();
         rt->Clear(D2D1::ColorF(0x2C3742));
         rt->SetTransform(D2D1::Matrix3x2F::Translation(
@@ -1116,7 +1116,18 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
             (std::max)(0.f, ((float)g_host.h - kOvlH) * 0.5f)));
         const GhUiCanvasScope panel(kOvlW, kOvlH);
         GhUiFill(GhUiScreen(), GH_ROLE_PANEL, 0.f);
-        if (page == "guide") GhUiGuideMenu(1, true, true);
+        if (page == "guide") GhUiGuideMenu(0, true);
+        else if (page == "guide-controls") {
+            GhUiGuideGameControlsChrome();
+            for (int row = 0; row <= ghguide::RemapRow; ++row) {
+                const float top = kOvlRowY0 + row * kOvlRowH;
+                const auto box = D2D1::RectF(kOvlRowX, top, kOvlRowX + kOvlRowW, top + kOvlRowPh);
+                const bool selected = row == 1;
+                GhUiGuideTile(box, selected);
+                GhUiTextDraw(ghguide::ControlLabels[ghguide::ControlArt(row, 0, false)], GH_TYPE_ITEM,
+                             GhUiInset(box, 20.f, 0.f), GhUiRowTextRole(selected, GH_ROLE_TEXT_DIM));
+            }
+        }
         else if (page == "guide-input") GhUiGuideInputHub(0, true);
         else if (page == "guide-profiles" || page == "guide-downloads") {
             const wchar_t* profiles[] = {L"Mouse", L"Analog movement", L"Menu navigation", L"Player 1", L"Player 2"};

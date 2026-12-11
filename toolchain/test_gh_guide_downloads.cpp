@@ -10,7 +10,7 @@ int main()
         for (bool downloads : {false, true}) {
             ghguide::Menu rows(friends, downloads);
             int i = 0;
-            assert(rows.rows[i++] == Item::Remap);
+            assert(rows.rows[i++] == Item::GameControls);
             assert(rows.rows[i++] == Item::Input);
             if (friends) assert(rows.rows[i++] == Item::Friends);
             if (downloads) assert(rows.rows[i++] == Item::Downloads);
@@ -19,6 +19,32 @@ int main()
             assert(rows.Top(rows.count - 1) + rows.Height() < 476); // footer starts at 476
         }
     }
+    using ghguide::ControlAction;
+    for (int row = 0; row <= ghguide::RemapRow; ++row) {
+        assert(ghguide::ChooseControl(row, false, false, true) == ControlAction::None);
+        assert(ghguide::ChooseControl(row, true, false, false) == ControlAction::None);
+        assert(ghguide::ChooseControl(row, true, true, true) == ControlAction::Back);
+        assert(ghguide::ChooseControl(row, false, true, false) == ControlAction::Back);
+        assert(ghguide::ChooseControl(row, true, false, true) ==
+               (row == ghguide::RemapRow ? ControlAction::ToggleRemap : ControlAction::ApplyMode));
+    }
+
+    // Focus may move without changing the active mode; only its row is marked active.
+    for (int active = 0; active < ghguide::RemapRow; ++active) {
+        int row = active;
+        for (int step = 0; step < 6; ++step) row = ghguide::MoveControlRow(row, true, false);
+        assert(row == 0);
+        for (int i = 0; i < ghguide::RemapRow; ++i) {
+            assert(row == i);
+            assert(ghguide::ControlArt(row, active, false) == (i == active ? i + 3 : i));
+            row = ghguide::MoveControlRow(row, false, true);
+        }
+        assert(ghguide::MoveControlRow(row, false, true) == ghguide::RemapRow);
+        assert(ghguide::ControlArt(row, active, false) == 6);
+        assert(ghguide::ControlArt(row, active, true) == 7);
+        assert(ghguide::MoveControlRow(row, false, false) == row);
+    }
+
     for (int tab = 0; tab < 3; ++tab) {
         const int previous = ghguide::StepInputTab(tab, -1);
         const int next = ghguide::StepInputTab(tab, 1);

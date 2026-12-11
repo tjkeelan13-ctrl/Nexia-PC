@@ -44,7 +44,7 @@ Three headers that sound related but are not launcher code:
 
 ## Pages and navigation
 
-In Nexia menus, **A** selects the highlighted item and **B** cancels or goes back one level. Use the **D-pad** or **left stick** to move focus. **LB** selects the previous tab or section and **RB** selects the next one on tabbed pages. Holding a direction scrolls after a short delay. Select and Back require a fresh press. A controller that reconnects with a button held waits for release. Games keep their own bindings.
+In Nexia menus, **A** selects the highlighted item and **B** cancels or goes back one level. Use the **D-pad** or **left stick** to move focus. **LB** selects the previous tab or section and **RB** selects the next one on tabbed pages. Holding a direction scrolls after a short delay. Select and Back require a fresh press. A controller that reconnects with a button held waits for release. The game uses its normal bindings during play. To drive its menus, open **Menu + View → Game controls → Menu focus**. Choose **Game profile** in the same picker to restore gameplay controls.
 
 | Page | Function | Reached by |
 |---|---|---|
