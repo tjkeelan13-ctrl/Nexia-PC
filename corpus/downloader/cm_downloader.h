@@ -650,7 +650,10 @@ struct CmClient {
             if (ok && ::connect(fd,addr->ai_addr,int(addr->ai_addrlen))==SOCKET_ERROR) {
                 const int err=WSAGetLastError();
                 int status=0, size=sizeof(status);
-                ok=(err==WSAEWOULDBLOCK || err==WSAEINPROGRESS) && wait_socket(fd,true,deadline) &&
+                // Leave time for the other family if this hostname returned
+                // an unreachable IPv6 or IPv4 route first.
+                const auto addressDeadline=addr->ai_next ? (std::min)(deadline,GetTickCount64()+1500) : deadline;
+                ok=(err==WSAEWOULDBLOCK || err==WSAEINPROGRESS) && wait_socket(fd,true,addressDeadline) &&
                     getsockopt(fd,SOL_SOCKET,SO_ERROR,(char*)&status,&size)==0 && status==0;
             }
             nonblocking=0;
@@ -717,10 +720,16 @@ struct CmClient {
         WSADATA wsa{};
         if (WSAStartup(MAKEWORD(2,2),&wsa)!=0) return false;
         winsockStarted=true;
+        unsigned attempt=0;
         const bool ok=TryCmEndpoints(ReadCmDirectory(),[&](const CmEndpoint& endpoint) {
+            ++attempt;
             s=connect_cm(endpoint,GetTickCount64()+4000);
-            if (s==INVALID_SOCKET) return false;
+            if (s==INVALID_SOCKET) {
+                ghlog("CM connection failed at candidate "+std::to_string(attempt));
+                return false;
+            }
             if (secure_cm(GetTickCount64()+6000)) return true;
+            ghlog("CM channel handshake failed at candidate "+std::to_string(attempt));
             closesocket(s);
             s=INVALID_SOCKET;
             return false;
