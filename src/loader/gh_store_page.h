@@ -3,14 +3,7 @@
 #include "gh_store_movie.h"
 #include "gh_ui_store.h"
 
-static winrt::fire_and_forget LuiOpenStorePage(uint32_t app, std::shared_ptr<std::atomic<int>> result)
-{
-    try {
-        auto uri = winrt::Windows::Foundation::Uri(L"https://store.steampowered.com/app/" + std::to_wstring(app) + L"/");
-        bool opened = co_await winrt::Windows::System::Launcher::LaunchUriAsync(uri);
-        result->store(opened ? 1 : -1);
-    } catch (...) { result->store(-1); }
-}
+#include "gh_store_handoff.h"
 
 struct LuiTitleView {
     ghtitle::Scroll scroll;
@@ -23,7 +16,7 @@ struct LuiTitleView {
     std::unique_ptr<ghstore::Movie> movie;
     bool fullscreen = false;
     ULONGLONG nextFullscreenPaint = 0;
-    std::shared_ptr<std::atomic<int>> browser;
+    LuiSteamStoreLink browser;
 
     std::shared_ptr<LuiTransferJob> transfer;
     GhTitleTransfer tray;
@@ -173,7 +166,7 @@ struct LuiTitleView {
         if (!movie) return false;
         if (fullscreen) { fullscreen = false; return true; }
         movie.reset();
-        browser.reset();
+        browser = {};
         return true;
     }
     void Move(int direction) {
@@ -193,10 +186,10 @@ struct LuiTitleView {
         if (!page || i < 0 || i >= static_cast<int>(page->details.trailers.size())) return true;
         switch (ghtrailer::Select(bool(movie), movie && movie->Failed(), movie && movie->Ended(), fullscreen)) {
         case ghtrailer::Action::Store:
-            if (browser->exchange(2) != 2) LuiOpenStorePage(app, browser);
+            browser.OpenOnXbox();
             break;
         case ghtrailer::Action::Start:
-            browser = std::make_shared<std::atomic<int>>(0);
+            browser = LuiSteamStoreLink(app);
             movie = std::make_unique<ghstore::Movie>(page->details.trailers[i].url);
             break;
         case ghtrailer::Action::Fullscreen:
@@ -217,7 +210,7 @@ struct LuiTitleView {
             video.canSkip = movie->CanSkip();
             if (movie->Failed()) {
                 video.action = L"Open Steam store";
-                video.status = browser->load() < 0 ? L"Browser unavailable" : L"Playback unavailable";
+                video.status = browser.Result() == ghstorelink::Status::Unavailable ? L"Browser unavailable" : L"Playback unavailable";
             } else {
                 video.status = L"Opening trailer…";
                 video.action = movie->Ended() ? L"Replay" : !fullscreen ? L"Fullscreen" : movie->paused ? L"Resume" : L"Pause";

@@ -4,7 +4,13 @@ What this covers: listing the games an account owns, cover art, play time, downl
 game from Steam's CDN, and Workshop items. Where the code is: `corpus/downloader/cm_downloader.h` and
 `cm_workshop.h` (`namespace ghdl`), `corpus/addons/steam/steam_addon.cpp`, `src/loader/gh_art.h`.
 
-Everything here needs a signed-in session ([sign-in.md](sign-in.md)). Nothing here uses Valve's runtime.
+Library refreshes and downloads use the signed-in Steam session. [Steam sign-in](sign-in.md)
+
+## Adding a game from the Steam Store
+
+Open the product from the dashboard’s Store. The Xbox browser action hands the official Steam product URL to the system’s HTTPS handler. Complete checkout or claim an available license directly with Steam using the account you use in Nexia. The browser may ask for its own sign-in. The public product QR opens the same game on another device, including when Xbox cannot launch a browser. Checkout availability on Series X Developer Mode still needs a hardware test. [Windows URI launch behavior](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-default-app)
+
+After returning, choose **Check ownership**. Nexia refreshes its signed-in Steam library and matches the exact app ID. If Steam has yet to return the game, you can check again. A title reported by that account opens through its ordinary library entry. Steam handles final prices, payment and receipts. Game compatibility is tracked separately. [Compatibility results](../../COMPATIBILITY.md)
 
 ## Owned library
 

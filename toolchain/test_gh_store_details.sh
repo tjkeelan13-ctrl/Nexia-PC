@@ -7,3 +7,5 @@ g++ -std=c++20 -O2 -Wall -Wextra -Werror -I src/loader toolchain/test_gh_store_d
 "$work/store"
 g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src/loader toolchain/test_gh_store_cache.cpp -o "$work/cache"
 "$work/cache" "$work"
+g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src/loader toolchain/test_gh_store_handoff.cpp -o "$work/handoff"
+"$work/handoff"
