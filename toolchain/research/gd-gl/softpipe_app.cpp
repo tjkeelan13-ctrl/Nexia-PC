@@ -1,5 +1,4 @@
-// Only the isolated Windows test runner registers this app. It stores one
-// fixed diagnostic result in its own local data, then exits.
+// Isolated Store/Xbox hardware test. All output stays in this package's LocalState.
 #include <winrt/windows.applicationmodel.activation.h>
 #include <winrt/windows.applicationmodel.core.h>
 #include <winrt/windows.foundation.h>
@@ -8,7 +7,8 @@
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
-#include "provider/nexia_gl_drawable.h"
+#include "presentation/corewindow_present.h"
+#include "hardware/xbox_result.h"
 #include <string>
 
 const char* softwareFrame();
@@ -24,14 +24,33 @@ struct View : winrt::implements<View, app::IFrameworkViewSource, app::IFramework
     void SetWindow(ui::CoreWindow const&) {}
     void Load(winrt::hstring const&) {}
     void Run() {
+        const auto window = ui::CoreWindow::GetForCurrentThread();
+        window.Activate();
+        window.Dispatcher().ProcessEvents(ui::CoreProcessEventsOption::ProcessAllIfPresent);
         const std::wstring file = std::wstring(winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path()) + L"\\softpipe-result.txt";
+        nexiagl::CoreWindowPresenter presenter;
+        char detail[64]{};
         const char* status = softwareFrame();
-        if (std::strcmp(status, "passed") == 0) status = storeWglFrame(nullptr, nullptr);
+        if (std::strcmp(status, "passed") == 0)
+            status = storeWglFrame(nullptr, nullptr);
+        if (std::strcmp(status, "passed") == 0) {
+            // Prove the packaged provider independently before attaching the swapchain.
+            HRESULT hr = presenter.Initialize(winrt::get_unknown(window), 320, 180);
+            if (SUCCEEDED(hr)) {
+                status = storeWglFrame(&nexiagl::CoreWindowPresenter::Submit, &presenter);
+                hr = presenter.LastStatus();
+            }
+            if (hr != S_OK) {
+                std::snprintf(detail, sizeof detail, "corewindow-%08lx", static_cast<unsigned long>(hr));
+                status = detail;
+            }
+        }
         std::FILE* stream = nullptr;
         if (!_wfopen_s(&stream, file.c_str(), L"wb")) {
             std::fputs(status, stream);
             std::fclose(stream);
         }
+        nexiagl::ShowXboxResult(status);
     }
     void Uninitialize() {}
 };

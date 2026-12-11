@@ -66,7 +66,7 @@ def build(directory, app):
         if app:
             run("cl", *flags, "/DWINAPI_FAMILY=WINAPI_FAMILY_APP", "/DNEXIA_UWP_GL_PROBE",
                 ROOT/"softpipe_app.cpp", ROOT/"provider/store_client.cpp", f"/Fe:{appdir/'probe.exe'}", "/link", "/APPCONTAINER",
-                "/SUBSYSTEM:WINDOWS", "windowsapp.lib", cwd=directory)
+                "/SUBSYSTEM:WINDOWS", "windowsapp.lib", "d3d11.lib", "d3d12.lib", "dxgi.lib", cwd=directory)
         else:
             run("cl", *flags, f"/Fe:{appdir/'probe.exe'}", cwd=directory)
             frame = appdir / "frame-16x16.rgba"
@@ -81,6 +81,10 @@ def build(directory, app):
             run("cmake", "--build", glfw, "--config", "Release", "--target", "mesa_glfw_client")
             run("ctest", "--test-dir", glfw, "-C", "Release", "-R", "^glfw_uses_nexia_mesa$", "--output-on-failure")
             run(sys.executable, ROOT/'wgl/test_core_exports.py', src, appdir)
+            routing = directory / "routing"
+            run("cmake", "-S", ROOT/"routing", "-B", routing, "-A", "x64")
+            run("cmake", "--build", routing, "--config", "Release")
+            run("ctest", "--test-dir", routing, "-C", "Release", "--output-on-failure")
     else:
         run("c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{src/'include'}",
             ROOT/"osmesa_probe.cpp", f"-L{target}", "-lOSMesa", f"-Wl,-rpath,{target}", "-o", directory/"probe")

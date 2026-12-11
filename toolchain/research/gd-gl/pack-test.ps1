@@ -29,10 +29,10 @@ try {
     if (!(Test-Path $result)) { throw 'UWP produced no render result before deadline.' }
     $status = Get-Content $result -Raw
     if ($status -ne 'passed') {
-        if ($status -notmatch '^[a-z-]{1,32}$') { throw 'Unexpected probe result.' }
+        if ($status -notmatch '^[a-z0-9-]{1,48}$') { throw 'Unexpected probe result.' }
         throw "UWP desktop OpenGL probe failed at $status."
     }
-    Write-Host 'PASS: Windows UWP rendered 240 checked desktop shader pixels and 703 checked pixels through the packaged WGL DLL.'
+    Write-Host 'PASS: Windows UWP rendered 240 checked desktop shader pixels and 703 checked pixels through the packaged WGL DLL to a CoreWindow swapchain.'
 } finally {
     Remove-AppxPackage $package.PackageFullName
 }
