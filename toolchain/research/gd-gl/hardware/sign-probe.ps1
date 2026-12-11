@@ -26,6 +26,13 @@ try {
     $identity = $manifest.Package.Identity
     if ($identity.Name -ne $packageId -or $identity.Publisher -ne $subject -or $identity.ProcessorArchitecture -ne 'x64') { throw 'Unexpected test identity.' }
     $identity.SetAttribute('Version', $version)
+    # The same signed package runs on the hosted test machine and the console.
+    $desktop = $manifest.Package.Dependencies.TargetDeviceFamily
+    $desktop.SetAttribute('Name', 'Windows.Desktop')
+    $xbox = $desktop.CloneNode($true)
+    $xbox.SetAttribute('Name', 'Windows.Xbox')
+    $xbox.SetAttribute('MinVersion', '10.0.17763.0')
+    $desktop.ParentNode.InsertAfter($xbox, $desktop) | Out-Null
     $manifest.Package.Properties.DisplayName = 'Nexia PC OpenGL Test'
     $manifest.Package.Applications.Application.VisualElements.SetAttribute('DisplayName', 'Nexia PC OpenGL Test')
     $manifest.Save("$stage/AppxManifest.xml")
@@ -35,6 +42,9 @@ try {
     Copy-Item -LiteralPath "$buildPath/mesa-24.3.4/docs/license.rst" -Destination "$notices/Mesa-licensing.txt"
     Copy-Item -LiteralPath "$PSScriptRoot/README.md" -Destination "$notices/OpenGL-test.txt"
     $bin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin/10.0.26100.0/x64'
+    & "$bin/makepri.exe" createconfig /cf "$work/priconfig.xml" /dq en-US
+    & "$bin/makepri.exe" new /pr $stage /cf "$work/priconfig.xml" /mn "$stage/AppxManifest.xml" /of "$stage/resources.pri"
+    if (!(Get-Item -LiteralPath "$stage/resources.pri").Length) { throw 'Missing package resource index.' }
     $result = New-Item -ItemType Directory -Path "$work/result"
     $msix = Join-Path $result "$base.msix"
     & "$bin/makeappx.exe" pack /d $stage /p $msix /h SHA256
@@ -46,6 +56,15 @@ try {
     Import-Certificate -FilePath $publicCert -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
     $trusted = $true
     & "$bin/signtool.exe" verify /pa $msix
+    $unpacked = Join-Path $work unpacked
+    & "$bin/makeappx.exe" unpack /p $msix /d $unpacked
+    foreach ($source in Get-ChildItem -LiteralPath $stage -Recurse -File) {
+        $relative = [IO.Path]::GetRelativePath($stage.FullName, $source.FullName)
+        $restored = Join-Path $unpacked $relative
+        if ((Get-FileHash -LiteralPath $restored).Hash -ne (Get-FileHash -LiteralPath $source.FullName).Hash) {
+            throw "Signed payload differs for $relative."
+        }
+    }
     # Install and launch the actual signed package. A prior loose layout made the same receipt.
     if (Get-AppxPackage -Name $packageId) { throw 'The earlier registration was not removed.' }
     Add-AppxPackage -Path $msix
