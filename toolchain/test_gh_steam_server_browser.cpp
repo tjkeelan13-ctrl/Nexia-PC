@@ -179,6 +179,47 @@ static void verifyOffline(const Methods& api, void* self)
     check(!listener.responses && !listener.failures && !listener.completions, "offline invented a callback");
 }
 
+// SteamNetworkingSockets012 starts with two address-based UDP methods. Pass
+// opaque packed addresses/options unchanged across the packaged flat API.
+struct NetAddress { std::array<uint8_t, 16> ipv6; uint16_t port; };
+static_assert(sizeof(NetAddress) == 18);
+using OpenSocket = uint32_t (*)(void*, const NetAddress*, int, const void*);
+struct SocketFixture {
+    const OpenSocket* table;
+    NetAddress local{}, remote{};
+    uint64_t options[4]{};
+    int listeners{}, joins{};
+};
+static void verifyDirectSockets(HMODULE dll)
+{
+    const auto listen = symbol<OpenSocket>(dll, "SteamAPI_ISteamNetworkingSockets_CreateListenSocketIP");
+    const auto join = symbol<OpenSocket>(dll, "SteamAPI_ISteamNetworkingSockets_ConnectByIPAddress");
+    const auto local = symbol<void* (*)()>(dll, "SteamAPI_SteamNetworkingSockets_v012")();
+    const OpenSocket methods[]{
+        [](void* self, const NetAddress* addr, int count, const void* options) -> uint32_t {
+            auto& fixture = *static_cast<SocketFixture*>(self);
+            check(addr == &fixture.local && count == 0 && !options, "direct listen arguments");
+            return ++fixture.listeners == 1 ? 0x10023 : 0; // runtime rejects a second bind
+        },
+        [](void* self, const NetAddress* addr, int count, const void* options) -> uint32_t {
+            auto& fixture = *static_cast<SocketFixture*>(self);
+            check(addr == &fixture.remote && count == 2 && options == fixture.options, "direct join arguments");
+            ++fixture.joins;
+            return 0x20054;
+        }
+    };
+    SocketFixture fixture{methods};
+    fixture.local.port = fixture.remote.port = 27015;
+    fixture.remote.ipv6.back() = 1; // IPv6 loopback
+    for (void* unavailable : {local, static_cast<void*>(nullptr)}) {
+        check(!listen(unavailable, &fixture.local, 0, nullptr), "offline listener");
+        check(!join(unavailable, &fixture.remote, 2, fixture.options), "offline join");
+    }
+    check(listen(&fixture, &fixture.local, 0, nullptr) == 0x10023, "runtime listen handle");
+    check(!listen(&fixture, &fixture.local, 0, nullptr), "runtime bind failure");
+    check(join(&fixture, &fixture.remote, 2, fixture.options) == 0x20054 && fixture.joins == 1, "runtime connection handle");
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     check(argc == 2, "expected path to staged x64 bridge");
@@ -207,6 +248,7 @@ int wmain(int argc, wchar_t** argv)
     verifyOffline(flat,proxy);
     verifyOffline(flat,nullptr);
     verifyForwarding(flat);
+    verifyDirectSockets(dll);
     FreeLibrary(dll);
-    std::puts("PASS x64 Steam directory exports, legacy native accessors, offline defaults, opaque requests and callbacks");
+    std::puts("PASS x64 Steam directory exports, legacy native accessors, offline defaults, opaque requests, callbacks and IP listen/connect dispatch");
 }

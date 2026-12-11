@@ -3276,14 +3276,25 @@ __declspec(dllexport) bool SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueIn
 __declspec(dllexport) bool SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(void*, int, float) { return true; }
 __declspec(dllexport) bool SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueString(void*, int, const char*) { return true; }
 
-// ---- ISteamNetworkingSockets (real engine, SteamNetworkingSockets012) -------
-// Dispatch through g_gh_netsockets (acquired via GetISteamGenericInterface,
-// live even under the anon session). Slot map RE-confirmed from the retail
-// vtable (RVA 0x12a2bc8): the outer object is a 1:1 identity forwarder over the
-// canonical impl, so slots == SDK 1.60 header order. See
-// toolchain/steamclient_re/vtables.md. Transport rides Valve's real SDR relay
-// (we are logged in as a real user), so P2P works over the internet — no LAN.
+// ---- ISteamNetworkingSockets (client, SteamNetworkingSockets012) -----------
+// IP listeners and connections use the ordinary UDP address supplied by the
+// game. Steam's P2P methods below keep their identity-based transport.
 #define NS (g_gh_netsockets)
+static void* gh_ip_socket_target(void* self) {
+    return self == &g_iface_netsockets ? NS : self;
+}
+
+__declspec(dllexport) HSteamListenSocket SteamAPI_ISteamNetworkingSockets_CreateListenSocketIP(
+    void* self, const void* address, int optionCount, const void* options)
+{
+    return gh_vcall<HSteamListenSocket>(gh_ip_socket_target(self), 0, 0, address, optionCount, options);
+}
+
+__declspec(dllexport) HSteamNetConnection SteamAPI_ISteamNetworkingSockets_ConnectByIPAddress(
+    void* self, const void* address, int optionCount, const void* options)
+{
+    return gh_vcall<HSteamNetConnection>(gh_ip_socket_target(self), 1, 0, address, optionCount, options);
+}
 __declspec(dllexport) HSteamListenSocket SteamAPI_ISteamNetworkingSockets_CreateListenSocketP2P(void*, int nLocalVirtualPort, int nOptions, const void* pOptions) {
     return gh_vcall<HSteamListenSocket>(NS, 2, 0, nLocalVirtualPort, nOptions, pOptions);
 }

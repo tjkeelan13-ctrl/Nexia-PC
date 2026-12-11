@@ -563,13 +563,13 @@ EXPORTS
     SteamAPI_ISteamNetworkingSockets_CloseConnection
     SteamAPI_ISteamNetworkingSockets_CloseListenSocket
     SteamAPI_ISteamNetworkingSockets_ConfigureConnectionLanes
-    SteamAPI_ISteamNetworkingSockets_ConnectByIPAddress=steam_stub
+    SteamAPI_ISteamNetworkingSockets_ConnectByIPAddress
     SteamAPI_ISteamNetworkingSockets_ConnectP2P
     SteamAPI_ISteamNetworkingSockets_ConnectP2PCustomSignaling=steam_stub
     SteamAPI_ISteamNetworkingSockets_ConnectToHostedDedicatedServer=steam_stub
     SteamAPI_ISteamNetworkingSockets_CreateFakeUDPPort=steam_stub
     SteamAPI_ISteamNetworkingSockets_CreateHostedDedicatedServerListenSocket=steam_stub
-    SteamAPI_ISteamNetworkingSockets_CreateListenSocketIP=steam_stub
+    SteamAPI_ISteamNetworkingSockets_CreateListenSocketIP
     SteamAPI_ISteamNetworkingSockets_CreateListenSocketP2P
     SteamAPI_ISteamNetworkingSockets_CreateListenSocketP2PFakeIP=steam_stub
     SteamAPI_ISteamNetworkingSockets_CreatePollGroup
