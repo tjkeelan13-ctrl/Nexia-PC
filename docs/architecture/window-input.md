@@ -114,22 +114,21 @@ one large title ignores raw input until it has seen these messages.
 - Log lines include `BED inject activation`, `BED activation burst RELEASED`, and
   `RECON guest drained injected msg=`.
 
-### Experimental range filtering
+### Range filtering for mapped look
 
-A range-filtered read on the stock synthetic main-window path can keep returning
-empty when a pending activation or first queued message is outside the range.
-The Launcher experiment `GH_NEXIA_FILTERED_PUMP=1` (or a LocalState file
-`gh_nexia_filtered_pump.txt` containing `1`) selects the first matching event.
-Unmatched activation, key and mouse messages remain available for later reads.
-Target-window and owner-thread checks still apply. The CEF message-only queue
-already searches by range. The native x86 controller path used in upstream
-Half-Life 2 tests has its own queue and SDL2/XInput controller checks.
+When a controller profile maps the right stick to mouse movement, the Xbox
+launcher searches the synthetic window queue for the first message in the
+game's requested range. A game can read raw look input while an earlier strafe
+key or legacy mouse event waits for its own poll. A peek without removal leaves
+the message available. The 32-bit and 64-bit guest routes check the target
+window and the owner thread. Half-Life and Garry's Mod also use these checks
+with their other active controller mappings.
 
-The host fixture demonstrates that a mouse move ahead of a key or click cannot
-starve its matching range read in the experiment. Use an artifact-specific
-Series X A/B run to see whether this behavior contributes to the Garry’s Mod
-title-screen blocker. [Host fixture](../../toolchain/test_gh_injected_messages.sh) ·
-[Garry’s Mod input issue](../../KNOWN_ISSUES.md#nxp-gmod-001)
+For other layouts, `GH_NEXIA_FILTERED_PUMP=1` or a LocalState
+`gh_nexia_filtered_pump.txt` file containing `1` enables range searching for the
+64-bit synthetic main window. The CEF message-only queue has its own filtering.
+The Windows fixture polls for raw look before consuming the key and mouse
+messages, then checks that each event was delivered once. [Window fixture](../../toolchain/test_gh_window_startup.cpp)
 
 ## The `gh_rawinput` bitmask
 

@@ -1069,9 +1069,13 @@ static void GhPublishInputMask(uint16_t combos)
     g_guestMenuCaptureMask.store(capture);
     g_kmPadPointer.store(GhGuestForcedPointer() || (g_kmRemapOn && g_guestMenuRouter.Current()==ghguestmenu::Mode::Gameplay &&
         (g_ghProf.bind[GH_SRC_LS].kind==GH_TGT_MOUSE || g_ghProf.bind[GH_SRC_RS].kind==GH_TGT_MOUSE)));
+    // A mapped camera emits key, legacy mouse and raw mouse messages. Games can
+    // poll these ranges separately and can also read WGI in the same frame.
+    const bool filterMappedInput = g_kmRemapOn &&
+        (g_classicTitleActive || g_ghProf.bind[GH_SRC_RS].kind == GH_TGT_MOUSE);
     g_inputSwallowMask.store(s.buttons | (unsigned(s.ls)<<16) | (unsigned(s.rs)<<17) |
                              (unsigned(s.lt)<<18) | (unsigned(s.rt)<<19) |
-                             (unsigned(g_classicTitleActive && g_kmRemapOn)<<20));
+                             (unsigned(filterMappedInput)<<20));
 }
 
 static bool GhInputFilterMerged() { return (g_inputSwallowMask.load() & (1u<<20))!=0; }

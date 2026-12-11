@@ -38056,7 +38056,9 @@ struct GhWgiMenuOwner {
     }
 
     static bool IsReading(const std::atomic<::IUnknown*>& owner, void* self) {
-        if (!self || !owner.load()) return false;
+        auto* current = owner.load();
+        if (!self || !current) return false;
+        if (self == current) return true;
         winrt::com_ptr<::IUnknown> identity;
         return SUCCEEDED(static_cast<::IUnknown*>(self)->QueryInterface(IID_PPV_ARGS(identity.put()))) &&
                identity.get() == owner.load();
@@ -38494,15 +38496,21 @@ static HRESULT STDMETHODCALLTYPE Hook_WgiPadRead(void* self, GhWgiPadReading* ou
         out->Timestamp = ts;
         return hr;                                                        // #214
     }
-    const bool menuOwner = GhGuestMenuCapture() && GhWgiMenuOwner::IsReading(g_wgiMenuOwner.gamepad, self);
+    const bool mapped = GhInputFilterMerged();
+    const bool menuCapture = GhGuestMenuCapture() != 0;
+    const bool selected = (mapped || menuCapture) && GhWgiMenuOwner::IsReading(g_wgiMenuOwner.gamepad, self);
+    // The profile samples the selected pad. Never merge that pad into another
+    // controller or hide the other player's own axes when applying its mapping.
+    if (mapped && !selected) return hr;
+    const bool menuOwner = selected && menuCapture;
     if (g_kmRemapOn || menuOwner) GhInputMaskWgi(out, menuOwner);
 #endif
     if (GhWgiInjectOn()) {
         GhWgiMergeSynth(out);          // #214
 #ifdef GH_LAUNCHER
-        // Only these title adapters own the merged input too. Keep other
-        // titles' explicitly configured WGI injection probes unchanged.
-        if (GhInputFilterMerged() || menuOwner) GhInputMaskWgi(out, menuOwner);
+        // Merging can restore the stick which already generated mouse movement.
+        // Unbound axes and buttons still pass through the published mask.
+        if (mapped || menuOwner) GhInputMaskWgi(out, menuOwner);
 #endif
     }
     return hr;

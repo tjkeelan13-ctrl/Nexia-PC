@@ -61,6 +61,9 @@ def emit(directory):
     (directory / "gh_test_window_beds.inc").write_text(beds, encoding="utf-8")
     xinput = section("static DWORD WINAPI Bed_XInputGetState(DWORD idx", "static DWORD WINAPI Bed_XInputGetCapabilities")
     (directory / "gh_test_window_xinput.inc").write_text(xinput, encoding="utf-8")
+    wgi = section("static HRESULT STDMETHODCALLTYPE Hook_WgiPadRead(void* self",
+                  "static HRESULT STDMETHODCALLTYPE Hook_WgiNavRead(void* self")
+    (directory / "gh_test_window_wgi.inc").write_text(wgi, encoding="utf-8")
     knob = profile["knobs"]["gh_window_creation"]
     (directory / "gh_test_window_profile.inc").write_text(
         f"constexpr unsigned kProfileWindowCreation = {knob};\n", encoding="utf-8")

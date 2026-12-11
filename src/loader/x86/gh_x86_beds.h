@@ -982,14 +982,13 @@ inline uint64_t peek_message32(Machine& m, uint32_t msg_ptr, uint32_t mn, uint32
     };
 #ifdef GH_LAUNCHER
     std::unique_lock<std::mutex> lk(g_kmMutex);
-    // A classic FPS can ask for keyboard and raw mouse in separate passes.
-    // Preserve interleaved events and do not let a helper window/thread steal
-    // the main game's input. Keep unaffected titles on their existing route.
-    const bool classic=GhInputFilterMerged();
-    const ghinjected::Filter filter{classic ? hwnd_filter : 0, main_hwnd, mn, mx};
+    // A game using mapped camera input can ask for keys and raw mouse in
+    // separate passes. Leave interleaved events queued for their own filter.
+    const bool mapped = GhInputFilterMerged();
+    const ghinjected::Filter filter{mapped ? hwnd_filter : 0, main_hwnd, mn, mx};
     MSG q{};
-    if ((classic && main_owner && main_owner!=GetCurrentThreadId()) ||
-        !ghinjected::ReadQueued(g_kmQueue,q,filter,remove,classic && (mn || mx))) {
+    if ((mapped && main_owner && main_owner!=GetCurrentThreadId()) ||
+        !ghinjected::ReadQueued(g_kmQueue,q,filter,remove,mapped && (mn || mx))) {
         lk.unlock();
         return system_msg();
     }

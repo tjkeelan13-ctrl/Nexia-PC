@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <xinput.h>
+#include <intrin.h>
 #include <algorithm>
 #include <filesystem>
 #include <memory>
@@ -65,7 +66,11 @@ static bool BeginDestroy(HWND, Wnd*) { return false; }
 static void Destroy(HWND) {}
 static bool Peek(LPMSG, HWND, UINT, UINT, UINT, bool*) { return false; }
 }
+static bool GhInputFilterMerged();
+static uint32_t GhGuestMenuCapture();
+#define GH_LAUNCHER
 #include "gh_test_window_beds.inc"
+#undef GH_LAUNCHER
 
 // Feed XInput samples into the production profile interpreter. The title, pad,
 // filesystem and the platform sampling endpoints are fixtures. Event delivery and polling
@@ -79,6 +84,7 @@ static std::wstring g_guestRootDir;
 static std::mutex g_padMutex;
 static XINPUT_GAMEPAD g_padState{};
 struct GhWgiPadReading {
+    uint64_t Timestamp{};
     unsigned Buttons{};
     double LeftTrigger{}, RightTrigger{}, LeftThumbstickX{}, LeftThumbstickY{}, RightThumbstickX{}, RightThumbstickY{};
 };
@@ -94,6 +100,28 @@ static std::wstring GhResolveGuestFilePath(const wchar_t* p) { return std::files
 #define GH_XI_COUNT(tag) ((void)0)
 static DWORD g_padPacket;
 #include "gh_test_window_xinput.inc"
+
+// The production WGI hook sees two independent devices plus the host sampler.
+// Only the device endpoint, COM identity and optional injection are fixtures.
+static GhWgiPadReading physicalWgi;
+static int selectedPad, secondPad;
+struct GhWgiMenuOwner {
+    void* gamepad = &selectedPad;
+    static bool IsReading(void* owner, void* device) { return owner == device; }
+};
+static GhWgiMenuOwner g_wgiMenuOwner;
+static bool g_wgiHostPoll, injectWgi;
+static int mergeCount;
+static bool GhWgiInjectOn() { return injectWgi; }
+static void GhWgiMergeSynth(GhWgiPadReading* out) {
+    ++mergeCount;
+    out->RightThumbstickX = 1.;
+}
+static auto g_realWgiPadRead = +[](void*, GhWgiPadReading* out) -> HRESULT { *out=physicalWgi; return S_OK; };
+static uintptr_t g_wgiGuestThis, g_wgiCallerRa;
+static void* g_wgiFrameARA;
+static uintptr_t GhGuestRbx() { return 0; }
+#include "gh_test_window_wgi.inc"
 #undef GH_LAUNCHER
 
 struct Context { bool focused, submenu; int item, page, activated, backs, tab; };
@@ -322,6 +350,74 @@ static void testGuestMenu(HWND h) {
     std::puts("Guest menu: controller samples reached the Win32 WndProc, key polling and optional raw input");
 }
 
+static void testMappedCameraTransport(HWND h) {
+    GhTitle fixture{220,"builtin-wasd-vgui"};
+    g_title = &fixture;
+    GhInputOnGuestStart(fixture.steamAppId,L".",L"fixture.exe");
+    g_guestInputReady = true;
+    g_guestCursorReported = true;
+    g_guestCursorNull = true;
+    g_nexiaFilteredPump = false;
+    rawInputBits = 0;
+    sample();
+    MSG msg{};
+    while (Bed_PeekMessageW(&msg,h,0,0,PM_REMOVE)) {}
+    assert(GhInputFilterMerged());
+    for (int sign : {-1,1}) {
+        g_padState = {};
+        g_padState.sThumbLX = SHORT(-sign * 28000);
+        g_padState.sThumbRX = SHORT(sign * 24000);
+        g_inputTick = 0;
+        GhInputApply();
+        // First ask for only WM_INPUT. Both the movement key and WM_MOUSEMOVE
+        // are earlier in the queue. A peek must not consume any of the three.
+        MSG peek{};
+        assert(Bed_PeekMessageW(&peek,h,WM_INPUT,WM_INPUT,PM_NOREMOVE));
+        assert(Bed_PeekMessageW(&msg,h,WM_INPUT,WM_INPUT,PM_REMOVE) && msg.lParam == peek.lParam);
+        RAWINPUT raw{};
+        UINT bytes = sizeof(raw);
+        assert(Bed_GetRawInputData((HRAWINPUT)msg.lParam,RID_INPUT,&raw,&bytes,sizeof(RAWINPUTHEADER)) == sizeof(raw));
+        assert(raw.header.dwType == RIM_TYPEMOUSE && sign * raw.data.mouse.lLastX > 0);
+        assert(!Bed_PeekMessageW(&msg,h,WM_INPUT,WM_INPUT,PM_REMOVE));
+        const UINT strafe = sign > 0 ? 'A' : 'D';
+        checkKey(h,strafe,true,false);
+        assert(Bed_PeekMessageW(&msg,h,WM_MOUSEMOVE,WM_MOUSEMOVE,PM_REMOVE));
+        sample();
+        checkKey(h,strafe,false,false);
+        assert(!Bed_PeekMessageW(&msg,h,0,0,PM_REMOVE));
+    }
+
+    // Hybrid custom layout: left stick and buttons stay native while right
+    // stick is mouse look. Enable the optional WGI merge to exercise both paths.
+    GhInputMakeOff(g_ghProf);
+    g_ghProf.bind[GH_SRC_RS].kind = GH_TGT_MOUSE;
+    GhInputApplyEnabled(true);
+    physicalWgi = {};
+    physicalWgi.LeftThumbstickX = -.75;
+    physicalWgi.RightThumbstickX = .5;
+    physicalWgi.Buttons = 4;
+    GhWgiPadReading reading{};
+    for (bool inject : {false,true}) {
+        injectWgi = inject;
+        mergeCount = 0;
+        assert(Hook_WgiPadRead(&selectedPad,&reading) == S_OK);
+        assert(reading.RightThumbstickX == 0 && reading.LeftThumbstickX == -.75 && reading.Buttons == 4);
+        assert(Hook_WgiPadRead(&secondPad,&reading) == S_OK);
+        assert(reading.RightThumbstickX == .5 && reading.LeftThumbstickX == -.75 && reading.Buttons == 4);
+        g_wgiHostPoll = true;
+        assert(Hook_WgiPadRead(&selectedPad,&reading) == S_OK && reading.RightThumbstickX == .5);
+        g_wgiHostPoll = false;
+        assert(mergeCount == int(inject));
+    }
+    GhInputApplyEnabled(false);
+    assert(!GhInputFilterMerged());
+    assert(Hook_WgiPadRead(&selectedPad,&reading) == S_OK && reading.RightThumbstickX == 1.);
+    injectWgi = false;
+    g_guestInputReady = false;
+    g_title = nullptr;
+    std::puts("Mapped camera: filtered reads preserve strafe and raw look, WGI routes each stick once");
+}
+
 int main() {
     static_assert(sizeof(void*) == 8);
     SetEnvironmentVariableA("GH_WINDOW_CREATION", nullptr);
@@ -339,6 +435,7 @@ int main() {
     assert(context.focused);
     testGuestMenu(h);
     testRawWidths(h);
+    testMappedCameraTransport(h);
     assert(Bed_DestroyWindow(h));
     assert((lifecycle == std::vector<UINT>{WM_NCCREATE, WM_CREATE, WM_SETFOCUS, WM_DESTROY, WM_NCDESTROY}));
     assert(!Bed_GetWindowLongPtrW(h, 0));
