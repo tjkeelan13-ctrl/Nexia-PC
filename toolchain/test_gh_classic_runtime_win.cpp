@@ -42,10 +42,10 @@ static std::vector<KeyEvent> events;
 static std::vector<unsigned> rawDown;
 static void KM_Push(UINT msg,WPARAM vk,LPARAM) { events.push_back({msg,UINT(vk)}); }
 static void PushRawKeyboard(USHORT vk,USHORT,bool down,bool) { if (down) rawDown.push_back(vk); }
-static int mouse=0,wheel=0,lookX=0;
+static int mouse=0,wheel=0,lookX=0,lookY=0;
 static bool wrapMenuX=false;
-static void ApplyMouseSample(unsigned buttons,short dx,short,short scroll,bool wrap=false) {
-    wrapMenuX=wrap; mouse=buttons; wheel+=scroll; lookX+=dx;
+static void ApplyMouseSample(unsigned buttons,short dx,short dy,short scroll,bool wrap=false) {
+    wrapMenuX=wrap; mouse=buttons; wheel+=scroll; lookX+=dx; lookY+=dy;
 }
 #include "gh_input.h"
 
@@ -58,10 +58,95 @@ static void tick(WORD buttons=0,BYTE rt=0,SHORT lx=0,SHORT rx=0) {
     g_padState={}; g_padState.wButtons=buttons; g_padState.bRightTrigger=rt; g_padState.sThumbLX=lx; g_padState.sThumbRX=rx;
     GhInputApply();
 }
+// Replay one second of physical controller readings through the launcher's
+// actual profile selection, input pump and event sinks using its monotonic clock.
+static std::vector<std::pair<int,int>> cameraTrace(GhTitle title,int rate,SHORT strafe,SHORT aimX,SHORT aimY)
+{
+    launch(title);
+    g_guestCursorNull=true;
+    GhInputApplyAt(1000); // center on entry to arm both sticks
+    lookX=lookY=0;
+    std::vector<std::pair<int,int>> trace;
+    for (int sample=1;sample<=rate;++sample) {
+        g_padState.sThumbLX=strafe;
+        g_padState.sThumbRX=aimX;
+        g_padState.sThumbRY=aimY;
+        GhInputApplyAt(1000+1000*sample/rate);
+        trace.emplace_back(lookX,lookY);
+    }
+    return trace;
+}
+
+static void testGameplayCamera()
+{
+    GhTitle hl{70,"builtin-goldsrc"};
+    const GhTitle mapped[]={{4000,"builtin-gmod"},{220,"builtin-wasd-vgui"},
+                            {400,"builtin-wasd-vgui"},{10,"builtin-source"},{812,"builtin-wasd"}};
+    const auto oneSecond=cameraTrace(hl,60,0,21000,-7000).back();
+    assert(oneSecond.first>0 && oneSecond.second>0);
+    for (const int rate:{30,60,120}) {
+        const auto reference=cameraTrace(hl,rate,0,21000,-7000);
+        assert(reference.back()==oneSecond);
+        for (const auto& title:mapped) {
+            for (const SHORT strafe:{-24000,0,24000}) {
+                assert(cameraTrace(title,rate,strafe,21000,-7000)==reference);
+                assert(g_vkDown['A']==(strafe<0) && g_vkDown['D']==(strafe>0));
+                assert(g_inputFastAim);
+            }
+        }
+    }
+    auto fineAim=cameraTrace(hl,120,0,-4000,0);
+    assert(fineAim.back().first<0 && fineAim.back().second==0);
+    for (const auto& title:mapped) assert(cameraTrace(title,120,24000,-4000,0)==fineAim);
+
+    // A hybrid maps only the right stick. The game still owns the exact
+    // physical strafe magnitude, including shallow movement, and every button.
+    GhTitle hybrid{813,"builtin-native-look"};
+    assert(cameraTrace(hybrid,120,-7300,-4000,0)==fineAim);
+    g_padState.sThumbLY=-3001; g_padState.wButtons=XINPUT_GAMEPAD_A|XINPUT_GAMEPAD_LEFT_SHOULDER;
+    g_padState.bLeftTrigger=35; g_padState.bRightTrigger=179;
+    GhInputApplyAt(2010);
+    XINPUT_GAMEPAD xi=g_padState;
+    GhInputMaskXInput(&xi);
+    assert(xi.sThumbLX==-7300 && xi.sThumbLY==-3001 && !xi.sThumbRX && !xi.sThumbRY);
+    assert(xi.wButtons==g_padState.wButtons && xi.bLeftTrigger==35 && xi.bRightTrigger==179 && !mouse);
+    assert(!g_vkDown['A'] && !g_vkDown['S']);
+    GhWgiPadReading wgi{0x404,.15,.67,-.25,-.09,-.12,.42};
+    GhInputMaskWgi(&wgi);
+    assert(wgi.Buttons==0x404 && wgi.LeftTrigger==.15 && wgi.RightTrigger==.67 &&
+           wgi.LeftThumbstickX==-.25 && wgi.LeftThumbstickY==-.09 &&
+           wgi.RightThumbstickX==0. && wgi.RightThumbstickY==0.);
+
+    // Closing the guide with both sticks held must not turn or walk until
+    // they center. An immediate new tilt then resumes the same camera curve.
+    const int beforeGuide=lookX;
+    g_overlayOpen=true;
+    GhInputApplyAt(2020);
+    assert(!g_inputFastAim && lookX==beforeGuide);
+    g_overlayOpen=false;
+    GhInputResumeFromGuide();
+    GhInputApplyAt(2030);
+    assert(lookX==beforeGuide && !g_inputFastAim);
+    g_padState={}; GhInputApplyAt(2040);
+    g_padState.sThumbLX=20000; g_padState.sThumbRX=-22000;
+    GhInputApplyAt(2050);
+    assert(lookX<beforeGuide && g_inputFastAim);
+
+    GhTitle native{814,"builtin-off"};
+    auto passthrough=cameraTrace(native,60,-24000,21000,-7000);
+    assert(std::all_of(passthrough.begin(),passthrough.end(),
+        [](auto xy) {return xy.first==0 && xy.second==0;}));
+    xi=g_padState; GhInputMaskXInput(&xi);
+    assert(xi.sThumbLX==-24000 && xi.sThumbRX==21000 && xi.sThumbRY==-7000 && !g_inputFastAim);
+    std::printf("Gameplay look replay: 30/60/120 Hz, opposed/neutral/same strafe: %d,%d per second; "
+                "low deflection %d, hybrid and native ownership passed.\n",
+                oneSecond.first,oneSecond.second,fineAim.back().first);
+}
 int wmain(int argc,wchar_t** argv)
 {
     if (argc!=2 || !std::filesystem::create_directory(argv[1])) return 2;
     std::filesystem::current_path(argv[1]);
+    testGameplayCamera();
     GhTitle hl{70,"builtin-goldsrc"}, gmod{4000,"builtin-gmod"}, hl2{220,"builtin-wasd-vgui"};
     EnsureRealDir(L"valve");
     assert(ghrepo::WriteFileAtomic(L"valve\\config.cfg","unbindall\nbind W +forward\nbind D +moveright\nbind SPACE +moveleft\nbind J +jump\n"));
