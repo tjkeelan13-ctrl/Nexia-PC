@@ -28,6 +28,7 @@ try {
     & cl.exe /nologo /std:c++20 /utf-8 /EHsc /MT /O1 "/I$repo/src/loader" `
         "$repo/toolchain/test_gh_mesa_guest_win.cpp" /Fe:opengl.exe
     & .\opengl.exe
+    & .\opengl.exe --upload
     & cl.exe /nologo /std:c++20 /utf-8 /EHsc /MT /O1 "/I$repo/src/loader" "/I$repo/corpus/downloader" `
         "$repo/toolchain/test_gh_steam_startup.cpp" /Fe:startup.exe
     $exe = (Resolve-Path startup.exe).Path

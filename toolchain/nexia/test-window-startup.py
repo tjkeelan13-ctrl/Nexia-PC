@@ -18,7 +18,8 @@ args = parser.parse_args()
 profile = json.loads(args.profile.read_text(encoding="utf-8"))
 if (profile["match"]["steamAppId"] != 322170 or
         profile["match"]["exe"].lower() != "geometrydash.exe" or
-        profile["knobs"].get("gh_window_creation") != 1 or\n        profile["knobs"].get("gh_mesa_gl") != 1):
+        profile["knobs"].get("gh_window_creation") != 1 or
+        profile["knobs"].get("gh_mesa_gl") != 1):
     raise SystemExit("Geometry Dash is missing its x64 window-creation profile")
 
 loader = (LOADER / "guest_loader.cpp").read_text(encoding="utf-8")
