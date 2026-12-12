@@ -2,6 +2,7 @@
 // readable. Legacy installations predate the marker and still use the EXE scan.
 #pragma once
 #include <windows.h>
+#include "cm_install_record.h"
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -24,8 +25,7 @@ inline InstallState read_install_marker(const std::wstring& folder, uint32_t app
     DWORD size = 0;
     const bool read = ReadFile(file, text, sizeof(text), &size, nullptr) != FALSE;
     CloseHandle(file);
-    const std::string expected = "app=" + std::to_string(app) + "\ncomplete=1\n";
-    if (app && read && std::string_view(text, size) == expected) return InstallState::Complete;
+    if (app && read && complete_install_record(std::string_view(text, size), app)) return InstallState::Complete;
     return InstallState::Incomplete;
 }
 }

@@ -306,6 +306,17 @@ Failure Prepare(const std::wstring& dir, std::span<const Member> members,
     return Failure::None;
 }
 
+// Shared by the read-only travel check and Play. Recheck directory contents
+// after hashing so concurrent additions cannot silently enter a DLL search path.
+template<class Cancel>
+bool VerifiedSlot(const std::wstring& dir, Contents contents, std::span<const Member> members, Cancel cancelled)
+{
+    return contents == Contents::Clean && !cancelled() &&
+        std::all_of(members.begin(), members.end(), [&](const Member& m) {
+            return !cancelled() && Verified(dir + ghrepo::Widen(m.name), m);
+        }) && Inspect(dir, members) == Contents::Clean;
+}
+
 // A dirty directory may donate one of the three known members, never a
 // search path. Prefer an already-complete installation across process starts.
 // Only one fixed app-private destination exists, even across repeated retries.
@@ -320,10 +331,7 @@ Failure PrepareRuntime(const std::wstring& root, const std::wstring& localRoot, 
     for (size_t i = 0; i < slots.size(); ++i) {
         if (cancel) return Failure::Cancelled;
         contents[i] = Inspect(slots[i], members);
-        if (contents[i] == Contents::Clean &&
-            std::all_of(members.begin(), members.end(), [&](const Member& m) {
-                return !cancel && Verified(slots[i] + ghrepo::Widen(m.name), m);
-            }) && Inspect(slots[i], members) == Contents::Clean) {
+        if (VerifiedSlot(slots[i], contents[i], members, [&] { return cancel != 0; })) {
             selected = slots[i];
             return Failure::None;
         }
