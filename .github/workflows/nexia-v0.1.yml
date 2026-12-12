@@ -160,6 +160,9 @@ jobs:
           & cl.exe /nologo /std:c++20 /EHsc /MT /O1 /I src/loader tests/x86/test_native_wave.cpp "/Fo$env:RUNNER_TEMP/wave.obj" "/Fe$env:RUNNER_TEMP/wave.exe"
           & "$env:RUNNER_TEMP/wave.exe"
           if ($env:STAGE_PROFILE -eq 'steam-library') {
+            & cl.exe /nologo /std:c++20 /EHsc /MT /O1 /I src/loader toolchain/test_gh_save_points_win.cpp "/Fo$env:RUNNER_TEMP\saves.obj" "/Fe$env:RUNNER_TEMP\saves.exe"
+            $saveTest = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\save-test-$([guid]::NewGuid())"
+            & "$env:RUNNER_TEMP\saves.exe" "$($saveTest.FullName)"
             & cl.exe /nologo /std:c++20 /EHsc /MT /O2 /I src/loader toolchain/test_gh_memory_experiment_win.cpp "/Fo$env:RUNNER_TEMP/memprobe.obj" "/Fe$env:RUNNER_TEMP/memprobe.exe" /link bcrypt.lib
             & "$env:RUNNER_TEMP/memprobe.exe" "$env:RUNNER_TEMP/memprobe-fixture"
           }

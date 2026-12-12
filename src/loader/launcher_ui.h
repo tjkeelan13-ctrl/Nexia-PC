@@ -5649,7 +5649,9 @@ static bool LuiShaderBakeGate(const std::wstring& guest)
 // The Packages page. Returns when the user presses B.
 #ifdef GH_PACKAGED_STEAM_LIBRARY
 static bool LuiCheckOrPrepareSteamRuntime(LuiSteamRuntime& runtime);
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
 static void LuiLocalSteamFailure(uint32_t app, ghsession::Reason reason) noexcept;
+#endif
 static void LuiReportSteamSetupFailure(uint32_t app, ghsession::Reason reason) noexcept;
 static ghsession::Reason LuiSteamSetupReason(ghsteamrt::Failure failure);
 #endif
@@ -6290,7 +6292,9 @@ static bool LuiCheckOrPrepareSteamRuntime(LuiSteamRuntime& runtime)
 #ifdef GH_PACKAGED_STEAM_LIBRARY
 static void LuiReportSteamSetupFailure(uint32_t app, ghsession::Reason reason) noexcept
 {
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
     LuiLocalSteamFailure(app, reason);
+#endif
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
     try {
         const auto consent = g_luiCrashConsent.load();
@@ -8976,10 +8980,10 @@ static void LauncherThemes()
     }
 }
 
-#include "gh_console_history.h"
 #include "gh_ui_page_settings.h"
 #if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
 #include "gh_console_storage.h"
+#include "gh_console_history.h"
 #endif
 static void LuiOpenControllerBindings(const std::vector<LauncherItem>& games);
 #ifdef GH_NEXIA_MEMORY_EXPERIMENT_SHARING

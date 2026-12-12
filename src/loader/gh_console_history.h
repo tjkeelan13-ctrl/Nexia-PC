@@ -237,6 +237,7 @@ static bool LuiAutomaticSavePoint(const std::wstring& guest,uint32_t app,bool be
     }
     if (!store.liveExists || recovered == ghsaves::Status::Changed) return true;
     const auto result = SaveTask(L"Checking campaign saves…",[&]{ return store.Capture(app); });
+    if (result == ghsaves::Status::Saved) g_consoleNotices.Post(ghconsole::Event::Saved,GetTickCount64());
     if (result == ghsaves::Status::Unavailable) Diag("SAVES could not create automatic restore point");
     return true;
 }
