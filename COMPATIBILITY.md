@@ -10,6 +10,13 @@ reproduced results and do not replace the verified Greenhouse dataset in
 The current build milestone remains **v0.1**. Reports in this document do not
 change milestone scope or completion status.
 
+## December 12 dashboard and Half-Life retest
+
+- **User reports on Series X** include flashing, changing crops on Home, missing Portal artwork and a repeat exit when entering Half-Life’s Keyboard settings.
+- **Private report summary** for Half-Life on 0.1.2.99 shows native x86, a presented frame, a CRT abort and exit code 3. No missing API was reported. This evidence does not establish which control or function triggered the abort.
+- **Host evidence** includes a 300-frame Quick Play test that reproduced cache churn before the change. Four 300-frame runs after warm-up retained the covers and banners without repeated disk loads. Synthetic images exercise the same Direct2D cache, including app ID 400. The earlier 0.1.2.99 runtime failed a narrow label sizing test. The corrected runtime passes that test and mixed narrow and wide formatting cases.
+- **Xbox retest pending**. With Portal in Quick Play or My pins, leave Home idle and switch between rows. Check that the cover stays visible and correctly proportioned. From a fresh Half-Life launch, enter Keyboard, move through the list, back out and reopen the tab. Only if the tab stays open, change one binding, apply it, restore it and check that leaving Options succeeds. Keep entry and save failures separate.
+
 ## Hardware baseline test #001
 
 | Field | Reported result |

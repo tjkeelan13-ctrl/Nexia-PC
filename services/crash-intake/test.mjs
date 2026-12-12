@@ -135,6 +135,15 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
     const aborted = {...r, title:'half-life', architecture:'x86_native', outcome:'error_exit', reason:'none',
       exitCode:3, exceptionCode:null, events:['x86_begin','x86_crt_abort','x86_returned']};
     assert.equal(validReport(aborted),true);
+    for (const kind of ['assert','terminate','parameter','purecall','length','thread']) {
+      const marker = 'x86_crt_' + kind;
+      const detail = {...aborted, events:['x86_begin',marker,'x86_returned']};
+      assert.equal(validReport(detail),true);
+      for (const invalid of [{events:[marker,marker]},{events:[marker,'x86_crt_abort']},
+          {events:[marker + '_extra']},{events:[{marker}]},{architecture:'x64'},{exitCode:1},
+          {phase:'starting'},{outcome:'crash'},{missingApi:true}])
+        assert.equal(validReport({...detail,...invalid}),false);
+    }
     assert.equal(validReport({...aborted,phase:'frame_presented'}),true);
     for (const override of [{phase:'mapping_image'}, {architecture:'x64'}, {architecture:'x86_interpreter'},
         {outcome:'crash'}, {exitCode:1}, {exceptionCode:0xc0000005}, {missingApi:true},

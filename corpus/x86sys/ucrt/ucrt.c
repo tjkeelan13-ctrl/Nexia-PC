@@ -693,27 +693,18 @@ char* _get_narrow_winmain_command_line(void)
     cached = p;
     return p;
 }
-void terminate(void)
-{
-    dbg("ucrt: terminate() called");
-    abort();
-}
+__declspec(dllexport) const char nexia_crt_terminate_marker[] = "ucrt: terminate()";
+__declspec(dllexport) const char nexia_crt_parameter_marker[] = "ucrt: invalid parameter (noreturn)";
+__declspec(dllexport) const char nexia_crt_purecall_marker[] = "ucrt: pure virtual call";
+__declspec(dllexport) const char nexia_crt_length_marker[] = "ucrt: std::length_error";
+__declspec(dllexport) const char nexia_crt_thread_marker[] = "ucrt: std::_Throw_C_error";
+void terminate(void) { crt_abort_from(nexia_crt_terminate_marker); }
 void _invalid_parameter_noinfo(void) { dbg("ucrt: invalid parameter"); }
-void _invalid_parameter_noinfo_noreturn(void)
-{
-    dbg("ucrt: invalid parameter (noreturn)");
-    abort();
-}
+void _invalid_parameter_noinfo_noreturn(void) { crt_abort_from(nexia_crt_parameter_marker); }
 void _wassert(const wchar* msg, const wchar* file, unsigned line)
 {
-    char m[256], fl[256];
-    size_t i = 0;
-    for (; msg && msg[i] && i < 255; ++i) m[i] = (char)msg[i];
-    m[i] = 0;
-    for (i = 0; file && file[i] && i < 255; ++i) fl[i] = (char)file[i];
-    fl[i] = 0;
-    dbgf("ucrt: assertion failed: %s (%s:%u)", m, fl, line);
-    abort();
+    (void)msg; (void)file; (void)line;
+    crt_abort_from(nexia_crt_assert_marker);
 }
 // The CRT's top-level __except filter. Declining is deliberate: the loader
 // reports an unhandled guest exception with a stack, and swallowing the fault
@@ -771,7 +762,7 @@ void** __current_exception(void)         { return &g_cur_exc; }
 void** __current_exception_context(void) { return &g_cur_exc_ctx; }
 void   __std_terminate(void)             { terminate(); }
 void   __std_type_info_destroy_list(void* l) { (void)l; }
-void   _purecall(void) { dbg("ucrt: pure virtual call"); abort(); }
+void   _purecall(void) { crt_abort_from(nexia_crt_purecall_marker); }
 void*  _set_se_translator(void* f) { (void)f; return NULL; }
 
 // A C++ throw. RaiseException is the right shape -- the loader walks FS:[0]
@@ -944,13 +935,13 @@ int  _Mtx_unlock(void* m)                  { LeaveCriticalSection((CRITICAL_SECT
 
 void gh_xlength_error(const char* what)
 {
-    dbgf("ucrt: std::length_error: %s", what ? what : "(null)");
-    abort();
+    (void)what;
+    crt_abort_from(nexia_crt_length_marker);
 }
 void gh_throw_c_error(int code)
 {
-    dbgf("ucrt: std::_Throw_C_error(%d)", code);
-    abort();
+    (void)code;
+    crt_abort_from(nexia_crt_thread_marker);
 }
 
 // ---- the api-set anchor ---------------------------------------------------

@@ -50,17 +50,24 @@ function validVersion(value) {
     value.split('.').every(s => String(Number(s)) === s && Number(s) <= 65535);
 }
 
+// One fixed CRT category per confirmed native exit. No assertion text,
+// module paths, arguments, key names or pointer values cross the wire.
+const crtFailures = new Set(['x86_crt_abort', 'x86_crt_assert', 'x86_crt_terminate',
+  'x86_crt_parameter', 'x86_crt_purecall', 'x86_crt_length', 'x86_crt_thread']);
+
 function validEvents(events, report) {
   if (!Array.isArray(events) || !events.length || events.length > 16) return false;
   let hasSite = false;
   let hasSdkImport = false;
+  let hasCrtFailure = false;
   const afterEntry = report.phase === 'guest_execution' || report.phase === 'frame_presented';
   for (const event of events) {
     if (logEvents.has(event)) continue;
-    if (event === 'x86_crt_abort') {
-      if (events.indexOf(event) !== events.lastIndexOf(event) || report.architecture !== 'x86_native' ||
+    if (crtFailures.has(event)) {
+      if (hasCrtFailure || report.architecture !== 'x86_native' ||
           !afterEntry || report.outcome !== 'error_exit' || report.exitCode !== 3 ||
           report.exceptionCode !== null || report.missingApi !== false) return false;
+      hasCrtFailure = true;
       continue;
     }
     if (event === 'window_class_registered' || event === 'window_handle_returned') {

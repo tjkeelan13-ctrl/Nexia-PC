@@ -2,6 +2,7 @@
 #pragma once
 
 #include "gh_zip.h"
+#include "gh_crash_trace.h"
 
 #include <array>
 #include <atomic>
@@ -232,7 +233,7 @@ struct NativeResult {
     NativeEnd kind = NativeEnd::Unreported;
     uint32_t code = 0;
     Reason reason = Reason::None;
-    bool crtAbort = false;
+    ghcollect::TraceEvent crtAbort = ghcollect::TraceEvent::None;
 };
 
 class NativeExitSignal {

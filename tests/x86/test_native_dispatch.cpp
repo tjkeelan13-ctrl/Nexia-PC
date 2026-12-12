@@ -185,26 +185,45 @@ static bool CheckPackagedCrt(const std::filesystem::path& directory, const std::
     put(frame, &code, 4);
     assert(cpu.call_guest(machine.export_addr(runtime, "_exit", 0), frame));
     assert(cpu.run(10000) == ghx86::Status::HostCall && cpu.host_call_target == exitGate);
-    assert(!machine.crt_abort_observed.load());
-    assert(cpu.call_guest(machine.export_addr(runtime, "abort", 0), frame));
-    assert(cpu.run(10000) == ghx86::Status::HostCall && cpu.host_call_target == debugGate);
-    bool ok = true;
-    auto ret = cpu.pop32(ok);
-    const auto marker = cpu.pop32(ok);
-    assert(ok);
-    machine.observe_crt_debug_pointer(narrow); // a label in user-owned data
-    ghx86::g_x86_sys_dir = L"DifferentFolder\\";
-    machine.observe_crt_debug_pointer(marker);
-    assert(!machine.crt_abort_observed.load());
-    ghx86::g_x86_sys_dir = ghx86::Machine::dir_of(runtime.path);
-    machine.observe_crt_debug_pointer(marker);
-    assert(machine.crt_abort_observed.load());
-    cpu.eip = ret;
-    assert(cpu.run(10000) == ghx86::Status::HostCall && cpu.host_call_target == exitGate);
-    cpu.pop32(ok);
-    assert(cpu.pop32(ok) == 3 && ok);
+    using E = ghcollect::TraceEvent;
+    assert(machine.crt_abort_observed.load() == E::None);
+    auto checkAbort = [&](const char* function, E expected) {
+        machine.crt_abort_observed.store(E::None);
+        const auto target = machine.export_addr(runtime,function,0);
+        // Deliberately invalid sentinels. Fatal paths must not dereference
+        // arbitrary assertion text or attempt to format an exception string.
+        const uint32_t args[] = {1,2,3};
+        put(frame,args,sizeof args);
+        assert(target && cpu.call_guest(target,frame));
+        assert(cpu.run(10000) == ghx86::Status::HostCall && cpu.host_call_target == debugGate);
+        bool ok = true;
+        auto ret = cpu.pop32(ok);
+        const auto marker = cpu.pop32(ok);
+        assert(ok);
+        machine.observe_crt_debug_pointer(narrow); // a label in user-owned data
+        machine.observe_crt_debug_pointer(marker+1);
+        ghx86::g_x86_sys_dir = L"DifferentFolder\\";
+        machine.observe_crt_debug_pointer(marker);
+        assert(machine.crt_abort_observed.load() == E::None);
+        ghx86::g_x86_sys_dir = ghx86::Machine::dir_of(runtime.path);
+        machine.observe_crt_debug_pointer(marker);
+        assert(machine.crt_abort_observed.load() == expected);
+        cpu.eip = ret;
+        assert(cpu.run(10000) == ghx86::Status::HostCall && cpu.host_call_target == exitGate);
+        cpu.pop32(ok);
+        assert(cpu.pop32(ok) == 3 && ok);
+    };
+    checkAbort("abort",E::X86CrtAbort);
+    checkAbort("_assert",E::X86CrtAssert);
+    checkAbort("_wassert",E::X86CrtAssert);
+    checkAbort("terminate",E::X86CrtTerminate);
+    checkAbort("__std_terminate",E::X86CrtTerminate);
+    checkAbort("_purecall",E::X86CrtPurecall);
+    checkAbort("_invalid_parameter_noinfo_noreturn",E::X86CrtParameter);
+    checkAbort("?_Xlength_error@std@@YAXPBD@Z",E::X86CrtLength);
+    checkAbort("?_Throw_C_error@std@@YAXH@Z",E::X86CrtThread);
     ghx86::g_x86_sys_dir = savedDirectory;
-    std::puts("Packaged x86 abort distinguished from ordinary exit(3).");
+    std::puts("Packaged x86 CRT distinguished seven fatal paths from ordinary exit(3).");
     return true;
 }
 

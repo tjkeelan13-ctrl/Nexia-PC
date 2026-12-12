@@ -1230,14 +1230,16 @@ static u32 g_seed = 1;
 void srand(unsigned s) { g_seed = s; }
 int rand(void) { g_seed = g_seed * 214013u + 2531011u; return (int)((g_seed >> 16) & 0x7FFF); }
 
-// A private identity for the loader to recognize abort() without collecting
-// a guest's diagnostic text or treating every exit(3) as a CRT abort.
+// Only the address of a private data export identifies a fatal runtime
+// path. Never forward guest strings, assertion arguments or file names.
 __declspec(dllexport) const char nexia_crt_abort_marker[] = "msvcrt: abort()";
-void abort(void)
+__declspec(dllexport) const char nexia_crt_assert_marker[] = "msvcrt: assertion failed";
+static void crt_abort_from(const char* marker)
 {
-    OutputDebugStringA(nexia_crt_abort_marker);
+    OutputDebugStringA(marker);
     ExitProcess(3);
 }
+void abort(void) { crt_abort_from(nexia_crt_abort_marker); }
 void exit(int code) { ExitProcess((u32)code); }
 void _amsg_exit(int code)
 {
@@ -1248,10 +1250,8 @@ void _amsg_exit(int code)
 }
 void _assert(const char* msg, const char* file, unsigned line)
 {
-    char b[600];
-    sprintf(b, "msvcrt: assertion failed: %.300s, file %.200s, line %u", msg ? msg : "", file ? file : "", line);
-    OutputDebugStringA(b);
-    abort();
+    (void)msg; (void)file; (void)line;
+    crt_abort_from(nexia_crt_assert_marker);
 }
 
 typedef void (*vfn)(void);

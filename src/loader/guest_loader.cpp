@@ -53075,7 +53075,9 @@ static bool MapAndRun32(const std::vector<uint8_t>& file)
         return false;
     }
 
-    if (completion.crtAbort) GhDiagStage(ghcollect::TraceEvent::X86CrtAbort, "X86 packaged CRT reported abort");
+    if (completion.crtAbort != ghcollect::TraceEvent::None)
+        GhDiagStage(completion.crtAbort, "X86 packaged CRT reported " +
+                    std::string(ghcollect::TraceNames[static_cast<size_t>(completion.crtAbort)]));
     GhDiagStage(ghcollect::TraceEvent::X86Returned, "STAGE=x86_guest_done PASS result=" + std::to_string(result));
     g_guestExitCode = (int)result;
     g_guestExited = true;

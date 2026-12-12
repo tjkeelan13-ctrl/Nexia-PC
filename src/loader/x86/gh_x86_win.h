@@ -28,6 +28,7 @@
 #include <deque>
 #include <vector>
 
+#include "../gh_crash_trace.h"
 #include "gh_pe32.h"
 #include "gh_x86_cpu.h"
 #include "gh_x86_thunk.h"
@@ -2755,7 +2756,7 @@ struct Machine {
     // dependencies, and a reference into the container must survive that.
     std::deque<GuestDll> dlls;
 
-    std::atomic<bool> crt_abort_observed{false};
+    std::atomic<ghcollect::TraceEvent> crt_abort_observed{ghcollect::TraceEvent::None};
 
     void observe_crt_debug_pointer(uint32_t pointer)
     {
@@ -2767,11 +2768,11 @@ struct Machine {
             // Only compare an address in our packaged runtime with its private
             // data export. A game-local DLL or a copy of the text cannot match.
             for (const auto& entry : dll->exports) {
-                if (entry.name == "nexia_crt_abort_marker" && entry.forward.empty() &&
-                    entry.rva == pointer - dll->base) {
-                    crt_abort_observed.store(true, std::memory_order_release);
-                    return;
-                }
+                if (!entry.forward.empty() || entry.rva != pointer - dll->base) continue;
+                const auto marker = ghcollect::CrtMarker(entry.name);
+                if (marker == ghcollect::TraceEvent::None) continue;
+                crt_abort_observed.store(marker, std::memory_order_release);
+                return;
             }
         }
     }

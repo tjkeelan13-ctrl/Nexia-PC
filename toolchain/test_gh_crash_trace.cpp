@@ -10,6 +10,17 @@ int main()
 {
     using namespace ghcollect;
     using E = TraceEvent;
+    static_assert(static_cast<unsigned>(E::X86CrtAbort)==20); // preserve queued reports
+    static_assert(CrtMarker("nexia_crt_assert_marker.extra")==E::None);
+    for (const auto event : {E::X86CrtAbort,E::X86CrtAssert,E::X86CrtTerminate,E::X86CrtParameter,
+                              E::X86CrtPurecall,E::X86CrtLength,E::X86CrtThread}) {
+        Trace failure, restored;
+        failure.Add(E::X86Begin);
+        failure.Add(event);
+        failure.Add(E::X86Returned);
+        assert(DecodeTrace(EncodeTrace(failure),restored) && failure==restored);
+        assert(WithTrace("{}",restored).find(TraceNames[static_cast<size_t>(event)])!=std::string::npos);
+    }
     Trace trace;
     trace.Add(E::GuestRead);
     trace.Add(E::GuestRead);

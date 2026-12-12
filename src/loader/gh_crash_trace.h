@@ -13,16 +13,31 @@ enum class TraceEvent : uint8_t {
     None, SteamBridgeLoaded, SteamEngineBegin, SteamEngineReturned, GuestRead,
     X86Begin, X86Failed, X86Returned, ImageAllocated, ImageRelocated, ImportsBound,
     ProtectionsSet, TlsCallbacks, EntryCalled, GuestException, EntryReturned, GuestExit, GlContextDeclined,
-    WindowClassRegistered, WindowHandleReturned, X86CrtAbort
+    WindowClassRegistered, WindowHandleReturned, X86CrtAbort,
+    X86CrtAssert, X86CrtTerminate, X86CrtParameter, X86CrtPurecall, X86CrtLength, X86CrtThread
 };
 
 inline constexpr auto TraceNames = std::to_array<std::string_view>({
     "", "steam_bridge_loaded", "steam_engine_begin", "steam_engine_returned", "guest_read",
     "x86_begin", "x86_failed", "x86_returned", "image_allocated", "image_relocated", "imports_bound",
     "protections_set", "tls_callbacks", "entry_called", "guest_exception", "entry_returned", "guest_exit", "gl_context_declined",
-    "window_class_registered", "window_handle_returned", "x86_crt_abort"
+    "window_class_registered", "window_handle_returned", "x86_crt_abort",
+    "x86_crt_assert", "x86_crt_terminate", "x86_crt_parameter", "x86_crt_purecall", "x86_crt_length", "x86_crt_thread"
 });
-static_assert(TraceNames.size() == static_cast<size_t>(TraceEvent::X86CrtAbort) + 1);
+static_assert(TraceNames.size() == static_cast<size_t>(TraceEvent::X86CrtThread) + 1);
+
+inline constexpr TraceEvent CrtMarker(std::string_view symbol)
+{
+    using enum TraceEvent;
+    if (symbol == "nexia_crt_abort_marker") return X86CrtAbort;
+    if (symbol == "nexia_crt_assert_marker") return X86CrtAssert;
+    if (symbol == "nexia_crt_terminate_marker") return X86CrtTerminate;
+    if (symbol == "nexia_crt_parameter_marker") return X86CrtParameter;
+    if (symbol == "nexia_crt_purecall_marker") return X86CrtPurecall;
+    if (symbol == "nexia_crt_length_marker") return X86CrtLength;
+    if (symbol == "nexia_crt_thread_marker") return X86CrtThread;
+    return None;
+}
 
 class Trace {
 public:

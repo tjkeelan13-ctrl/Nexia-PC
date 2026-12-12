@@ -185,6 +185,8 @@ The player reported uneven camera motion when strafing and turning in some games
 
 ## HL-002 — Crash on opening keyboard settings
 
+**December 12 follow-up.** The player still reports a crash entering Keyboard. A 0.1.2.99 Half-Life report recorded a frame followed by a native x86 CRT abort with exit code 3. It cannot identify the active menu. The released DLL failed a separate host test for narrow control labels. The correction passes the same test. Keep HL-002 open until the full [controller retest](COMPATIBILITY.md#december-12-dashboard-and-half-life-retest) succeeds on Series X.
+
 **December 4 follow-up.** Hovering over the tab is sufficient according to the player. The inbox recorded a native x86 return of 3 after a frame. Host tests reproduced a C runtime bug formatting binding labels with the previous package. Opening, using and leaving the Keyboard tab on the console remain the acceptance checks. Controller sensitivity can also be adjusted from the in-game Nexia guide. [Retest record and controls](COMPATIBILITY.md#december-4-series-x-retest-on-01236)
 
 **Source:** Hardware baseline test #001
@@ -193,9 +195,9 @@ The player reported uneven camera motion when strafing and turning in some games
 
 **Title:** Half-Life
 
-**Status:** User-reported; reproduction details required
+**Open** until the failing call and hardware behavior are established.
 
-Opening keyboard settings reportedly crashes Half-Life. Movement, aiming, and campaign save/load work in the reported setup. The loader version, active title configuration, and crash location are unknown.
+The original report described a crash opening keyboard settings with working movement, aiming and campaign save/load.
 
 A later Series X report confirms that the game starts and runs well but still crashes when overwriting controls. Keep opening the menu and saving a changed binding as separate reproduction steps. Native x86 file replacement now follows the same virtual filesystem path as file creation. A second correction removes an invalid iterator range in rename logging. A Windows fixture replaced the same binding file repeatedly and preserved its existing data when a replacement failed. Neither fault has been linked to the reported game crash on hardware.
 

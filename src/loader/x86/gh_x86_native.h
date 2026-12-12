@@ -1904,8 +1904,8 @@ inline bool RunPe32Native(const std::vector<uint8_t>& file, uint32_t& result, st
     if (stopped.kind == ghsession::NativeEnd::Unreported) stopped.reason = ghsession::Reason::NativeUnreported;
     if (completion) {
         *completion = stopped;
-        completion->crtAbort = stopped.kind == ghsession::NativeEnd::Exit && stopped.code == 3 &&
-                               m.crt_abort_observed.load(std::memory_order_acquire);
+        if (stopped.kind == ghsession::NativeEnd::Exit && stopped.code == 3)
+            completion->crtAbort = m.crt_abort_observed.load(std::memory_order_acquire);
     }
     result = stopped.code;
     log("X86N guest exited " + hex(result) + " after " + std::to_string(GetTickCount64() - t0) +
