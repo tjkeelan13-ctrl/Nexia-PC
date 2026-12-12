@@ -72,7 +72,18 @@ struct KeyboardBeds {
         const bool extended = (flags & (1u << 24)) != 0;
         const bool generic = (flags & (1u << 25)) != 0;
         UINT vk = Map(scan | (extended ? 0xe000u : 0), 3 /* MAPVK_VSC_TO_VK_EX */, nullptr, false, false);
-        if (!vk) vk = StandardKey(scan,extended);
+        if (!vk) vk = StandardKey(scan, extended);
+        if (!vk && !extended) {
+            // Physical punctuation keys include the common console and
+            // previous/next equipment binds. Prefer the actual layout above.
+            switch (scan) {
+            case 0x0c: return L"-"; case 0x0d: return L"=";
+            case 0x1a: return L"["; case 0x1b: return L"]";
+            case 0x27: return L";"; case 0x28: return L"'";
+            case 0x29: return L"`"; case 0x2b: return L"\\";
+            case 0x33: return L","; case 0x34: return L"."; case 0x35: return L"/";
+            }
+        }
         // Some layouts map both the keypad and the dedicated navigation key
         // to VK_UP, VK_HOME, etc. Their key names still distinguish the pad.
         if (!extended && scan >= 0x47 && scan <= 0x53) {

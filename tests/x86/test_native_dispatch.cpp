@@ -325,6 +325,10 @@ static void CheckGuestKeys(ghx86::Machine& machine)
     assert(Empty::AnsiName(0x011d0000,page,8)==7 && !strcmp(page,"Right C"));
     assert(Empty::AnsiName(0x00390000,page,8)==5 && !strcmp(page,"Space"));
     assert(Empty::AnsiName(0x00580000,page,8)==3 && !strcmp(page,"F12"));
+    assert(Empty::AnsiName(0x00290000,page,8)==1 && page[0]==0x60 && !page[1]);
+    assert(Empty::AnsiName(0x002b0000,page,8)==1 && !strcmp(page,"\\"));
+    assert(Empty::AnsiName(0x00350000,page,8)==1 && !strcmp(page,"/"));
+    assert(Empty::AnsiName(0x01350000,page,8)==5 && !strcmp(page,"Num /"));
     assert(Empty::AnsiName(0x00590000,page,8)==0 && !page[0]);
     assert(Empty::AnsiName(0x00110000,page,1)==0 && !page[0]);
     assert(ghx86::KeyboardBeds<WideKeyboard>::AnsiName(0x00110000,page,8)==5 && !strcmp(page,"Local"));
