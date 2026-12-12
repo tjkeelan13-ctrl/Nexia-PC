@@ -3,7 +3,7 @@
 #include <algorithm>
 
 namespace ghstorebrowse {
-inline constexpr int Categories = 4;
+inline constexpr int Categories = 6;
 inline constexpr int Tiles = 5;
 enum class Direction { Left, Right, Up, Down };
 

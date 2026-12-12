@@ -10,6 +10,7 @@ struct Reader {
     std::mutex mutex;
     std::shared_ptr<const Page> page;
     Browse browse;
+    std::vector<uint32_t> visibleExtras;
     std::vector<Item> search;
     std::string searchTerm;
     ULONGLONG browseAt{}, searchAt{}, failedAt{};
@@ -182,9 +183,16 @@ inline std::shared_ptr<const Page> Snapshot()
     std::lock_guard lock(st.mutex);
     return st.page;
 }
-inline bool Contains(uint32_t app)
-{
-    auto page=Snapshot();
-    return page && Includes(*page,app);
+// Visible wishlist and recommendation cards may request public metadata. This
+// list never enters the owned-library, transfer or authorization paths.
+inline void SetVisibleExtras(std::vector<uint32_t> apps) {
+    std::lock_guard lock(State().mutex);
+    State().visibleExtras=std::move(apps);
+}
+inline bool Contains(uint32_t app) {
+    auto& st=State();
+    std::lock_guard lock(st.mutex);
+    return app && ((st.page && Includes(*st.page,app)) ||
+        std::find(st.visibleExtras.begin(),st.visibleExtras.end(),app)!=st.visibleExtras.end());
 }
 } // namespace ghcatalog

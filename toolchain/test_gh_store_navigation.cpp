@@ -20,7 +20,7 @@ static void CheckReachability(int count)
     while (!pending.empty()) {
         const auto focus = pending.front();
         pending.pop();
-        assert(focus.category >= 0 && focus.category < 4);
+        assert(focus.category >= 0 && focus.category < ghstorebrowse::Categories);
         if (!visited.emplace(focus.category, focus.selected, focus.rail).second) continue;
         if (focus.rail) {
             railCategories.insert(focus.category);
@@ -34,7 +34,7 @@ static void CheckReachability(int count)
             pending.push(next);
         }
     }
-    assert(railCategories.size() == 4);
+    assert(railCategories.size() == ghstorebrowse::Categories);
     assert(reachableCards.size() == static_cast<size_t>(count));
 }
 

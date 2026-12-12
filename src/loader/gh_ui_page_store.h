@@ -7,6 +7,9 @@ struct GhStoreCard {
     uint32_t app = 0;
     std::wstring name, price;
     int discount = 0;
+    std::wstring compatibility;
+    int libraryRow = -1;
+    std::string image,quote;
 };
 struct GhStoreBrowseVM {
     int category = 1, selected = 0;
@@ -20,11 +23,12 @@ struct GhStoreProductVM {
     int selected = 0;
     bool confirmed = false;
     int scroll = 0;
+    bool wishlisted = false;
     std::wstring compatibility;
 };
 
 namespace ghstoreui {
-inline constexpr const wchar_t* Categories[] = {L"Search",L"New releases",L"Top sellers",L"Deals"};
+inline constexpr const wchar_t* Categories[] = {L"Search",L"New releases",L"Top sellers",L"Deals",L"Wishlist",L"For you"};
 inline void Art(const D2D1_RECT_F& r, uint32_t app, float unit) {
     if (GhUiArtDraw(r,app,GH_ART_STORE,1.f,.45f)) return;
     using namespace ghmetro;
@@ -38,7 +42,7 @@ inline void Card(const GhStoreCard& card, D2D1_RECT_F r, bool focus, bool large,
     const auto titleH=(large ? 58.f : 40.f)*fs;
     const auto metaH=card.price.empty() ? 0.f : 33.f*fs;
     const float pad=(large ? 20.f : 13.f)*unit;
-    Art(r,card.app,unit);
+    if (card.libraryRow<0 || !GhUiArtDraw(r,card.app,GH_ART_HERO,1.f,.45f)) Art(r,card.app,unit);
     const auto strip=D2D1::RectF(r.left,(std::max)(r.top,r.bottom-titleH-metaH-7.f*unit),r.right,r.bottom);
     Fill(strip,0x0a1724,.93f);
     if (card.discount>0) {
@@ -47,6 +51,14 @@ inline void Card(const GhStoreCard& card, D2D1_RECT_F r, bool focus, bool large,
         Fill(tag,Color(GH_ROLE_SELECTION));
         const auto amount=L"−"+std::to_wstring(card.discount)+L"%";
         Text(amount.c_str(),Type::Detail,GhUiInset(tag,4.f*unit,0),Color(GH_ROLE_TEXT_ON_SEL),DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+    if (!card.compatibility.empty()) {
+        auto tag=D2D1::RectF(r.left+(GhUiW(r)*.42f),r.top+pad,r.right-pad,r.top+pad+35.f*fs);
+        const float width=(std::min)(GhUiW(tag),GhUiMeasure(card.compatibility.c_str(),GH_TYPE_SMALL)+20.f*unit);
+        tag.left=tag.right-width;
+        Fill(tag,0x112534,.93f);
+        GhUiTextDraw(card.compatibility.c_str(),GH_TYPE_SMALL,GhUiInset(tag,7.f*unit,0),
+                     GH_ROLE_TEXT,DWRITE_TEXT_ALIGNMENT_CENTER);
     }
     auto words=GhUiInset(strip,pad,2.f*unit);
     Text(card.name.c_str(),large ? Type::Feature : Type::Tile,GhUiCutTop(words,(std::min)(GhUiH(words),titleH)),white);
@@ -85,7 +97,7 @@ inline void GhUiPageStore(const GhStoreBrowseVM& vm) {
     Text(L"Steam Store",Type::Feature,GhUiCutTop(inner,78.f*fs),Color(GH_ROLE_TEXT));
     Fill(GhUiCutTop(inner,2.f*s),Mix(Color(GH_ROLE_PANEL),Color(GH_ROLE_TEXT),20));
     inner.top+=18.f*s;
-    const float h=(std::min)(82.f*fs,GhUiH(inner)/5);
+    const float h=(std::min)(82.f*fs,(GhUiH(inner)-(ghstorebrowse::Categories-1)*gap)/ghstorebrowse::Categories);
     for (int i=0;i<ghstorebrowse::Categories;++i) {
         auto r=GhUiCutTop(inner,h);
         inner.top+=gap;
@@ -103,7 +115,7 @@ inline void GhUiPageStore(const GhStoreBrowseVM& vm) {
         if (focus) Focus(r,s);
     }
     auto title=GhUiCutTop(pane,78.f*fs);
-    std::wstring heading=ghstoreui::Categories[std::clamp(vm.category,0,3)];
+    std::wstring heading=ghstoreui::Categories[std::clamp(vm.category,0,ghstorebrowse::Categories-1)];
     if (vm.category==0 && !vm.query.empty()) heading=L"Results for “"+vm.query+L"”";
     const int count=int(vm.cards.size()), base=vm.selected/ghstorebrowse::Tiles*ghstorebrowse::Tiles;
     if (count>ghstorebrowse::Tiles) {
@@ -158,9 +170,10 @@ inline int GhUiPageStoreProduct(const GhStoreProductVM& vm) {
     Fill(right,Color(GH_ROLE_PANEL_ALT));
     right=GhUiInset(right,pad,pad);
     if (!vm.card.price.empty()) Text(vm.card.price.c_str(),Type::Feature,GhUiCutTop(right,65.f*fs),Color(GH_ROLE_TEXT));
-    const wchar_t* actions[]={L"Open Steam on Xbox",L"Show Steam QR code",vm.confirmed ? L"Open in library" : L"Check ownership"};
-    for (int i=0;i<3;++i) {
-        auto button=GhUiCutTop(right,(std::min)(67.f*fs,GhUiH(area)*.15f));
+    const wchar_t* actions[]={L"Open Steam on Xbox",L"Show Steam QR code",vm.confirmed ? L"Open in library" : L"Check ownership",
+        vm.wishlisted ? L"Remove from wishlist" : L"Add to wishlist"};
+    for (int i=0;i<4;++i) {
+        auto button=GhUiCutTop(right,(std::min)(58.f*fs,GhUiH(area)*.123f));
         const bool focus=vm.selected==i;
         GhUiFocusPaint animate(ghuimotion::Part::Choice,i,button,focus);
         Panel(button,Color(focus ? GH_ROLE_SELECTION : GH_ROLE_PANEL),s);

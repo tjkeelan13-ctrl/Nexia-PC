@@ -10917,8 +10917,11 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
 #endif
             if (action != GhDashboardAction::None) {
                 if (action == GhDashboardAction::Library || action == GhDashboardAction::Recent ||
-                    action == GhDashboardAction::Installed || action == GhDashboardAction::Available ||
-                    action == GhDashboardAction::Search) {
+                    action == GhDashboardAction::Installed || action == GhDashboardAction::Available
+#ifndef GH_PACKAGED_STEAM_LIBRARY
+                    || action == GhDashboardAction::Search
+#endif
+                    ) {
                     // The dashboard has no search field. Drop physical keys
                     // typed here so they cannot land in Library search.
                     {
@@ -10947,16 +10950,20 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                         }
                     }
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-                } else if (action == GhDashboardAction::Store) {
-                    const auto app = LuiOpenSteamStore(returningToStore);
+                } else if (action == GhDashboardAction::Store || action == GhDashboardAction::Search) {
+                    const auto selected = LuiOpenSteamStore(all,returningToStore,action==GhDashboardAction::Search);
+                    const auto app=selected.app;
                     rebuild();
-                    if (app && !LuiSteamQrRequired() && g_luiOwnedApps.count(app)) {
+                    if (selected && (selected.library || (!LuiSteamQrRequired() && g_luiOwnedApps.count(app)))) {
                         ws.drawer = 0;
                         ws.inDrawers = false;
                         g_pickQuery.clear();
                         g_pickSelStart = g_pickSelEnd = 0;
                         applyFilter();
-                        const auto row = std::find_if(items.begin(),items.end(),[app](const LauncherItem& it) {
+                        const auto row = std::find_if(items.begin(),items.end(),[&](const LauncherItem& it) {
+                            if (selected.library) return it.kind!=LauncherItem::kPlaceholder &&
+                                it.app==app && it.guest==selected.guest && selected.source==it.source &&
+                                (it.kind!=LauncherItem::kAcquire || (!LuiSteamQrRequired() && g_luiOwnedApps.count(app)));
                             return it.app == app && it.acq && !std::strcmp(it.acq->id,"steam");
                         });
                         if (row != items.end()) {
@@ -10966,8 +10973,8 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                             returnToStore = true;
                         }
                     }
-                    if (app && !returnToStore) {
-                        notice(L"Could not open this game in the current Steam library. Check ownership again.");
+                    if (selected && !returnToStore) {
+                        notice(L"This game is no longer available in the current library.");
                         resumeStore = true;
                     }
 #endif

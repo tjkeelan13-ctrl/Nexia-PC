@@ -3,6 +3,7 @@
 #include "gh_store_catalog_io.h"
 #include "gh_store_product_io.h"
 #include "gh_ui_page_store.h"
+#include "gh_store_discover_io.h"
 
 // Browsing is anonymous. Keep the launcher's existing signed-in session check
 // ticking while a Store page owns the UI loop, including after browser return.
@@ -39,7 +40,31 @@ struct LuiStorePlace {
     uint32_t product=0;
 };
 
-static uint32_t LuiSteamCatalogProduct(const GhStoreCard& card) {
+static std::wstring LuiWishlistOwner() {
+    if (LuiSteamQrRequired()) return {};
+    for (int i=0;i<g_luiAddonN;++i) {
+        const auto& addon=g_luiAddons[i];
+        if (!addon.signedIn || !ghsteamlib::IsLibraryProvider(addon.api) || !GH_ADDON_HAS(&addon.api,account)) continue;
+        wchar_t buf[128]{};
+        const auto n=addon.api.account(buf,128);
+        if (n && n<128) return std::wstring(buf,n);
+    }
+    return {};
+}
+static const wchar_t* LuiStoreBadge(uint32_t app) {
+    const auto v=ghcompat::Find(app);
+    if (!v.have || !v.exact) return L"Untested here";
+    switch (v.status) {
+    case ghcompat::StPerfect: return L"Plays through";
+    case ghcompat::StPlayable: return L"Playable";
+    case ghcompat::StMenu: return L"Menus only";
+    case ghcompat::StBoot: return L"Starts only";
+    case ghcompat::StWontRun: return L"Does not run";
+    default: return L"Untested here";
+    }
+}
+static uint32_t LuiSteamCatalogProduct(const GhStoreCard& card,ghwish::Shelf& shelf,
+                                        const ghcatalog::Item& listing,bool fresh) {
     using ghstorelink::Ownership;
     using ghstorelink::Status;
     LuiSteamStoreLink link(card.app);
@@ -53,9 +78,28 @@ static uint32_t LuiSteamCatalogProduct(const GhStoreCard& card) {
     struct ClearSelection { ~ClearSelection() { ghproduct::Clear(); } } cleanup;
     std::shared_ptr<const ghproduct::Page> detail;
     bool qr=false, showLicense=false;
+    std::wstring wishMessage;
+    const unsigned account=g_luiSteamAccountGeneration.load();
+    auto returning=std::make_shared<ghdiscover::CheckoutReturn>();
+    winrt::Windows::UI::Core::CoreWindow::Activated_revoker activation;
+    winrt::Windows::UI::Core::CoreWindow::VisibilityChanged_revoker visibility;
+    try {
+        const auto window=winrt::Windows::UI::Core::CoreWindow::GetForCurrentThread();
+        activation=window.Activated(winrt::auto_revoke,[returning](auto const&,auto const& args) {
+            returning->Activity(args.WindowActivationState()!=winrt::Windows::UI::Core::CoreWindowActivationState::Deactivated);
+        });
+        visibility=window.VisibilityChanged(winrt::auto_revoke,[returning](auto const&,auto const& args) {
+            returning->Activity(args.Visible());
+        });
+    } catch (...) { /* The explicit ownership check also works without focus events. */ }
+    vm.wishlisted=shelf.Has(card.app);
     ghinput::MenuController input;
     for (;;) {
         const WORD pressed=LuiStorePressed(input);
+        if (g_luiSteamAccountGeneration.load()!=account) return 0;
+        if (returning->Take(link.Result()==Status::Opened)) {
+            wishMessage.clear(); showLicense=true; ownership.Start();
+        }
         if (pressed & ghinput::B) {
             if (!qr) return 0;
             qr=false;
@@ -65,16 +109,31 @@ static uint32_t LuiSteamCatalogProduct(const GhStoreCard& card) {
         vm.confirmed=license==Ownership::Owned;
         if (!qr) {
             if (pressed & ghinput::DpadUp) vm.selected=(std::max)(0,vm.selected-1);
-            if (pressed & ghinput::DpadDown) vm.selected=(std::min)(2,vm.selected+1);
+            if (pressed & ghinput::DpadDown) vm.selected=(std::min)(3,vm.selected+1);
             if (pressed & ghinput::LB) vm.scroll=(std::max)(0,vm.scroll-1);
             if (pressed & ghinput::RB) ++vm.scroll;
             if (pressed & ghinput::A) {
-                if (vm.selected==0) { showLicense=false; link.OpenOnXbox(); }
+                wishMessage.clear();
+                if (vm.selected==0) {
+                    if (link.Result()!=Status::Opening) returning->Start();
+                    showLicense=false; link.OpenOnXbox();
+                }
                 if (vm.selected==1) { qr=true; input.Reset(); }
                 if (vm.selected==2) {
+                    returning->armed=false;
                     if (vm.confirmed) return card.app;
                     showLicense=true;
                     if (license!=Ownership::Checking && license!=Ownership::WaitingForSteam) ownership.Start();
+                }
+                if (vm.selected==3) {
+                    const auto result=shelf.Toggle(listing,ghcatalog::Country(),fresh);
+                    vm.wishlisted=shelf.Has(card.app);
+                    using enum ghwish::Result;
+                    if (result==Added) wishMessage=L"Saved to your local wishlist.";
+                    else if (result==Removed) wishMessage=L"Removed from your local wishlist.";
+                    else if (result==Full) wishMessage=L"Your wishlist is full. Remove a game to save another.";
+                    else if (result==NoAccount) wishMessage=L"Sign in to Steam in Nexia to use your local wishlist.";
+                    else wishMessage=L"Couldn’t save this change to the console.";
                 }
             }
         }
@@ -97,9 +156,10 @@ static uint32_t LuiSteamCatalogProduct(const GhStoreCard& card) {
                 }
             }
             vm.status.clear();
-            if (showLicense) vm.status=LuiStoreOwnershipMessage(ownership.Poll());
+            if (!wishMessage.empty()) vm.status=wishMessage;
+            else if (showLicense) vm.status=LuiStoreOwnershipMessage(ownership.Poll());
             else if (link.Result()==Status::Opening) vm.status=L"Opening the Steam page on Xbox…";
-            else if (link.Result()==Status::Opened) vm.status=L"Steam opened in the browser. After checkout, choose Check ownership.";
+            else if (link.Result()==Status::Opened) vm.status=L"Steam opened in the browser. Return to Nexia after checkout to check your library.";
             else if (link.Result()==Status::Unavailable) vm.status=L"The Xbox browser couldn’t open Steam. Choose Show Steam QR code to continue on another device.";
             ghart::BeginFrame();
             g_lui.dc->BeginDraw();
@@ -168,24 +228,83 @@ static bool LuiSteamStoreSearch(std::wstring& term) {
     return accepted;
 }
 
-static uint32_t LuiOpenSteamStore(bool resume = false) {
+struct LuiStoreRoute {
+    uint32_t app=0;
+    bool library=false;
+    std::wstring guest;
+    std::string source;
+    explicit operator bool() const { return app || library; }
+};
+static LuiStoreRoute LuiOpenSteamStore(const std::vector<LauncherItem>& library,bool resume=false,bool search=false) {
     static LuiStorePlace place;
-    if (!resume) place={};
+    const unsigned generation=g_luiSteamAccountGeneration.load();
+    if (!resume) {
+        place={};
+        if (search) {
+            place.focus.Category(0);
+            if (!LuiSteamStoreSearch(place.term)) return {};
+            place.focus.rail=place.term.empty();
+        }
+    }
     auto& cursor=place.focus;
+    if (generation!=g_luiSteamAccountGeneration.load()) { place={}; return {}; }
+    const auto owner=LuiWishlistOwner();
+    ghwish::Shelf shelf;
+    const bool wishlistReady=shelf.SelectAccount(owner);
+    constexpr int Wishlist=4, Recommended=5;
     constexpr ghcatalog::Feed feeds[]={ghcatalog::Feed::Search,ghcatalog::Feed::NewReleases,
                                       ghcatalog::Feed::TopSellers,ghcatalog::Feed::Deals};
+    std::vector<const LauncherItem*> seeds;
+    if (!owner.empty()) for (const auto& it:library) {
+        if (it.app && g_luiOwnedApps.count(it.app) && std::strcmp(it.source,"custom") && it.kind!=LauncherItem::kPlaceholder)
+            seeds.push_back(&it);
+    }
+    std::sort(seeds.begin(),seeds.end(),[](auto* a,auto* b) {
+        if (a->lastPlayed!=b->lastPlayed) return a->lastPlayed>b->lastPlayed;
+        if (a->playForever!=b->playForever) return a->playForever>b->playForever;
+        return a->app<b->app;
+    });
+    std::vector<uint32_t> seedIds;
+    std::wstring seedNames;
+    for (auto* seed:seeds) {
+        if (std::find(seedIds.begin(),seedIds.end(),seed->app)!=seedIds.end()) continue;
+        seedIds.push_back(seed->app);
+        if (!seedNames.empty()) seedNames+=L" and ";
+        seedNames+=seed->display;
+        if (seedIds.size()==2) break;
+    }
+
+    std::shared_ptr<ghdiscover::Ticket> recJob,priceJob;
+    std::shared_ptr<const ghdiscover::Result> recs,prices;
+    std::shared_ptr<const ghcatalog::Page> page;
+    const auto country=ghcatalog::Country();
+    bool dirty=true,pricesSaved=true;
+    int artworkPage=-1;
+    std::string query;
     auto request=[&](bool force=false) {
-        ghcatalog::Request(feeds[cursor.category],cursor.category==0 ? ghrepo::Narrow(place.term) : std::string{},force);
+        dirty=true;
+        if (cursor.category<Wishlist) {
+            query=cursor.category==0 ? ghrepo::Narrow(place.term) : std::string{};
+            ghcatalog::Request(feeds[cursor.category],query,force);
+        } else if (cursor.category==Recommended && !seedIds.empty() && (!recJob || (force && recs))) {
+            ghdiscover::Request batch;
+            batch.seeds=seedIds;batch.owned=g_luiOwnedApps;
+            recs.reset();recJob=ghdiscover::Start(std::move(batch));
+        } else if (cursor.category==Wishlist && !shelf.Rows().empty() && (!priceJob || (force && prices))) {
+            ghdiscover::Request batch; batch.prices=true;
+            for (const auto& entry:shelf.Rows()) batch.wishlist.push_back(entry.item);
+            prices.reset();priceJob=ghdiscover::Start(std::move(batch));
+        }
     };
     request();
-    struct ClearArt { ~ClearArt() { ghart::SetCatalog({}); } } cleanup;
-    std::shared_ptr<const ghcatalog::Page> page;
+    struct ClearArt { ~ClearArt() { ghart::SetCatalog({}); ghcatalog::SetVisibleExtras({}); } } cleanup;
     ghinput::MenuController input;
     GhStoreBrowseVM vm;
     for (;;) {
         const WORD key=LuiStorePressed(input);
+        if (generation!=g_luiSteamAccountGeneration.load()) { place={}; return {}; }
         if (key & ghinput::B) {
-            if (cursor.rail) return 0;
+            if (cursor.rail) return {};
             cursor.rail=true;
         }
         const int category=cursor.category;
@@ -198,53 +317,127 @@ static uint32_t LuiOpenSteamStore(bool resume = false) {
             if (key & ghinput::DpadLeft) cursor.Move(Left,int(vm.cards.size()));
             if (key & ghinput::DpadRight) cursor.Move(Right,int(vm.cards.size()));
         }
-        if (category!=cursor.category) { place.product=0; page.reset(); vm.cards.clear(); request(); }
+        if (category!=cursor.category) { place.product=0; vm.cards.clear(); request(); }
         else if (key & ghinput::Y) request(true);
-        auto latest=ghcatalog::Snapshot();
-        if (latest!=page) {
+        const auto latest=ghcatalog::Snapshot();
+        if (latest!=page) { page=latest;dirty=true; }
+        auto completed=recs ? recs : ghdiscover::Poll(recJob);
+        if (completed!=recs) { recs=std::move(completed);dirty=true; }
+        completed=prices ? prices : ghdiscover::Poll(priceJob);
+        if (completed!=prices) {
+            prices=std::move(completed);
+            if (prices) pricesSaved=shelf.Observe(prices->items,country)!=ghwish::Result::Unavailable;
+            dirty=true;
+        }
+        const bool catalog=cursor.category<Wishlist && page && page->feed==feeds[cursor.category] &&
+            (cursor.category!=0 || page->query==query);
+        const bool fresh=catalog && !page->loading && !page->cached && !page->failed;
+        if (dirty) {
             const auto keep=cursor.selected<int(vm.cards.size()) ? vm.cards[cursor.selected].app : 0;
-            page=std::move(latest);
-            vm.cards.clear();
-            std::vector<std::pair<uint32_t,std::string>> art;
-            if (page && page->feed==feeds[cursor.category]) {
-                for (const auto& item:page->items) {
-                    if (item.app==(place.product ? place.product : keep)) cursor.selected=int(vm.cards.size());
-                    vm.cards.push_back({item.app,GhUtf8ToW(item.name),GhUtf8ToW(item.price),item.discount});
-                    art.emplace_back(item.app,item.image);
+            vm.cards.clear(); vm.status.clear();
+            std::vector<uint32_t> extras;
+            std::unordered_set<uint32_t> localApps;
+            if (cursor.category==0 && !place.term.empty()) {
+                const auto matches=ghdiscover::LibrarySearch(library,g_luiOwnedApps,[&](const std::wstring& name) {
+                    return LuiContainsI(name,place.term);
+                });
+                for (auto i:matches) {
+                    const auto& it=library[i];
+                    if (it.app) localApps.insert(it.app);
+                    GhStoreCard c{it.app,it.display,it.kind==LauncherItem::kAcquire ? L"Owned · Ready to install" :
+                        it.incomplete ? L"Library · Partial install" : L"Installed"};
+                    c.compatibility=LuiStoreBadge(it.app); c.libraryRow=int(i);
+                    vm.cards.push_back(std::move(c));
                 }
-                const bool any=!vm.cards.empty();
-                if (cursor.category==0 && place.term.empty()) vm.status=L"Select Search to enter a game title.";
-                else if (page->failed) vm.status=any ? L"Showing saved results. Y refreshes the Store." : L"Steam Store is unavailable. Press Y to retry.";
-                else if (page->loading) vm.status=any ? L"Updating…" : L"Loading games…";
-                else vm.status=any ? L"" : cursor.category==0 ? L"No games found. Select Search to try another title." : L"No games listed in this category.";
-                if (!page->loading || any) cursor.Clamp(int(vm.cards.size()));
-            } else vm.status=L"Loading games…";
+            }
+            auto product=[&](const ghcatalog::Item& item,std::wstring price={}) {
+                if (localApps.count(item.app)) return;
+                GhStoreCard c{item.app,GhUtf8ToW(item.name),price.empty() ? GhUtf8ToW(item.price) : std::move(price),item.discount};
+                c.compatibility=LuiStoreBadge(item.app);c.image=item.image;c.quote=item.price;
+                if (cursor.category==0) c.price=c.price.empty() ? L"Steam Store" : L"Steam Store · "+c.price;
+                vm.cards.push_back(std::move(c));
+                if (cursor.category>=Wishlist) extras.push_back(item.app);
+            };
+            bool loading=false;
+            if (catalog) {
+                for (const auto& item:page->items) product(item);
+                loading=page->loading;
+                if (!cursor.category && place.term.empty()) vm.status=L"Select Search to find installed, owned and Store games.";
+                else if (page->failed) vm.status=vm.cards.empty() ? L"Steam Store is unavailable. Press Y to retry." :
+                    cursor.category==0 ? L"Steam is unavailable. Showing local matches and saved results." : L"Showing saved results. Y refreshes the Store.";
+                else if (loading) vm.status=vm.cards.empty() ? L"Loading games…" : L"Checking the Steam Store…";
+                else if (vm.cards.empty()) vm.status=cursor.category==0 ? L"No games found. Select Search to try another title." : L"No games listed in this category.";
+            } else if (cursor.category==Wishlist) {
+                for (const auto& entry:shelf.Rows()) product(entry.item,entry.Dropped() ? L"Price drop · "+GhUtf8ToW(entry.item.price) : L"");
+                if (owner.empty()) vm.status=L"Sign in to Steam in Nexia to use your local wishlist.";
+                else if (!wishlistReady) vm.status=L"Couldn’t read the wishlist on this console.";
+                else if (vm.cards.empty()) vm.status=L"Open a game in the Store and select Add to wishlist.";
+                else if (!pricesSaved) vm.status=L"Couldn’t save the latest prices on the console.";
+                else if (prices && !prices->good) vm.status=L"Some Steam prices couldn’t be updated. Y retries.";
+                else if (!prices) vm.status=L"Checking current Steam prices…";
+                else vm.status=L"Last observed regional prices. Y checks for changes.";
+            } else if (cursor.category==Recommended) {
+                loading=!recs && !seedIds.empty();
+                if (recs) for (const auto& item:recs->items) if (!g_luiOwnedApps.count(item.app)) product(item);
+                if (seedIds.empty()) vm.status=L"An owned Steam game is needed for recommendations.";
+                else if (loading) vm.status=L"Finding games like "+seedNames+L"…";
+                else if (!recs->good) vm.status=L"Steam recommendations are unavailable. Y retries.";
+                else if (vm.cards.empty()) vm.status=L"No new suggestions for "+seedNames+L".";
+                else vm.status=L"Because you own "+seedNames;
+            } else { loading=true;vm.status=L"Loading games…"; }
+            ghcatalog::SetVisibleExtras(std::move(extras));artworkPage=-1;
+            for (size_t i=0;i<vm.cards.size();++i) if ((place.product || keep) && vm.cards[i].app==(place.product ? place.product : keep)) {
+                cursor.selected=int(i);break;
+            }
+            if (!loading || !vm.cards.empty()) cursor.Clamp(int(vm.cards.size()));
+            if (place.product && !loading && (vm.cards.empty() || vm.cards[cursor.selected].app!=place.product)) place.product=0;
+            dirty=false;
+        }
+        // Authorize artwork for this mosaic page even on a long saved wishlist.
+        const int first=cursor.selected/ghstorebrowse::Tiles*ghstorebrowse::Tiles;
+        if (artworkPage!=first) {
+            artworkPage=first;
+            std::vector<std::pair<uint32_t,std::string>> art;
+            for (int i=first;i<(std::min)(int(vm.cards.size()),first+2*ghstorebrowse::Tiles);++i)
+                if (vm.cards[i].libraryRow<0) art.emplace_back(vm.cards[i].app,vm.cards[i].image);
             ghart::SetCatalog(art);
         }
         bool open=place.product && !vm.cards.empty() && vm.cards[cursor.selected].app==place.product;
-        if (place.product && page && !page->loading && !open) place.product=0;
         if (key & ghinput::A) {
             if (!cursor.rail) open=!vm.cards.empty();
             else if (cursor.category==0) {
                 if (LuiSteamStoreSearch(place.term)) {
-                    cursor.Category(0);
-                    cursor.rail=place.term.empty();
-                    vm.cards.clear(); page.reset(); request(true);
+                    cursor.Category(0);cursor.rail=place.term.empty();vm.cards.clear();request(true);
                 }
                 input.Reset();
             } else if (!vm.cards.empty()) cursor.rail=false;
             else request(true);
         }
         if (open) {
-            auto app=LuiSteamCatalogProduct(vm.cards[cursor.selected]);
+            const auto& card=vm.cards[cursor.selected];
+            if (card.libraryRow>=0) {
+                const auto& it=library[card.libraryRow];
+                place.product=0;
+                return {it.app,true,it.guest,it.source};
+            }
+            // Preserve the actual observed price in wish records, never the display badge.
+            ghcatalog::Item listing{card.app,ghrepo::Narrow(card.name),card.quote,card.image,card.discount};
+            if (cursor.category==Wishlist) for (const auto& entry:shelf.Rows()) if (entry.item.app==card.app) { listing=entry.item;break; }
+            const auto previousWishCount=shelf.Rows().size();
+            auto productCard=card;productCard.price=GhUtf8ToW(listing.price);
+            auto app=LuiSteamCatalogProduct(productCard,shelf,listing,fresh);
+            if (shelf.Rows().size()!=previousWishCount) {
+                priceJob.reset();prices.reset();
+                if (cursor.category==Wishlist) request();
+            }
             place.product=app;
             cursor.rail=false;
-            if (app) return app;
-            input.Reset();
+            if (app) return {app};
+            dirty=true;input.Reset();
         }
-        vm.category=cursor.category; vm.selected=cursor.selected; vm.rail=cursor.rail; vm.query=place.term;
+        vm.category=cursor.category;vm.selected=cursor.selected;vm.rail=cursor.rail;vm.query=place.term;
         ghart::BeginFrame();
-        g_lui.dc->BeginDraw(); GhUiPageStore(vm); g_lui.dc->EndDraw();
-        LuiPresent(); Sleep(16);
+        g_lui.dc->BeginDraw();GhUiPageStore(vm);g_lui.dc->EndDraw();
+        LuiPresent();Sleep(16);
     }
 }
