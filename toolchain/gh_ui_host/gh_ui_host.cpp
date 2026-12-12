@@ -40,6 +40,7 @@
 #include "gh_ui_dashboard.h"
 #include "gh_ui.h"
 #include "gh_ui_guide.h"
+#include "gh_ui_quick_guide.h"
 #include "gh_ui_layouts.h"
 #include "gh_ui_page_dashboard.h"
 #include "gh_ui_page_themes.h"
@@ -1102,13 +1103,27 @@ static const char* kPages[] = {
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
     "workshop-item", "entry", "crash", "inbox-ready", "inbox-sending", "inbox-sent", "inbox-retry", "inbox-sharing", "themes", "themes-big",
     "onboard1", "onboard4",
-    "guide", "guide-sequence", "guide-sequence-menu", "guide-controls", "guide-input", "guide-profiles", "guide-downloads", "guide-leave",
+    "guide", "guide-quick", "guide-hud", "guide-sequence", "guide-sequence-menu", "guide-controls", "guide-input", "guide-profiles", "guide-downloads", "guide-leave",
 };
 static const int kPageCount = (int)(sizeof kPages / sizeof kPages[0]);
 
 static bool PaintPage(const std::string& page, const GhTheme& t)
 {
     if (page == "tokens")   { PaintTokenSheet(t); return true; }
+    if (page == "guide-quick" || page == "guide-hud") {
+        auto* rt = g_host.rt.get();
+        GhUiFill(GhUiScreen(),GH_ROLE_BG,0.f);
+        rt->SetTransform(D2D1::Matrix3x2F::Translation(28.f,28.f));
+        if (page == "guide-quick") GhUiQuickPanel(rt,{2,110,85,true});
+        else {
+            ghpresentation::FrameCadence frames;
+            uint64_t us=100;
+            for (unsigned i=0;i<121;++i) frames.Observe(i,us+=i%15==0 ? 38500 : 16667);
+            GhUiQuickHud(rt,ghquick::Measure(frames,us),uint64_t(2916)<<20,uint64_t(5120)<<20);
+        }
+        rt->SetTransform(D2D1::Matrix3x2F::Identity());
+        return true;
+    }
     if (page == "guide" || page == "guide-sequence" || page == "guide-sequence-menu" || page == "guide-controls" || page == "guide-input" || page == "guide-profiles" || page == "guide-downloads" || page == "guide-leave") {
         auto* rt = g_host.rt.get();
         rt->Clear(D2D1::ColorF(0x2C3742));

@@ -121,6 +121,7 @@ inline void GhUiGuideMenu(int selected, bool hasInvite, bool sequenceReport = fa
         const wchar_t* label = L"";
         switch (item) {
         case ghguide::Item::GameControls: label = L"Game controls"; break;
+        case ghguide::Item::Quick: label = L"Quick settings"; break;
         case ghguide::Item::Input: label = L"Input settings"; break;
         case ghguide::Item::Friends: label = L"Invite friends"; break;
         case ghguide::Item::Downloads: label = L"Downloads"; break;

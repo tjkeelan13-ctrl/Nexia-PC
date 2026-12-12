@@ -1,4 +1,5 @@
 #include "gh_presentation.h"
+#include "gh_quick_performance.h"
 
 #include <cassert>
 #include <cmath>
@@ -142,10 +143,32 @@ static void TestAdaptiveTarget()
     assert(pacing.Observe(true, 5'000) == FrameTarget::Fps60);
 }
 
+static void TestQuickOverlay()
+{
+    FrameCadence cadence;
+    std::uint64_t now=100, frame=1;
+    assert(!ghquick::Measure(cadence,now).cadence);
+    cadence.Observe(frame,now);
+    for (int i=0;i<140;++i) cadence.Observe(++frame,now+=33333);
+    auto normal=ghquick::Measure(cadence,now);
+    assert(normal.cadence && !normal.uneven && normal.historyUs.front()==33333);
+    for (int i=0;i<12;++i) cadence.Observe(++frame,now+=52000);
+    auto uneven=ghquick::Measure(cadence,now);
+    assert(uneven.uneven && uneven.historyUs[47]==33333 && uneven.historyUs[48]==52000);
+    assert(!ghquick::Measure(cadence,now+2'000'000).cadence);
+    assert(!ghquick::Measure(cadence,now-1).cadence);
+    cadence.Reset();
+    cadence.Observe(++frame,now+=10000);
+    cadence.Observe(++frame,now+=8333);
+    auto warm=ghquick::Measure(cadence,now);
+    assert(warm.cadence && !warm.uneven && warm.historyUs[58]==0 && warm.historyUs[59]==8333);
+}
+
 int main()
 {
     TestSplit();
     TestCadence();
+    TestQuickOverlay();
     TestAdaptiveTarget();
     std::puts("Presentation layout, cadence, and adaptive target tests passed.");
 }

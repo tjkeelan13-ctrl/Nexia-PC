@@ -8,7 +8,7 @@ int main()
     using ghguide::Item;
     for (bool friends : {false, true}) {
         for (bool downloads : {false, true}) {
-            ghguide::Menu rows(friends, downloads);
+            ghguide::Menu rows(friends, downloads, false);
             int i = 0;
             assert(rows.rows[i++] == Item::GameControls);
             assert(rows.rows[i++] == Item::Input);
@@ -19,6 +19,9 @@ int main()
             assert(rows.Top(rows.count - 1) + rows.Height() < 476); // footer starts at 476
         }
     }
+    const ghguide::Menu quick(true,true,true);
+    assert(quick.count == 6 && quick.rows[1] == Item::Quick && quick.rows[5] == Item::Quit);
+    assert(quick.Top(0) >= 140 && quick.Top(5) + quick.Height() < 476);
     using ghguide::ControlAction;
     for (int row = 0; row <= ghguide::RemapRow; ++row) {
         assert(ghguide::ChooseControl(row, false, false, true) == ControlAction::None);

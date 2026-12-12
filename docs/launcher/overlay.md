@@ -15,6 +15,17 @@ wait in order for an available slot. Highlight a waiting game and press **Y** fo
 or select a game and press **X** to stop its transfer. If the list is empty, the signed-in library has no other games
 available for installation through its background-capable Steam provider.
 
+## Quick settings and performance
+
+In the experimental Steam build, hold **Menu + View**, select **Quick settings** and press **A**. The sidebar leaves the game visible. Use the D-pad or left stick to move, Left and Right to adjust a value and **B** to go back.
+
+- **Look speed** updates the active player’s mapped right-stick profile in 5% steps. A native camera shows **In game** and uses the title’s own sensitivity.
+- **Game mixer** adjusts shared DirectSound and 32-bit waveOut audio, including mute at 0%. It retains the game’s own sound balance. Titles with their own audio engine can use their in-game settings.
+- **Performance** turns on a top-right HUD during gameplay. The option starts off at each launch. The HUD shows average FPS across up to 120 successful guest frame intervals, the latest frame time and the 95th percentile. Its graph shows the last 60 intervals. Grid lines represent 16.7 and 33.3 milliseconds. A warning-colored bar reaches the 50-millisecond graph ceiling. App memory use and remaining space within the console’s app memory limit are shown when the system supplies them.
+- **Downloads** opens the current in-game install queue. **B** returns to the sidebar.
+
+The HUD measures guest swapchain presentation cadence. The launcher, keepalive refreshes and failed presentations do not enter the sample window. Graphics paths that bypass the guide compositor can still provide timing when they present through the guest swapchain, but cannot display the sidebar or HUD. Series X gameplay and audio still need verification.
+
 ## Opening it
 
 Hold **Menu + View** (Start + Back) together while a game runs. `OverlayPollChord` toggles `g_overlayOpen` on the rising edge of the chord and logs `OVERLAY open (Start+Back)` / `OVERLAY close (Start+Back)`. The same chord closes it. The overlay does not exist in the launcher itself.
@@ -36,7 +47,7 @@ Menu focus and Virtual pointer last for the current game session. Titles choose 
 
 | Panel | Contents |
 |---|---|
-| Menu (`kOvlMenu`) | Game controls, Input settings, Invite friends (only when the Steam runtime is provided to this game), Downloads in the Steam build, return to the launcher |
+| Menu (`kOvlMenu`) | Game controls, Quick settings in the experimental Steam build, Input settings, Invite friends (only when the Steam runtime is provided to this game), Downloads in the Steam build, return to the launcher |
 | Game controls (`kOvlGameControls`) | Game profile, Menu focus, Virtual pointer, and the saved profile’s remapping switch |
 | Input hub (`kOvlInputHub`) | Profiles, Layout, Options |
 | Profiles (`kOvlProfiles`) | Choose, create, duplicate, rename, delete a pad-to-keyboard profile |
@@ -86,7 +97,7 @@ The Nexia Console layout uses a steel header and command band, a lime focus blad
 
 - Fixed size and position; not scaled to the game's resolution beyond centring.
 - Opaque panel; no blending with the game.
-- No live text: anything not baked ahead (or baked through the off-device row path) cannot be shown. Long or unusual names are elided at bake time.
+- Live text, quick settings and the performance chart are rasterized offscreen on the UI thread. The presentation thread copies a ready texture. Long labels use the theme’s text trimming.
 - The UI harness previews the guide menu, input hub, profiles, and return confirmation with fixture data. Device validation covers texture upload and composition with the game.
 - The game keeps running underneath; the overlay does not pause it.
 - If a game's frame is not reaching the screen at all, the overlay will not either, since it rides on the same present.

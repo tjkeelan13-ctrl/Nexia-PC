@@ -150,7 +150,7 @@ struct LauncherGfx {
 
     com_ptr<ID3D11Texture2D>      uiTex;      // R8G8B8A8_UNORM target D2D draws into
     com_ptr<ID3D11Texture2D>      ovlSnap[2]; // unused leftover; blit uses baked panels
-    com_ptr<ID3D11Texture2D>      ovlMenu[5]; // [selection] baked at LuiInit
+    com_ptr<ID3D11Texture2D>      ovlMenu[6]; // [selection] baked at LuiInit
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
     com_ptr<ID3D11Texture2D>      ovlSequenceChrome, ovlSequenceState[4];
 #endif
@@ -6929,7 +6929,7 @@ static bool LuiModsStreakGate(const std::wstring& guest)
 static const int   kOvlFriendVis = 5;
 enum { kOvlMenu = 0, kOvlFriends = 1, kOvlIncoming = 2,
        kOvlInputHub = 3, kOvlProfiles = 4, kOvlLayout = 5,
-       kOvlOptions = 6, kOvlBind = 7, kOvlDownloads = 8, kOvlGameControls = 9, kOvlSequence = 10 };
+       kOvlOptions = 6, kOvlBind = 7, kOvlDownloads = 8, kOvlGameControls = 9, kOvlSequence = 10, kOvlQuick = 11 };
 enum { kOvlStNone = 0, kOvlStHostFirst, kOvlStSent, kOvlStFail };
 static volatile int  g_ovlSel = 0;       // index into the baked, visible menu rows
 // Whether the BAKED menu panels carry the "Invite friends" row. Navigation reads
@@ -7101,6 +7101,14 @@ static void OverlayPrepareDownloads(const std::vector<LauncherItem>& all, uint32
 
 static void OverlayDownloadTick(int step, WORD pressed, bool open);
 #endif
+#ifdef GH_NEXIA_QUICK_GUIDE
+static std::wstring GhConsoleNoticeText();
+static int g_ovlQuickRow = 0;
+static bool g_ovlQuickHud = false;
+static bool g_ovlDownloadsFromQuick = false;
+static void OverlayQuickTick(bool force = false);
+static void OverlayQuickReset();
+#endif
 static void OverlayDraw();
 static void OverlayRefreshProfRows(bool focusCurrent = false);
 static void OverlayRefreshLayRows();
@@ -7210,6 +7218,9 @@ static void OverlayTick()
         g_ovlDelAsk = false;
     }
     if (g_ovlChordClosed) {
+#ifdef GH_NEXIA_QUICK_GUIDE
+        g_ovlDownloadsFromQuick = false;
+#endif
         g_ovlChordClosed = false;
         if (g_ovlPage == kOvlIncoming && g_ghDeclineInvite) g_ghDeclineInvite();
         if (g_ovlRename) { PickerOskHide(); g_ovlRename = false; }
@@ -7223,6 +7234,9 @@ static void OverlayTick()
     if (showRoster)
         g_nexiaPadAssignmentOpen.store(g_overlayOpen && g_ovlPage == kOvlInputHub &&
             !g_ovlConfirm && !g_ovlRename, std::memory_order_relaxed);
+#ifdef GH_NEXIA_QUICK_GUIDE
+    OverlayQuickTick();
+#endif
     if (!g_overlayOpen) { wasOpen = false; return; }
     ghinput::PadSample pad{};
     uint32_t epoch;
@@ -7601,6 +7615,31 @@ static void OverlayTick()
         return;
     }
 #endif
+#ifdef GH_NEXIA_QUICK_GUIDE
+    if (g_ovlPage == kOvlQuick) {
+        const bool back = (pressed & XINPUT_GAMEPAD_B) != 0;
+        const bool select = (pressed & XINPUT_GAMEPAD_A) != 0;
+        const int move = int(bool(pressed & XINPUT_GAMEPAD_DPAD_DOWN)) - int(bool(pressed & XINPUT_GAMEPAD_DPAD_UP));
+        const int change = int(bool(pressed & XINPUT_GAMEPAD_DPAD_RIGHT)) - int(bool(pressed & XINPUT_GAMEPAD_DPAD_LEFT));
+        g_ovlQuickRow = std::clamp(g_ovlQuickRow + move, 0, 3);
+        if (back) g_ovlPage = kOvlMenu;
+        else if (g_ovlQuickRow == 0 && change && inputReady && g_kmRemapOn &&
+                 g_ghProf.bind[GH_SRC_RS].kind == GH_TGT_MOUSE)
+            GhInputSetSens(g_ghProf.sens + 5 * change);
+        else if (g_ovlQuickRow == 1 && change)
+            GhQuickSetGameVolume(std::clamp(GhQuickGameVolume() + 5 * change, 0, 100));
+        else if (g_ovlQuickRow == 2 && (select || change))
+            g_ovlQuickHud = change ? change > 0 : !g_ovlQuickHud;
+        else if (g_ovlQuickRow == 3 && select) {
+            OverlayDownloadTick(0, 0, true);
+            g_ovlDownloadsFromQuick = true;
+            g_ovlPage = kOvlDownloads;
+        }
+        if (pressed) OverlayQuickTick(true);
+        OverlayDraw();
+        return;
+    }
+#endif
     if (g_ovlPage == kOvlGameControls) {
         int row = g_ovlControlSel.load();
         if (inputReady) {
@@ -7655,6 +7694,13 @@ static void OverlayTick()
     if (g_ovlPage == kOvlDownloads) {
         if (pressed & XINPUT_GAMEPAD_B) {
             g_ovlPage = kOvlMenu;
+#ifdef GH_NEXIA_QUICK_GUIDE
+            if (g_ovlDownloadsFromQuick) {
+                g_ovlDownloadsFromQuick = false;
+                g_ovlPage = kOvlQuick;
+                OverlayQuickTick(true);
+            }
+#endif
         } else {
             const bool up = (pressed & XINPUT_GAMEPAD_DPAD_UP);
             const bool down = (pressed & XINPUT_GAMEPAD_DPAD_DOWN);
@@ -7684,6 +7730,12 @@ static void OverlayTick()
             g_ovlControlSel = static_cast<int>(GhGetGuestMenuMode());
             g_ovlPage = kOvlGameControls;
             g_ovlDirty = true;
+#ifdef GH_NEXIA_QUICK_GUIDE
+        } else if (item == ghguide::Item::Quick) {
+            g_ovlQuickRow = 0;
+            g_ovlPage = kOvlQuick;
+            OverlayQuickTick(true);
+#endif
         } else if (item == ghguide::Item::Input) {
             if (!inputReady) return;
             g_ovlPage = kOvlInputHub;
@@ -8003,11 +8055,11 @@ static bool OverlayGdiBakeRow(const wchar_t* name, bool on, com_ptr<ID3D11Textur
 }
 
 // D2D → WIC bitmap (CPU), not the Unity D3D device. Glyphs stay valid in-game.
-static bool OverlayWicBakeRow(const wchar_t* name, bool on, com_ptr<ID3D11Texture2D>& out)
+template<class Paint>
+static bool OverlayWicTexture(UINT W, UINT H, com_ptr<ID3D11Texture2D>& out, Paint paint)
 {
     out = nullptr;
-    if (!g_lui.factory || !g_gfx.d11 || !name) return false;
-    const UINT W = kOvlRowW, H = kOvlRowPh;
+    if (!g_lui.factory || !g_gfx.d11) return false;
     static com_ptr<IWICImagingFactory> s_wic;
     if (!s_wic) {
         HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
@@ -8031,29 +8083,10 @@ static bool OverlayWicBakeRow(const wchar_t* name, bool on, com_ptr<ID3D11Textur
         Diag("OVERLAY WIC RT FAIL hr=" + Hex((uint32_t)hr));
         return false;
     }
-    // This target is not g_ghUi.dc, so it needs its own brushes -- but the
-    // COLOURS and the format are the theme's, so a row baked here matches the
-    // panel it lands on. GhUiColorOf rather than GhUiBrush for exactly that
-    // reason: a brush belongs to the device that made it.
-    const GhTheme& th = GhThemeCurrent();
-    com_ptr<ID2D1SolidColorBrush> brBg, brFg, brFocus;
-    rt->CreateSolidColorBrush(GhUiColorOf(th, GhUiGuideTileRole(on)), brBg.put());
-    if (on && GhUiGuideNexia())
-        rt->CreateSolidColorBrush(GhUiColorOf(th, GH_ROLE_ACCENT), brFocus.put());
-    rt->CreateSolidColorBrush(GhUiColorOf(th, GhUiRowTextRole(on, GH_ROLE_TEXT_DIM)), brFg.put());
-    if (!brBg || !brFg) return false;
-    IDWriteTextFormat* rowFmt = GhUiFormat(GH_TYPE_ITEM);
-    if (!rowFmt) return false;
     rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     rt->BeginDraw();
-    rt->FillRectangle(D2D1::RectF(0, 0, (float)W, (float)H), brBg.get());
-    if (brFocus) rt->FillRectangle(D2D1::RectF(0, 0, (float)kOvlTileFocusW, (float)H), brFocus.get());
-    rowFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-    rowFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    rt->DrawText(name, (UINT32)wcslen(name), rowFmt,
-                 D2D1::RectF(20.f, 0.f, (float)W - 16.f, (float)H), brFg.get(),
-                 D2D1_DRAW_TEXT_OPTIONS_CLIP);
-    if (FAILED(rt->EndDraw())) return false;
+    const bool painted = paint(rt.get());
+    if (FAILED(rt->EndDraw()) || !painted) return false;
 
     WICRect wr{0, 0, (INT)W, (INT)H};
     com_ptr<IWICBitmapLock> lk;
@@ -8085,6 +8118,38 @@ static bool OverlayWicBakeRow(const wchar_t* name, bool on, com_ptr<ID3D11Textur
     return SUCCEEDED(hr) && out;
 }
 
+static bool OverlayWicBakeRow(const wchar_t* name, bool on, com_ptr<ID3D11Texture2D>& out)
+{
+    if (!name) return false;
+    constexpr UINT W = kOvlRowW, H = kOvlRowPh;
+    return OverlayWicTexture(W, H, out, [&](ID2D1RenderTarget* rt) {
+        // This target is not g_ghUi.dc, so it needs its own brushes -- but the
+        // COLOURS and the format are the theme's, so a row baked here matches the
+        // panel it lands on. GhUiColorOf rather than GhUiBrush for exactly that
+        // reason: a brush belongs to the device that made it.
+        const GhTheme& th = GhThemeCurrent();
+        com_ptr<ID2D1SolidColorBrush> brBg, brFg, brFocus;
+        rt->CreateSolidColorBrush(GhUiColorOf(th, GhUiGuideTileRole(on)), brBg.put());
+        if (on && GhUiGuideNexia())
+            rt->CreateSolidColorBrush(GhUiColorOf(th, GH_ROLE_ACCENT), brFocus.put());
+        rt->CreateSolidColorBrush(GhUiColorOf(th, GhUiRowTextRole(on, GH_ROLE_TEXT_DIM)), brFg.put());
+        if (!brBg || !brFg) return false;
+        IDWriteTextFormat* rowFmt = GhUiFormat(GH_TYPE_ITEM);
+        if (!rowFmt) return false;
+        rt->FillRectangle(D2D1::RectF(0, 0, (float)W, (float)H), brBg.get());
+        if (brFocus) rt->FillRectangle(D2D1::RectF(0, 0, (float)kOvlTileFocusW, (float)H), brFocus.get());
+        rowFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        rowFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        rt->DrawText(name, (UINT32)wcslen(name), rowFmt,
+                     D2D1::RectF(20.f, 0.f, (float)W - 16.f, (float)H), brFg.get(),
+                     D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        return true;
+    });
+}
+
+#ifdef GH_NEXIA_QUICK_GUIDE
+#include "gh_quick_overlay.h"
+#endif
 static bool OverlayBakeRowAny(const wchar_t* name, bool on, com_ptr<ID3D11Texture2D>& out)
 {
     if (OverlayWicBakeRow(name, on, out)) return true;
@@ -9014,7 +9079,12 @@ static void OverlayDraw()
 static void OverlayBlit(ID3D11Resource* dst)
 {
     if (g_overlayQuitNow) return;
-    if (!g_overlayOpen || !dst || !g_gfx.ready) return;
+    if (!dst || !g_gfx.ready) return;
+#ifdef GH_NEXIA_QUICK_GUIDE
+    OverlayQuickBlit(dst);
+    if (g_overlayOpen && g_ovlPage == kOvlQuick && !g_ovlConfirm) return;
+#endif
+    if (!g_overlayOpen) return;
     int px = ((int)g_gfx.rtW - (int)kOvlW) / 2;
     int py = ((int)g_gfx.rtH - (int)kOvlH) / 2;
     if (px < 0) px = 0;

@@ -4998,6 +4998,27 @@ static std::timed_mutex g_swapDance;
 // keepalive sat out a 94-second stall believing the guest had just presented.
 // "Silent" has to mean "produced no frame", not "entered the function".
 static volatile LONG64 g_presentDoneTick = 0;
+
+#include "gh_guide_menu.h"
+#ifdef GH_NEXIA_QUICK_GUIDE
+#include "gh_quick_performance.h"
+static std::mutex g_quickFramesMu;
+static ghpresentation::FrameCadence g_quickFrames;
+static uint64_t g_quickFrameSerial = 0;
+static std::atomic<uint64_t> g_quickBusyUntilUs{};
+static uint64_t GhQuickNowUs() noexcept {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+static bool GhQuickFramePressure() noexcept {
+    return GhQuickNowUs() < g_quickBusyUntilUs.load(std::memory_order_relaxed);
+}
+static void GhQuickResetFrames() {
+    std::lock_guard lock(g_quickFramesMu);
+    g_quickFrames.Reset();
+    g_quickBusyUntilUs.store(0, std::memory_order_relaxed);
+}
+#endif
 static volatile LONG   g_presentThreads  = 0;   // distinct tids seen presenting
 static CoreDispatcher g_dispatcher{ nullptr };   // set on the UI thread in App::Run
 
@@ -7884,6 +7905,14 @@ static HRESULT GfxPresent(UINT sync)
     hr = g_gfx.swap->Present(sync, 0);
     if (SUCCEEDED(hr))
         InterlockedExchange64(&g_presentDoneTick, (LONG64)GetTickCount64());   // #291b
+#ifdef GH_NEXIA_QUICK_GUIDE
+    // Only a real guest submission that reached the swapchain counts. The
+    // launcher's repeats, the DXGI occlusion test and dropped frames skip this.
+    if (hr == S_OK) {
+        std::lock_guard lock(g_quickFramesMu);
+        g_quickFrames.Observe(++g_quickFrameSerial, GhQuickNowUs());
+    }
+#endif
     if (InterlockedCompareExchange(&g_prPost, 0, 0) > 0){
         InterlockedDecrement(&g_prPost);
         Diag("POOLRESET post present hr=" + Hex((uint32_t)hr) +
@@ -56074,6 +56103,10 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             g_guestSessionLive = true;
             LuiRemoteSetPlaying(g_launcherSelectedName);   // §66: a phone sees "Playing <name>"
             g_guestInputReady.store(false);
+#ifdef GH_NEXIA_QUICK_GUIDE
+            GhQuickResetFrames();
+            OverlayQuickReset();
+#endif
             g_guestRunning = true;
             g_sessionFailureReady.store(false, std::memory_order_relaxed);
             GhStartSessionOutcome();

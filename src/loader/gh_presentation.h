@@ -82,6 +82,7 @@ struct FrameStatistics {
     double framesPerSecond;
     std::uint64_t p95IntervalUs;
     std::uint64_t worstIntervalUs;
+    std::uint64_t medianIntervalUs;
 };
 
 class FrameCadence {
@@ -97,7 +98,7 @@ public:
                 return false;
             intervals_[next_] = monotonicUs - lastUs_;
             next_ = (next_ + 1) % kWindowIntervals;
-            count_ = std::min(count_ + 1, kWindowIntervals);
+            count_ = (std::min)(count_ + 1, kWindowIntervals);
         }
         hasFrame_ = true;
         lastFrame_ = frameId;
@@ -119,9 +120,15 @@ public:
         const std::size_t rank95 = (count_ * 95 + 99) / 100;
         return FrameStatistics{
             count_, static_cast<double>(count_) * 1'000'000 / elapsedUs,
-            sorted[rank95 - 1], sorted[count_ - 1]
+            sorted[rank95 - 1], sorted[count_ - 1], sorted[(count_-1)/2]
         };
     }
+
+    std::uint64_t RecentInterval(std::size_t age) const
+    {
+        return age < count_ ? intervals_[(next_ + kWindowIntervals - 1 - age) % kWindowIntervals] : 0;
+    }
+    std::uint64_t LastUs() const { return lastUs_; }
 
     void Reset() { *this = {}; }
 
