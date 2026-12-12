@@ -17,6 +17,8 @@ def section(source, start, end):
 harness = r"""
 #include "gh_json.h"
 #include "gh_guest_library.h"
+#include "gh_console_tuning_policy.h"
+#include <cwctype>
 #include <filesystem>
 #include <dlfcn.h>
 #include <algorithm>
@@ -42,7 +44,7 @@ enum { GH_ROW_ACQUIRE, GH_ROW_LAUNCH, GH_ACQ_NEW, GH_ACQ_VERIFY };
 struct GhAddonRow { unsigned app; int kind; };
 struct GhAddonApi { const char* id; bool (*acquire)(GhAddonRow*,int); };
 static constexpr wchar_t stamp[] = L"game\\nexia_steam_branch.txt";
-static std::string saved;
+static std::string saved,graphicsRecord;
 static unsigned size = 0;
 static bool transferOK = false, writeOK = true;
 static int calledWith = -1;
@@ -53,6 +55,9 @@ static InstallState read_install_marker(const std::wstring&, unsigned) { return 
 }
 namespace ghrepo {
 bool ReadFileAll(const std::wstring& path, std::vector<uint8_t>& out, size_t max) {
+    if (path==L"gh_graphics_220.txt") {
+        out.assign(graphicsRecord.begin(),graphicsRecord.end()); return out.size()>0 && out.size()<=max;
+    }
     assert(path == stamp); out.assign(saved.begin(),saved.end()); return !saved.empty() && out.size() <= max;
 }
 bool WriteFileAtomic(const std::wstring& path, const std::string& data) {
@@ -63,6 +68,21 @@ static std::wstring LuiInstallDir(unsigned, const std::wstring&) { return L"game
 static unsigned LuiFileSize(const std::wstring& path) { assert(path == L"game\\gmod_win64.exe"); return size; }
 static void Diag(const char*) {}
 """
+harness += r"""
+#define GH_LAUNCHER
+static unsigned selectedApp=220, g_winW=1920,g_winH=1080;
+static const wchar_t* kLocalState=L"";
+static const char* model="SERIES_X";
+static const char* GhConsoleModelName() { return model; }
+static bool g_customRun=false;
+static std::wstring g_customArgs,g_guestCmdLineW,g_modArgs;
+static unsigned GhTitleAppFor(const std::wstring&) { return selectedApp; }
+static const GhTitle* GhTitleByExe(const std::wstring& base,unsigned app) { return GhTitleMatch(base,app); }
+static unsigned GhCfgNumZ(const wchar_t*, const char*, unsigned fallback) { return fallback; }
+static void Diag(const std::string&) {}
+"""
+harness += section(loader, "static std::wstring GhGraphicsPath(", "#endif\nstatic std::wstring GuestExtraArgs(")
+harness += section(loader, "static std::wstring GuestExtraArgs(", "static std::wstring ReadCfgW(")
 harness += section(launcher, "static const GhTitle* LuiSteamInstallTitle(", "static void LuiSrcInstalledScan(")
 harness += section(launcher, "static bool LuiAcquireGame(", "template <int K> static bool LuiAddonAcquire(")
 harness += r"""
@@ -121,6 +141,19 @@ int main(int argc, char** argv) {
     assert(GhTitleMatch(L"hl.exe", 70)->input == "builtin-goldsrc");
     assert(GhTitleMatch(L"hl2.exe", 220)->input == "builtin-wasd-vgui");
     assert(GhTitleMatch(L"hl2.exe", 400)->input == "builtin-wasd-vgui");
+    // Run the same argument builder used by the x86 and x64 guests.
+    const auto stock=GuestExtraArgs(L"hl2.exe");
+    assert(stock==L" -game hl2 -condebug -novid");
+    graphicsRecord="performance"; assert(GuestExtraArgs(L"hl2.exe")==stock+L" -w 1280 -h 720");
+    graphicsRecord="balanced"; assert(GuestExtraArgs(L"hl2.exe")==stock+L" -w 1600 -h 900");
+    graphicsRecord="quality"; assert(GuestExtraArgs(L"hl2.exe")==stock+L" -w 1920 -h 1080");
+    graphicsRecord="auto"; g_winW=1600; g_winH=900;
+    assert(GuestExtraArgs(L"hl2.exe")==stock+L" -w 1600 -h 900");
+    model="UNKNOWN"; assert(GuestExtraArgs(L"hl2.exe")==stock); model="SERIES_X";
+    g_guestCmdLineW=L"hl2.exe -width 640"; assert(GuestExtraArgs(L"hl2.exe")==stock); g_guestCmdLineW.clear();
+    g_modArgs=L" -h 600"; assert(GuestExtraArgs(L"hl2.exe")==stock); g_modArgs.clear();
+    g_customRun=true; g_customArgs=L" -w 800"; assert(GuestExtraArgs(L"hl2.exe")==g_customArgs); g_customRun=false;
+    graphicsRecord="bad"; assert(GuestExtraArgs(L"hl2.exe")==stock);
     const GhTitle& title = *LuiSteamInstallTitle(4000);
     assert(title.steamBranch == "public" && title.launch == L"gmod_win64.exe");
     assert(title.libraryDir == L"bin\\win64\\");
