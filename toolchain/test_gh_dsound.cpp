@@ -21,6 +21,9 @@ static int g_fail = 0;
 
 int main()
 {
+#ifdef GH_NEXIA_CONSOLE_THEME
+    CHECK(GhQuickGameVolume() == 100 && GhQuickSetGameVolume(40));
+#endif
     IDirectSound8* ds = nullptr;
     CHECK(SUCCEEDED(ghds::Create(nullptr, (IUnknown**)&ds, nullptr)) && ds);
     IUnknown* agg = nullptr;
@@ -70,6 +73,12 @@ int main()
     CHECK(SUCCEEDED(sb->SetVolume(-600)));
     LONG vol = 0; CHECK(SUCCEEDED(sb->GetVolume(&vol)) && vol == -600);
     CHECK(sb->SetVolume(100) == E_INVALIDARG);
+#ifdef GH_NEXIA_CONSOLE_THEME
+    CHECK(GhQuickGameVolume() == 40);
+    CHECK(GhQuickSetGameVolume(0) && GhQuickGameVolume() == 0);
+    CHECK(SUCCEEDED(sb->GetVolume(&vol)) && vol == -600);
+    CHECK(GhQuickSetGameVolume(100));
+#endif
 
     DWORD st = 99;
     CHECK(SUCCEEDED(sb->GetStatus(&st)) && st == 0);
@@ -79,6 +88,11 @@ int main()
     // The mixer loop: the play cursor must advance, wrap, and stay behind the write cursor.
     DWORD last = 0, travelled = 0, wraps = 0;
     for (int i = 0; i < 120; ++i){   // ~1.2 s, the buffer is ~0.37 s
+#ifdef GH_NEXIA_CONSOLE_THEME
+        if (i == 30) CHECK(GhQuickSetGameVolume(25));
+        if (i == 60) CHECK(GhQuickSetGameVolume(0));
+        if (i == 90) CHECK(GhQuickSetGameVolume(100));
+#endif
         Sleep(10);
         DWORD play = 0, write = 0;
         CHECK(SUCCEEDED(sb->GetCurrentPosition(&play, &write)));

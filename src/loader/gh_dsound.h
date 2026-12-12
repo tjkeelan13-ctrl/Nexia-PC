@@ -14,6 +14,10 @@
 // Included from guest_loader.cpp after Diag. Capture stays DSERR_NODRIVER there.
 #pragma once
 #include <xaudio2.h>
+#ifdef GH_NEXIA_CONSOLE_THEME
+#include "gh_audio_endpoint_win.h"
+#include "gh_game_volume.h"
+#endif
 
 namespace ghds {
 
@@ -45,6 +49,9 @@ static const GUID kIID_DSB8 = {0x6825A449,0x7524,0x4D82,{0x92,0x0F,0x50,0xE3,0x6
 
 // The engine: one XAudio2 and its mastering voice for the process, made on the
 // first DirectSoundCreate. Null when the console refuses either.
+#ifdef GH_NEXIA_CONSOLE_THEME
+static GameVolume<IXAudio2MasteringVoice> g_gameVolume;
+#endif
 static IXAudio2* g_xa = nullptr;
 static HMODULE   g_xaModule = nullptr;
 static HMODULE XAudioModule()
@@ -66,12 +73,27 @@ static IXAudio2* Engine()
         IXAudio2* x = nullptr;
         HRESULT hr = create ? create(&x, 0, XAUDIO2_DEFAULT_PROCESSOR) : E_NOINTERFACE;
         IXAudio2MasteringVoice* mv = nullptr;
+#ifdef GH_NEXIA_CONSOLE_THEME
+        if (SUCCEEDED(hr)) {
+            // The guest may open audio on a thread without a COM apartment.
+            // Some backends return a non-playing master even with no endpoint.
+            const HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            if (ghaudioendpoint::Unavailable()) hr = AUDCLNT_E_ENDPOINT_CREATE_FAILED;
+            if (SUCCEEDED(apartment)) CoUninitialize();
+        }
+#endif
         if (SUCCEEDED(hr))
             hr = x->CreateMasteringVoice(&mv, XAUDIO2_DEFAULT_CHANNELS, XAUDIO2_DEFAULT_SAMPLERATE, 0,
                                          nullptr, nullptr, AudioCategory_GameEffects);
+#ifdef GH_NEXIA_CONSOLE_THEME
+        if (SUCCEEDED(hr) && !mv) hr = E_UNEXPECTED;
+#endif
         Diag(std::string("DSOUND engine xaudio2=") + (m ? "yes" : "NO") + " hr=" + Hex((uint32_t)hr) +
              (SUCCEEDED(hr) ? "" : " -- buffers run on the clock, silent"));
         if (FAILED(hr)){ if (x) x->Release(); return nullptr; }
+#ifdef GH_NEXIA_CONSOLE_THEME
+        g_gameVolume.Attach(*mv);
+#endif
         return x;
     }();
     return xa;
@@ -441,3 +463,8 @@ static HRESULT WINAPI Create(const GUID*, IUnknown** pp, IUnknown* outer)
 // Pinned like d3d9on12: the alias hands the handle out without a reference, and
 // the guest's FreeLibrary must not unload the voices it is still playing.
 static HMODULE GhDsoundModule(){ return ghds::XAudioModule(); }
+
+#ifdef GH_NEXIA_CONSOLE_THEME
+static int GhQuickGameVolume() { return ghds::g_gameVolume.Percent(); }
+static bool GhQuickSetGameVolume(int percent) { return ghds::g_gameVolume.Set(percent); }
+#endif

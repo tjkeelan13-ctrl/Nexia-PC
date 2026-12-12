@@ -108,6 +108,8 @@ Log lines start with `DSOUND`. A host-side test lives in
 
 32-bit guests have their own DirectSound path; see [x86 guest](x86-guest.md).
 
+In experimental Nexia builds, the guide's game volume scales the shared guest mastering voice from 0% (mute) to 100%. This covers bridged DirectSound playback and native-x86 waveOut. The guest keeps its own buffer and channel volumes when the guide changes the master. The dashboard plays through its own engine. Games that open native XAudio2 or WASAPI directly use their own volume controls.
+
 ## Microphone: waveIn over WinRT
 
 `src/loader/gh_audio.h` gives voice chat a microphone. Despite its file name it is

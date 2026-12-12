@@ -4,34 +4,9 @@
 #include "gh_dashboard_sound.h"
 
 #ifdef GH_NEXIA_CONSOLE_THEME
-#include <mmdeviceapi.h>
-#include <audioclient.h>
-#include <winrt/base.h>
+#include "gh_audio_endpoint_win.h"
 
 namespace ghdashsound {
-// Some implementations expose a default endpoint and accept XAudio2 buffers
-// even when opening the underlying render stream fails. Probe shared mode
-// without starting a stream. On platforms without this optional API, keep
-// using XAudio2's own endpoint selection.
-static bool EndpointUnavailable() {
-    winrt::com_ptr<IMMDeviceEnumerator> devices;
-    winrt::com_ptr<IMMDevice> endpoint;
-    winrt::com_ptr<IAudioClient> client;
-    HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
-                                  __uuidof(IMMDeviceEnumerator), devices.put_void());
-    if (FAILED(hr)) return false;
-    hr = devices->GetDefaultAudioEndpoint(eRender, eConsole, endpoint.put());
-    if (SUCCEEDED(hr))
-        hr = endpoint->Activate(__uuidof(IAudioClient), CLSCTX_INPROC_SERVER, nullptr, client.put_void());
-    WAVEFORMATEX* format = nullptr;
-    if (SUCCEEDED(hr)) hr = client->GetMixFormat(&format);
-    if (SUCCEEDED(hr) && format)
-        hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 300000, 0, format, nullptr);
-    CoTaskMemFree(format);
-    return hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) || hr == AUDCLNT_E_DEVICE_INVALIDATED ||
-           hr == AUDCLNT_E_RESOURCES_INVALIDATED || hr == AUDCLNT_E_ENDPOINT_CREATE_FAILED ||
-           hr == AUDCLNT_E_SERVICE_NOT_RUNNING || hr == AUDCLNT_E_DEVICE_IN_USE;
-}
 class Player {
     IXAudio2* engine = nullptr;
     IXAudio2MasteringVoice* master = nullptr;
@@ -69,7 +44,7 @@ class Player {
         if (engine) return true;
         if (now < retryAt) return false;
         retryAt = now + 5000; // At most one creation attempt per cooldown.
-        if (EndpointUnavailable()) return false;
+        if (ghaudioendpoint::Unavailable()) return false;
         using Create = HRESULT (WINAPI*)(IXAudio2**, UINT32, XAUDIO2_PROCESSOR);
         const auto module = ghds::XAudioModule();
         const auto create = module ? reinterpret_cast<Create>(GetProcAddress(module, "XAudio2Create")) : nullptr;
