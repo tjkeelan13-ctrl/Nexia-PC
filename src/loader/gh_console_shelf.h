@@ -60,14 +60,12 @@ struct LuiShelf {
     void Clamp() { selected = std::clamp(selected,0,(std::max)(0,int(Cards().size())-1)); }
     bool Restore(const std::string& key,bool pinsMode) {
         const auto& cards = pinsMode ? pins : recents;
-        for (int i=0; i<int(cards.size()); ++i) {
-            if (cards[i].key!=key) continue;
-            favorites=pinsMode;
-            active=true;
-            selected=i;
-            return true;
-        }
-        return false;
+        const int i=ghhome::Find(cards,key);
+        if (i<0) return false;
+        favorites=pinsMode;
+        active=true;
+        selected=i;
+        return true;
     }
     void Load(const std::vector<LauncherItem>& games) {
         const auto focus = active && !Cards().empty() ? Cards()[selected].key : std::string{};

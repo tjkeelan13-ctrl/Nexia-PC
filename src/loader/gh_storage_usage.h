@@ -13,8 +13,8 @@
 
 namespace ghstorage {
 namespace fs = std::filesystem;
-enum class Area { Games, Workshop, Saves, Incomplete, Cache, ShaderCache, Count };
-enum class RootKind { Games, Custom, Saves, Cache, ShaderCache, LoosePageCache };
+enum class Area { Games, Workshop, Saves, Incomplete, Cache, ShaderCache, Backups, Count };
+enum class RootKind { Games, Custom, Saves, Cache, ShaderCache, Backups, LoosePageCache };
 struct Root { fs::path path; RootKind kind; };
 struct Usage {
     std::array<uint64_t, static_cast<size_t>(Area::Count)> bytes{};
@@ -69,6 +69,7 @@ Usage Measure(const std::vector<Root>& roots, Partial partialInstall, const std:
         if (ec || !fs::is_directory(status) || Link(root.path, status, ec)) { ++usage.skipped; continue; }
         const Area base = root.kind == RootKind::Saves ? Area::Saves
                         : root.kind == RootKind::Cache || root.kind == RootKind::LoosePageCache ? Area::Cache
+                        : root.kind == RootKind::Backups ? Area::Backups
                         : root.kind == RootKind::ShaderCache ? Area::ShaderCache : Area::Games;
         struct Dir { fs::directory_iterator it; Area area; };
         std::vector<Dir> stack;

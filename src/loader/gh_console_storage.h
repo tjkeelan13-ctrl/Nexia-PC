@@ -286,6 +286,7 @@ static int LuiStorageManager(const std::vector<LauncherItem>& games)
                     {dev / L"gh_games", RootKind::Games}, {local / L"game", RootKind::Games},
                     {local / L"gh_games", RootKind::Games},
                     {dev / L"gh_custom", RootKind::Custom}, {dev / L"gh_saves", RootKind::Saves},
+                    {local / L"NexiaSaveBackups", RootKind::Backups},
                     {local / L"gamedata", RootKind::Saves}, {dev / L"gh_art", RootKind::Cache},
                     {local / L"gh_art", RootKind::Cache}, {dev / L"gh_store", RootKind::Cache},
                     {local, RootKind::LoosePageCache}, {dev / L"ghbake", RootKind::ShaderCache}};
@@ -300,7 +301,8 @@ static int LuiStorageManager(const std::vector<LauncherItem>& games)
     int row = 0, gameRow = 0, result = -1;
     bool library = false;
     constexpr const wchar_t* labels[] = {L"Game files", L"Workshop content", L"Known save folders",
-                                         L"Incomplete installs", L"Artwork and game-page caches", L"Compiled shader cache"};
+                                         L"Incomplete installs", L"Artwork and game-page caches", L"Compiled shader cache",
+                                         L"Local save backups"};
     static_assert(std::size(labels) == static_cast<size_t>(ghstorage::Area::Count));
     for (;;) {
         const WORD pressed = LuiMenuPressed(nav);

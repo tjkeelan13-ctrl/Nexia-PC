@@ -84,6 +84,11 @@ inline std::vector<int> Recent(std::vector<Entry> candidates) {
     }
     return rows;
 }
+template<class Cards>
+int Find(const Cards& cards, const std::string& key) {
+    for (int i=0; i<int(cards.size()); ++i) if (cards[i].key==key) return i;
+    return -1;
+}
 struct Fade {
     uint32_t previous{}, current{};
     uint64_t start{};

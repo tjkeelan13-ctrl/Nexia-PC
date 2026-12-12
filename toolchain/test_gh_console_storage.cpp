@@ -33,6 +33,7 @@ int main(int argc, char** argv)
     File(games / "Workshop" / "content" / "addon.bin", 70);
     File(custom / ".staging" / "id" / "staged.dat", 38);
     File(custom / "id" / "sub" / "game.exe", 72);
+    File(local / "NexiaSaveBackups" / "70" / "first.nxb", 31);
     File(local / "gamedata" / "slot", 20);
     File(base / "ghbake" / "shader.bin", 90);
     File(local / "art" / "cover.jpg", 42);
@@ -49,6 +50,7 @@ int main(int argc, char** argv)
     fs::create_symlink(elsewhere / "unmanaged.bin", custom / "file-link");
 
     const std::vector<Root> roots{{games, RootKind::Games}, {custom, RootKind::Custom},
+        {local / "NexiaSaveBackups", RootKind::Backups},
         {local / "gamedata", RootKind::Saves}, {local / "art", RootKind::Cache},
         {local, RootKind::LoosePageCache}, {base / "ghbake", RootKind::ShaderCache}, {base / "missing", RootKind::Cache}};
     std::atomic<bool> cancel{false};
@@ -58,6 +60,7 @@ int main(int argc, char** argv)
     assert(bytes(Area::Games) == 136);
     assert(bytes(Area::Workshop) == 70);
     assert(bytes(Area::Incomplete) == 92);
+    assert(bytes(Area::Backups) == 31);
     assert(bytes(Area::Saves) == 37);
     assert(bytes(Area::Cache) == 77);
     assert(bytes(Area::ShaderCache) == 90);

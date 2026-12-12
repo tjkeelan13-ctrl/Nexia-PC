@@ -1,6 +1,7 @@
 #include "../src/loader/gh_console_notice.h"
 #include "../src/loader/gh_console_home.h"
 #include "../src/loader/gh_metro_menu.h"
+#include "../src/loader/gh_game_return.h"
 #include <cassert>
 #include <string>
 int main() {
@@ -70,6 +71,15 @@ int main() {
     const auto rows = ghhome::Recent({{"g1",1,11},{"g1",0,11},{"g4",4,6},{"g2",2,0},
                                       {"g3",3,8},{"g5",5,9},{"g6",6,7},{"g7",7,10}});
     assert((rows==std::vector<int>{1,7,5,3,6}));
+    for (const auto tile : {GhDashboardAction::QuickPlay,GhDashboardAction::Favorite}) {
+        ghlibrary::GameReturn returned{{{7,L"launch.exe",3},0,L"",true},tile};
+        const auto bytes = returned.Save([](const auto& value){return std::string(value.begin(),value.end());});
+        const auto restored = ghlibrary::GameReturn::Load(bytes,[](const auto& value){return std::wstring(value.begin(),value.end());});
+        assert(restored && restored->tile==tile && restored->page.home);
+        const std::vector<ghhome::Entry> reordered{{"g1",0,99},{"g7",1,77}};
+        assert(ghhome::Find(reordered,"g"+std::to_string(restored->page.game.app))==1);
+        assert(ghhome::Find(reordered,"g9")==-1);
+    }
     ghhome::Fade fade;
     assert(fade.Step(1,1000)==0 && fade.Step(1,1290)==1);
     assert(fade.Step(2,1300)==0 && fade.previous==1);
