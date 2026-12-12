@@ -121,6 +121,7 @@ static void GhStartSessionOutcome()
     g_sessionInProgress.packageVersion = GhOwnPackageVersion();
     g_sessionInProgress.recordedAtSeconds = GhSessionTimeSeconds();
     g_sessionInProgress.shareArmed = g_sessionSharingArmed.load(std::memory_order_relaxed);
+    LuiHistoryBegin(g_launcherSelectedApp, g_sessionInProgress);
     if (GhSessionCaptureEnabled()) GhWriteSessionCheckpoint(g_sessionInProgress);
 }
 
@@ -132,6 +133,7 @@ static void GhAdvanceSession(ghsession::Phase phase, ghsession::Architecture arc
     if (arch != ghsession::Architecture::Unknown) g_sessionInProgress.architecture = arch;
     g_sessionInProgress.missingApi = g_sessionMissingApi.load(std::memory_order_relaxed);
     g_sessionInProgress.recordedAtSeconds = GhSessionTimeSeconds();
+    LuiHistoryUpdate(g_sessionInProgress, false);
     if (GhSessionCaptureEnabled()) GhWriteSessionCheckpoint(g_sessionInProgress);
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
     if (phase == ghsession::Phase::GuestExecution || phase == ghsession::Phase::FramePresented)
@@ -156,6 +158,7 @@ static void GhCheckpointRead(ghsession::Reason reason, uint32_t code, uint16_t s
     fault.launcherSite = site;
     fault.recordedAtSeconds = GhSessionTimeSeconds();
     g_sessionInProgress = fault;
+    LuiHistoryUpdate(fault, false);
     if (GhSessionCaptureEnabled()) GhWriteSessionCheckpoint(fault);
 }
 #endif
@@ -177,6 +180,7 @@ static ghsession::Result GhPublishSessionOutcome(bool confirmedLiveQuit)
         : ghsession::Finish(g_sessionInProgress, g_guestUserQuit, g_guestCrashed,
                             g_guestExited, static_cast<uint32_t>(g_guestExitCode));
     g_lastSessionOutcome = outcome;
+    LuiHistoryUpdate(outcome, true);
     if (GhSessionCaptureEnabled()) GhWriteSessionCheckpoint(outcome);
     return outcome;
 }

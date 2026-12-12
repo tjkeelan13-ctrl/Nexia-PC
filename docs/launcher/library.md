@@ -22,7 +22,7 @@ Go to **System → Console tools**. With the controller, use **A** to select, **
 | Graphics profiles | Choose a rendering resolution for a supported game. |
 | Stick calibration | Check both sticks at rest and review the recommended deadzones before saving to a game and player. |
 
-Automatic save protection covers direct campaign **.sav** files in known managed installs of Half-Life, Half-Life 2 and Portal. Nexia checks before launch and after supported normal returns. It keeps up to four local restore points for each game, skips identical snapshots and preserves unrelated slots on restore. An interrupted restore can be retried from **Save backups**. Custom installs, Workshop files, settings and Steam Cloud saves are outside this backup. Save archives and local history stay on the Xbox and are separate from crash sharing. Uninstalling the app can remove its local data, including backups.
+See [Local campaign saves and launch history](#local-campaign-saves-and-launch-history) for supported games, storage limits and restore behavior. Custom installs, Workshop files, settings and remote Steam Cloud files are outside the backup.
 
 ## Rows and sources
 
@@ -156,3 +156,11 @@ Read speed measures bytes read from existing game files during validation and re
 **System → Console tools → Graphics profiles** stores a launch preference on this Xbox for each supported Steam title. Half-Life, Half-Life 2, Garry's Mod, Portal and the original Counter-Strike offer **Performance** (720p), **Balanced** (900p) and **Quality** (1080p). Nexia requests the game's own 16:9 rendering mode on the next launch. If the guest display is smaller, it requests the highest mode that fits. Select **Game settings** to restore the original launch options.
 
 **Automatic** is available for Half-Life, Half-Life 2 and Garry's Mod on a recognized Series X. It requests the closest supported 16:9 size within the guest display, up to 1080p. The signed title record identifies the game, compatible engine and eligible console. Custom launches and explicit resolution arguments take precedence. Automated coverage checks profile selection, display bounds and override handling. FPS and presentation at each new preset still need Series X testing.
+
+## Local campaign saves and launch history
+
+**Save backups** keeps four restore points per supported game on this console. The launcher checks for changed campaign saves before a managed game starts and after a normal return once the guest has stopped. **Back up now** runs the same check on demand. The supported folders are Half-Life’s `valve/SAVE`, Half-Life 2’s `hl2/SAVE` and Portal’s `portal/SAVE`. Only direct `.sav` slots are included. A point holds up to 256 slots, 32 MiB per slot and 96 MiB in total. Unchanged saves reuse the most recent point.
+
+To restore, select the game, choose a timestamp and confirm **Restore**. Nexia saves the current slots first. Matching slots are replaced and additional slots remain in place. If the launcher closes midway, it retries the restore before the same installation runs again. **Keep current slots** ends an unfinished restore and lets you choose a different point. Restore points stay in app-local storage across ordinary updates. Clearing app data or uninstalling Nexia can remove them.
+
+**Launch history** shows up to 24 recent launches with the last recorded stage, final outcome when available and a recovery suggestion. A launcher interruption without a recorded exit appears as **Interrupted**. Steam setup or sign-in failures appear before guest execution. History and save points stay on this console independently of crash-sharing settings.

@@ -56148,6 +56148,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             // Both the title and Steam gates can hand off to a fresh process.
             // Consume the one-shot hardware capture only after those decisions.
             if (!LuiSteamBeforePlay(picked, steamRestarted)) { LuiShaderBakeStart(); continue; }
+            if (!LuiAutomaticSavePoint(picked, g_launcherSelectedApp, true)) { LuiShaderBakeStart(); continue; }
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
             if (!LuiPrepareLaunchCapture()) { LuiShaderBakeStart(); continue; }
 #endif
@@ -56326,6 +56327,8 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 GhReturnToFreshLauncher(sessionOutcome.outcome, offerPrivateReport);
                 return;  // This host cannot run the picker or map another game.
             }
+            if (ghsession::NormalReturn(sessionOutcome.outcome))
+                LuiAutomaticSavePoint(picked, g_launcherSelectedApp, false);
             if (sessionOutcome.outcome == ghsession::Outcome::UserQuit) {
                 LuiDiagnosticsCheckpoint();
                 // Unity's allocator is process-global ("Memory manager is already
