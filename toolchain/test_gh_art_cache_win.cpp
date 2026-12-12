@@ -8,6 +8,71 @@
 
 static std::atomic<bool> transferActive{false};
 
+// A Home frame can show Last played and five different pins. Replaying the
+// actual UI upload path catches cache churn that a single screenshot misses.
+static void TestHomeArt(const std::string& image)
+{
+    GhCom<ID2D1Factory> factory;
+    GhCom<IWICImagingFactory> wic;
+    GhCom<IWICBitmap> surface;
+    GhCom<ID2D1RenderTarget> target;
+    assert(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,factory.put())));
+    assert(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(wic.put()))));
+    assert(SUCCEEDED(wic->CreateBitmap(32,32,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,surface.put())));
+    const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96.f,96.f);
+    assert(SUCCEEDED(factory->CreateWicBitmapRenderTarget(surface.get(),props,target.put())));
+    g_ghUi.dc = target.get();
+    auto& ctx = ghart::g_art;
+    ctx.running = true; // single-threaded, service the real disk queue between frames
+    const std::vector<uint32_t> games{400,10,11,12,13,14,15,16,17,18,19};
+    ghart::Allow(games,{});
+    for (auto app : games) for (int kind : {GH_ART_COVER,GH_ART_HERO})
+        assert(ghrepo::WriteFileAtomic(ghart::CachePath(app,kind),image));
+
+    auto watch = [&](std::vector<uint32_t> visible) {
+        int misses = 0, reloads = 0;
+        for (int frame = 0; frame < 310; ++frame) {
+            ghart::BeginFrame();
+            for (auto app : visible) for (int kind : {GH_ART_HERO,GH_ART_COVER}) {
+                auto* bitmap = ghart::Provide(nullptr,app,kind);
+                if (frame >= 10 && !bitmap) ++misses;
+            }
+            if (frame >= 10) reloads += int(ctx.queue.size());
+            while (!ctx.queue.empty()) {
+                auto request = ctx.queue.front();
+                ctx.queue.pop_front();
+                ghart::LoadLocal(request,true);
+            }
+            int live = 0;
+            for (const auto& item : ctx.items)
+                if (item.kind == GH_ART_HERO && item.bmp) ++live;
+            assert(live <= ghart::kMaxHeroes && ctx.fetch.empty());
+        }
+        std::cout << "Home: " << misses << " misses, " << reloads << " repeated loads in 300 frames" << std::endl;
+        assert(misses == 0 && reloads == 0);
+    };
+    watch({400,400,10,11,12,13});  // Quick Play repeats Last played
+    watch({400,10,11,12,13,14});   // a full page of unrelated pins
+    watch({400,15,16,17,18,19});   // replace the row
+    watch({400,10,11,12,13,14});   // return from a second page
+    // A response from the previous page arrives after the current one filled.
+    auto* stale = ghart::Find(19,GH_ART_HERO);
+    assert(stale->state == ghart::kUnknown);
+    stale->state = ghart::kQueued;
+    ghart::LoadLocal({19,GH_ART_HERO},true);
+    ghart::BeginFrame();
+    for (uint32_t id : {400u,10u,11u,12u,13u,14u})
+        assert(ghart::Provide(nullptr,id,GH_ART_HERO));
+    assert(ctx.queue.empty());
+    ghart::Allow({},{});
+    assert(!ghart::Provide(nullptr,400,GH_ART_HERO));
+    assert(!ghart::Find(400,GH_ART_COVER)->bmp && !ghart::Find(400,GH_ART_HERO)->bmp);
+    ctx.running = false;
+    g_ghUi.dc = nullptr;
+}
+
 int main()
 {
     const auto hr = CoInitializeEx(nullptr,COINIT_MULTITHREADED);
@@ -17,13 +82,14 @@ int main()
     auto& ctx = ghart::g_art;
     ctx.dir = dir.wstring() + L"\\";
     ctx.alternate = (dir / "legacy").wstring() + L"\\";
-    ghart::Allow({42},{70});
     // A handmade 2 x 2 uncompressed 24-bit BMP. WIC identifies the content
     // the same way it identifies JPEG and PNG data in the deployed cache.
     std::string bitmap(70,0);
     bitmap[0]='B'; bitmap[1]='M'; bitmap[2]=70; bitmap[10]=54; bitmap[14]=40;
     bitmap[18]=2; bitmap[22]=2; bitmap[26]=1; bitmap[28]=24;
     bitmap[54]=0x60; bitmap[55]=0x40; bitmap[56]=0x20;
+    TestHomeArt(bitmap);
+    ghart::Allow({42},{70});
     auto reset = [](uint32_t app,int kind) {
         auto* it = ghart::Find(app,kind);
         if (!it) { ghart::g_art.items.emplace_back(); it = &ghart::g_art.items.back(); }

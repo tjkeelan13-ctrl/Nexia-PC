@@ -56,7 +56,7 @@ struct LuiShelf {
     int selected = 0;
 
     const std::vector<LuiHomeCard>& Cards() const { return favorites ? pins : recents; }
-    int First() const { return (selected / 5)*5; }
+    int First() const { return ghhome::PageStart(selected); }
     void Clamp() { selected = std::clamp(selected,0,(std::max)(0,int(Cards().size())-1)); }
     bool Restore(const std::string& key,bool pinsMode) {
         const auto& cards = pinsMode ? pins : recents;
@@ -136,7 +136,7 @@ struct LuiShelf {
     }
 
     int Hit(const GhMetroFrame& f,float x,float y) const {
-        for (int i=First(); i<int(Cards().size()) && i<First()+5; ++i)
+        for (int i=First(); i<int(Cards().size()) && i<First()+ghhome::CardsPerPage; ++i)
             if (f.Card(i-First()).Contains(x,y)) return i;
         return -1;
     }
@@ -145,7 +145,7 @@ struct LuiShelf {
         page.showingPins = favorites;
         page.shelfSelection = selected;
         page.shelfCount = int(Cards().size());
-        for (int i=First(); i<page.shelfCount && i<First()+5; ++i) {
+        for (int i=First(); i<page.shelfCount && i<First()+ghhome::CardsPerPage; ++i) {
             const auto& card = Cards()[i];
             auto glyph = card.workshop ? GhMetroGlyph::Packages : GhMetroGlyph::Library;
             if (card.tool>=0) {

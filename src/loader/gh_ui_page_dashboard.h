@@ -24,7 +24,7 @@ struct GhDashboardPageContext {
     };
     bool onShelf = false, showingPins = false;
     int shelfSelection = 0, shelfCount = 0;
-    std::array<Card,5> shelf{};
+    std::array<Card,ghhome::CardsPerPage> shelf{};
 };
 
 #include "gh_ui_page_metro.h"

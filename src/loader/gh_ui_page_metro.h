@@ -223,6 +223,23 @@ inline void SystemGear(float x, float y, float size, float unit, unsigned tone)
         dc->DrawEllipse(hub,brush,2.f*unit);
 }
 
+// Steam banners can be just a backdrop. Keep the 2:3 box art intact beside
+// the caption, including while a banner is still arriving. Loading one image
+// never stretches the other or moves the label.
+inline bool GameArt(D2D1_RECT_F& caption, uint32_t app, float unit)
+{
+    if (!app) return false;
+    auto jacket = GhUiCutLeft(caption,(std::min)(GhUiW(caption)*.32f,GhUiH(caption)*2.f/3.f));
+    const bool cover = GhUiArtDraw(jacket,app,GH_ART_COVER);
+    const bool banner = GhUiArtDraw(caption,app,GH_ART_HERO);
+    if (!cover) {
+        const float edge = (std::min)(GhUiW(jacket),GhUiH(jacket))*.65f;
+        GhMetroTileGlyph(GhUiCenterBox(jacket,edge,edge),GhMetroGlyph::Library);
+    }
+    Fill(D2D1::RectF(jacket.right-unit,jacket.top,jacket.right,jacket.bottom),0x071521,.6f);
+    return banner || cover;
+}
+
 inline void Tile(const GhDashboardPageContext& vm, const GhMetroFrame& f, const GhMetroTile& tile, bool active = true)
 {
     using enum GhDashboardAction;
@@ -236,21 +253,20 @@ inline void Tile(const GhDashboardPageContext& vm, const GhMetroFrame& f, const 
     const float pad = (tile.feature ? 21.f : 16.f)*s;
     if (tile.feature) {
         const bool recent = tile.action==Recent;
-        const bool art = recent && active && vm.recentApp &&
-            (GhUiArtDraw(r,vm.recentApp,GH_ART_HERO,1.f,.48f) ||
-             GhUiArtDraw(r,vm.recentApp,GH_ART_COVER,1.f,.40f));
+        auto caption = r;
+        const bool art = recent && active && GameArt(caption,vm.recentApp,s);
         const float detailH = (recent ? 63.f : 36.f)*fs, titleH = 56.f*fs;
         const float textTop = r.bottom - titleH - detailH - 16.f*s;
-        if (!art) GhMetroFeatureArt(r,tile.action==Library,textTop);
-        Caption(r,textTop,art);
+        if (!art && !(recent && active && vm.recentApp)) GhMetroFeatureArt(r,tile.action==Library,textTop);
+        Caption(caption,textTop,art);
         const std::wstring detail = recent ? L"" :
             tile.action==Library ? GhDashboardLibraryStatus(vm.installed) :
             vm.libraryStatus ? std::wstring(vm.libraryStatus) :
             (vm.available > 0 ? std::to_wstring(vm.available) + (vm.available==1 ? L" game available" : L" games available")
                               : L"Owned games");
         Text(recent ? vm.recentName : face.label,Type::Feature,
-             D2D1::RectF(r.left+pad,textTop,r.right-pad,textTop+titleH),white);
-        const auto detailBox = D2D1::RectF(r.left+pad,textTop+titleH,r.right-pad,r.bottom-6.f*s);
+             D2D1::RectF(caption.left+pad,textTop,r.right-pad,textTop+titleH),white);
+        const auto detailBox = D2D1::RectF(caption.left+pad,textTop+titleH,r.right-pad,r.bottom-6.f*s);
         if (recent) Summary(vm.recentDetail,detailBox);
         else Text(detail.c_str(),Type::Detail,detailBox,0xCCE7EB);
     } else if (tile.action == Settings && tile.h > 1) {
@@ -337,7 +353,7 @@ inline void Shelf(const GhDashboardPageContext& vm,const GhMetroFrame& f)
     const float s=f.unit, fs=s*g_ghUi.textScale;
     if (s<=0) return;
     const auto area=Rect(f.shelf);
-    const int selected=vm.shelfSelection, start=selected/5*5;
+    const int selected=vm.shelfSelection, start=ghhome::PageStart(selected);
     const bool active=vm.onShelf, favorites=vm.showingPins;
     if (vm.shelfCount==0) {
         Panel(area,Color(GH_ROLE_PANEL),s);
@@ -347,27 +363,27 @@ inline void Shelf(const GhDashboardPageContext& vm,const GhMetroFrame& f)
         if (active) Focus(area,s);
         return;
     }
-    for (int i=start; i<vm.shelfCount && i<start+5; ++i) {
+    for (int i=start; i<vm.shelfCount && i<start+ghhome::CardsPerPage; ++i) {
         const auto& card=vm.shelf[i-start];
         const auto r=Rect(f.Card(i-start));
         const bool focused = active && selected==i;
         GhUiFocusPaint motion(ghuimotion::Part::Home,64+i,r,focused);
         Panel(r,Color(GH_ROLE_PANEL_ALT),s);
-        const auto app = card.app;
-        const bool art = app && (GhUiArtDraw(r,app,GH_ART_HERO,1.f,.45f) || GhUiArtDraw(r,app,GH_ART_COVER,1.f,.38f));
+        auto caption = r;
+        GameArt(caption,card.app,s);
         const float height = (std::min)(GhUiH(r)*.48f,41.f*fs);
-        if (!art) {
+        if (!card.app) {
             auto icon=r; icon.bottom-=height;
             const float edge = (std::min)(GhUiH(icon)*.75f,60.f*s);
             GhMetroTileGlyph(GhUiCenterBox(icon,edge,edge),card.glyph);
         }
-        const auto label=D2D1::RectF(r.left,r.bottom-height,r.right,r.bottom);
+        const auto label=D2D1::RectF(caption.left,r.bottom-height,r.right,r.bottom);
         Fill(label,Color(focused ? GH_ROLE_SELECTION : GH_ROLE_PANEL),.94f);
         Text(card.label,Type::Detail,GhUiInset(label,11.f*s,0),Color(focused ? GH_ROLE_TEXT_ON_SEL : GH_ROLE_TEXT));
         if (!favorites && card.pinned) Fill(D2D1::RectF(r.left,r.top,r.left+60.f*s,r.top+6.f*s),Color(GH_ROLE_ACCENT));
         if (focused) Focus(r,s);
     }
-    if (vm.shelfCount>5) {
+    if (vm.shelfCount>ghhome::CardsPerPage) {
         const auto count=std::to_wstring(selected+1)+L" / "+std::to_wstring(vm.shelfCount);
         Text(count.c_str(),Type::Detail,Rect(f.footer),Color(GH_ROLE_TEXT_ON_BG),DWRITE_TEXT_ALIGNMENT_TRAILING);
     }

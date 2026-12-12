@@ -2,6 +2,7 @@
 // focus, hit testing and rendering all use the same mosaic at every TV size.
 #pragma once
 #include "gh_ui_dashboard.h"
+#include "gh_console_home.h"
 #include <array>
 #include <cmath>
 
@@ -193,7 +194,7 @@ struct GhMetroFrame {
         board.b = shelf.t-2.f*gap;
     }
     GhMetroRect Card(int i) const {
-        const float step = (shelf.r-shelf.l+gap)/5.f;
+        const float step = (shelf.r-shelf.l+gap)/ghhome::CardsPerPage;
         return {shelf.l+i*step,shelf.t,shelf.l+(i+1)*step-gap,shelf.b};
     }
     float Stride() const { return board.r - board.l + 2.f*gap; }

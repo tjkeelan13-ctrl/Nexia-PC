@@ -9,6 +9,8 @@
 #include <vector>
 
 namespace ghhome {
+inline constexpr int CardsPerPage = 5;
+inline constexpr int PageStart(int selected) { return selected / CardsPerPage * CardsPerPage; }
 constexpr size_t MaxPins = 25, MaxRecent = 20;
 struct Stamp { std::string key; uint64_t time; };
 struct Entry { std::string key; int row; uint64_t played; };
@@ -79,7 +81,7 @@ inline std::vector<int> Recent(std::vector<Entry> candidates) {
         if (e.played && !e.key.empty() && std::find(keys.begin(),keys.end(),e.key) == keys.end()) {
             rows.push_back(e.row);
             keys.push_back(e.key);
-            if (rows.size() == 5) break;
+            if (rows.size() == CardsPerPage) break;
         }
     }
     return rows;

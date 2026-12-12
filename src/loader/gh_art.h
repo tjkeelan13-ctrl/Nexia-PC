@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "gh_art_cache.h"
+#include "gh_console_home.h"
 #include "gh_repo.h"   // ghrepo::HttpGet / ReadFileAll / Widen -- the loader's own WinHTTP path
 #include "gh_ui.h"     // GhCom, g_ghUi, GH_ART_COVER / GH_ART_HERO
 
@@ -96,7 +97,9 @@ inline int TargetW(int kind){ return kind == GH_ART_STORE ? kCatalogW : kind == 
 constexpr uint64_t kTravelReserveDev   = 256ull << 20;
 constexpr uint64_t kTravelReserveLocal =  64ull << 20;
 constexpr int      kMaxCovers      = 44;
-constexpr int      kMaxHeroes      = 3;
+// Last played can be different from every game on the visible pins page.
+// Evicting even one of these makes Home request it again every frame.
+constexpr int      kMaxHeroes      = 1 + ghhome::CardsPerPage;
 constexpr int      kDecodePerFrame = 2;      // D2D bitmaps created per frame
 constexpr int      kQueueMax       = 48;
 // How wide the warmed margin is lives with the seam, as kGhUiArtWarmRows in
@@ -776,9 +779,8 @@ inline ID2D1Bitmap* MakeReady(Item* it, std::unique_lock<std::mutex>& lk)
     if (FAILED(hr) || !bmp) { again->state = kAbsent; again->retryAt = GetTickCount64() + kRetryMs; return nullptr; }
     again->bmp = bmp;
     again->state = kReady;
-    again->used = g_art.frame;
-    // Eviction cannot take the one just made -- it is the most recently used of
-    // its kind -- but it can move the vector, so re-find.
+    // Provide and Warm stamp the actual request. A late upload from a
+    // previous page must not displace a banner still being drawn on Home.
     EvictLocked(k, k == GH_ART_STORE ? kCatalogBitmaps : k == GH_ART_HERO ? kMaxHeroes : kMaxCovers);
     again = Find(a, k);
     return again ? again->bmp.get() : nullptr;
