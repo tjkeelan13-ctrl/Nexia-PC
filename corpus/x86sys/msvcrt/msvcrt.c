@@ -535,6 +535,7 @@ static int vformat(Out* o, const char* f, va_list ap)
         for (;; ++f) {
             if (*f == 'l') { if (lng == 1) lng = 2; else lng = 1; wide = 1; }
             else if (*f == 'h') { lng = lng == -1 ? -2 : -1; wide = -1; }
+            else if (*f == 'w') wide = 1;
             else if (*f == 'L' || *f == 'q') lng = 2;
             else if (*f == 'I' && f[1] == '6' && f[2] == '4') { lng = 2; f += 2; }
             else if (*f == 'I' && f[1] == '3' && f[2] == '2') { lng = 1; f += 2; }
@@ -544,6 +545,7 @@ static int vformat(Out* o, const char* f, va_list ap)
         char conv = *f;
         if (!conv) break;
         char buf[FMT_FLOAT_BUFFER]; int n = 0; const char* body = buf;
+        const wchar* wide_body = NULL;
         char sign = 0; const char* prefix = ""; int zeropad_ok = 1;
         switch (conv) {
         case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'p': {
@@ -579,14 +581,14 @@ static int vformat(Out* o, const char* f, va_list ap)
             int w = (conv == 'S') ? (wide >= 0) : (wide == 1);
             if (w) {
                 const wchar* ws = va_arg(ap, const wchar*);
-                if (!ws) { body = "(null)"; n = 6; break; }
-                for (; *ws && n < 400 && (prec < 0 || n < prec); ++ws) buf[n++] = (char)(*ws < 128 ? *ws : '?');
+                wide_body = ws ? ws : (const wchar*)L"(null)";
+                while ((prec < 0 || n < prec) && wide_body[n]) ++n;
             } else {
                 const char* s = va_arg(ap, const char*);
                 if (!s) s = "(null)";
                 body = s;
                 n = 0;
-                while (s[n] && (prec < 0 || n < prec)) ++n;
+                while ((prec < 0 || n < prec) && s[n]) ++n;
             }
             break;
         }
@@ -615,7 +617,19 @@ static int vformat(Out* o, const char* f, va_list ap)
         if (sign) out_n(o, &sign, 1);
         out_n(o, prefix, (int)strlen(prefix));
         if (!(flags & F_LEFT) && (flags & F_ZERO) && zeropad_ok) out_pad(o, '0', pad);
-        out_n(o, body, n);
+        if (wide_body) {
+            // Count and emit the same label even when it exceeds the scratch
+            // buffer. Keep the single-byte C locale substitution used above.
+            for (int i = 0; i < n;) {
+                const int count = n-i > (int)sizeof buf ? (int)sizeof buf : n-i;
+                for (int j = 0; j < count; ++j) {
+                    const wchar c = wide_body[i+j];
+                    buf[j] = (char)(c < 128 ? c : '?');
+                }
+                out_n(o, buf, count);
+                i += count;
+            }
+        } else out_n(o, body, n);
         if (flags & F_LEFT) out_pad(o, ' ', pad);
     }
     return o->total;

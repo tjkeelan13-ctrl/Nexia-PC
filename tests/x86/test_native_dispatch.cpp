@@ -127,6 +127,42 @@ static bool CheckPackagedCrt(const std::filesystem::path& directory, const std::
     assert(formatted(0, 64, L"%I64u %ls", {42, 0, wide}) == 4 && !wcscmp(output, L"42 \u2190"));
     std::puts("Packaged x86 CRT binding-label formatting passed.");
 
+    // The narrow formatter is a different export. A binding menu can size
+    // an action label first, then render a clipped copy with the same format.
+    const auto narrowFormatter = machine.export_addr(*stdio,"__stdio_common_vsprintf",0);
+    assert(narrowFormatter);
+    auto text = [&](uint32_t flags, uint32_t capacity, const char* fmt,
+                    std::initializer_list<uint32_t> items, bool measure = false) {
+        put(format,fmt,strlen(fmt)+1);
+        put(values,items.begin(),items.size()*sizeof(uint32_t));
+        const uint32_t args[] = { flags,0,measure ? 0u : destination,capacity,format,0,values };
+        put(frame,args,sizeof args);
+        assert(cpu.call_guest(narrowFormatter,frame));
+        assert(cpu.run(2000000) == ghx86::Status::Halt);
+        return int(cpu.gpr[ghx86::REG_EAX]);
+    };
+    auto* rendered = reinterpret_cast<char*>(output);
+    rendered[8] = '!';
+    assert(text(2,8,"%s",{narrow}) == 600 && !strcmp(rendered,"KKKKKKK") && rendered[8]=='!');
+    assert(text(4,8,"%s",{narrow}) == -2 && rendered[7]==0 && rendered[8]=='!');
+    assert(text(1,8,"%.8s",{narrow}) == 8 && rendered[7]=='K' && rendered[8]=='!');
+    assert(text(1,8,"%s",{narrow}) == -1 && rendered[7]=='K' && rendered[8]=='!');
+    assert(text(2,0,"%s",{narrow},true) == 600);
+    assert(text(2,0,"%s",{narrow}) == 600 && rendered[0]=='K');
+    const uint32_t longKey = base+4096;
+    const std::wstring binding(600,L'B');
+    put(longKey,binding.c_str(),(binding.size()+1)*sizeof(wchar_t));
+    assert(text(2,0,"%ls - %.3s",{longKey,narrow},true)==606);
+    assert(text(2,607,"%ws - %.3s",{longKey,narrow})==606);
+    assert(rendered[599]=='B' && !strcmp(rendered+600," - KKK"));
+    // A precision-limited view is not necessarily null-terminated.
+    const uint32_t end = runtime.base + size;
+    put(end-4,"Jump",4);
+    assert(text(2,5,"%.4s",{end-4})==4 && !strcmp(rendered,"Jump"));
+    put(end-4,L"RT",4);
+    assert(text(2,3,"%.2ls",{end-4})==2 && !strcmp(rendered,"RT"));
+    std::puts("Packaged x86 CRT narrow key names, truncation and length queries passed.");
+
     // Execute both actual CRT exits through emulated kernel32 call gates. An
     // ordinary exit(3) must never be reported as abort. No guest text is read.
     std::vector<ghx86::Pe32Import> imports;

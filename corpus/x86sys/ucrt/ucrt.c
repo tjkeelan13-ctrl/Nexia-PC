@@ -451,20 +451,21 @@ int  fopen_s(FILE** pf, const char* path, const char* mode)
 
 // A bounded memory sink: snprintf's whole point. o->total still counts every
 // byte the format produced, which is what the standard return value is.
-typedef struct { char* p; char* end; } MemLim;
+typedef struct { char* p; size_t room; } MemLim;
 static void put_mem_lim(void* ctx, const char* s, int n)
 {
     MemLim* m = (MemLim*)ctx;
-    int room = (int)(m->end - m->p);
-    if (room <= 0 || n <= 0) return;
-    int k = n < room ? n : room;
-    memcpy(m->p, s, (size_t)k);
+    if (!m->room || n <= 0) return;
+    const size_t k = (size_t)n < m->room ? (size_t)n : m->room;
+    memcpy(m->p, s, k);
     m->p += k;
+    m->room -= k;
 }
 
-// The UCRT's inline <stdio.h> funnels every printf into these. `options` is a
-// bitfield; bit 0 is legacy vsprintf null-termination, bit 2 asks for standard
-// snprintf return values. The locale is always "C" here.
+// The narrow and wide entry points share these UCRT option bits. Legacy
+// wide specifiers do not request standard snprintf sizing on truncation.
+enum { PRINTF_LEGACY_TERMINATION = 1, PRINTF_STANDARD_COUNT = 2, PRINTF_LEGACY_WIDE = 4 };
+
 int __stdio_common_vfprintf(u64 options, FILE* f, const char* fmt, void* loc, va_list ap)
 {
     (void)options; (void)loc;
@@ -476,32 +477,22 @@ int __stdio_common_vfprintf(u64 options, FILE* f, const char* fmt, void* loc, va
 int __stdio_common_vsprintf(u64 options, char* buf, size_t cap, const char* fmt, void* loc, va_list ap)
 {
     (void)loc;
-    if (!fmt) return -1;
-    // sprintf passes (size_t)-1: unbounded, always terminated.
-    if (cap == (size_t)-1) {
-        int n = vsprintf(buf, fmt, ap);
-        return n;
-    }
-    if (!buf || !cap) {
-        Out o = { put_mem_lim, NULL, 0 };
-        MemLim m = { NULL, NULL };
-        o.ctx = &m;
-        vformat(&o, fmt, ap);
-        return o.total;
-    }
-    MemLim m = { buf, buf + cap - 1 };
+    if (!fmt || (!buf && cap)) { errno = EINVAL; return -1; }
+    // A legacy _snprintf may fill the final byte without a terminator.
+    // The standard form always reserves that byte and reports the full size.
+    const int legacy = (options & PRINTF_LEGACY_TERMINATION) != 0;
+    MemLim m = { buf, cap && !legacy ? cap - 1 : cap };
     Out o = { put_mem_lim, &m, 0 };
     vformat(&o, fmt, ap);
-    *m.p = 0;
-    // Without _CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOUR a truncated
-    // result is -1, which is what _snprintf's callers expect.
-    if ((size_t)o.total > cap - 1 && !(options & 4)) return -1;
+    if (!buf) return o.total;
+    if (legacy) {
+        if ((size_t)o.total < cap) *m.p = 0;
+        return (size_t)o.total > cap ? -1 : o.total;
+    }
+    if (cap) *m.p = 0;
+    if (!(options & PRINTF_STANDARD_COUNT) && (size_t)o.total >= cap) return cap ? -2 : -1;
     return o.total;
 }
-
-// Wide formatting, written out rather than borrowed: the narrow engine would
-// read a %s argument as a narrow string, and in a wide format it is wide.
-enum { PRINTF_LEGACY_TERMINATION = 1, PRINTF_STANDARD_COUNT = 2, PRINTF_LEGACY_WIDE = 4 };
 
 // An unbounded guest call passes SIZE_MAX. Count UTF-16 units instead of
 // forming an end pointer past the 32-bit address space. NULL,0 sizes a label.
