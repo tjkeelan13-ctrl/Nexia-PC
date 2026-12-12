@@ -140,12 +140,12 @@ struct LuiShelf {
             if (f.Card(i-First()).Contains(x,y)) return i;
         return -1;
     }
-    void Populate(GhDashboardPageContext& data,const std::vector<LauncherItem>& games) const {
-        data.onShelf = active;
-        data.showingPins = favorites;
-        data.shelfSelection = selected;
-        data.shelfCount = int(Cards().size());
-        for (int i=First(); i<data.shelfCount && i<First()+5; ++i) {
+    void Populate(GhDashboardPageContext& page,const std::vector<LauncherItem>& games) const {
+        page.onShelf = active;
+        page.showingPins = favorites;
+        page.shelfSelection = selected;
+        page.shelfCount = int(Cards().size());
+        for (int i=First(); i<page.shelfCount && i<First()+5; ++i) {
             const auto& card = Cards()[i];
             auto glyph = card.workshop ? GhMetroGlyph::Packages : GhMetroGlyph::Library;
             if (card.tool>=0) {
@@ -157,7 +157,7 @@ struct LuiShelf {
                 default: glyph=GhMetroGlyph::Settings; break;
                 }
             }
-            data.shelf[i-First()] = {card.label.c_str(),card.row<0 ? 0u : games[card.row].app,
+            page.shelf[i-First()] = {card.label.c_str(),card.row<0 ? 0u : games[card.row].app,
                                      glyph,data.Pinned(card.key)};
         }
     }
