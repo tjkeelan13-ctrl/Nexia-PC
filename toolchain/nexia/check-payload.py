@@ -9,6 +9,7 @@ import re
 import struct
 import xml.etree.ElementTree as ET
 
+import mesa_payload
 import product_brand
 import sdk_imports
 
@@ -99,12 +100,17 @@ def verify(stage, version, unpacked, profile):
         *(f"guest/x86/{name}" for name in x86),
     }
     if profile == "steam-library":
+        expected.update(mesa_payload.LIBS)
+        expected.update(mesa_payload.NOTICES)
         expected.update(("launcher-sites.txt", "sdk-imports.txt", "addons/steam/addon.dll", "addons/steam/steam_api64.dll", "addons/steam/LICENSE-zlib.txt"))
     if unpacked:
         expected.add("resources.pri")
     staged = files(stage)
     check_inventory(staged, expected)
     if profile == "steam-library":
+        for name, digest in mesa_payload.LIBS.items():
+            if hashlib.sha256(staged[name].read_bytes()).hexdigest() != digest:
+                raise ValueError(f"unexpected Mesa library: {name}")
         index = staged["sdk-imports.txt"]
         if index.stat().st_size > sdk_imports.MAX_BYTES:
             raise ValueError("oversized SDK import index")
@@ -115,6 +121,9 @@ def verify(stage, version, unpacked, profile):
     manifest = ET.parse(staged["AppxManifest.xml"])
     identity = manifest.find(f"{NS}Identity")
     family = manifest.find(f"{NS}Dependencies/{NS}TargetDeviceFamily")
+    frameworks = manifest.findall(f"{NS}Dependencies/{NS}PackageDependency")
+    if [node.attrib for node in frameworks] != ([product_brand.VCLIBS] if profile == "steam-library" else []):
+        raise ValueError("unexpected framework dependency")
     app = manifest.find(f"{NS}Applications/{NS}Application")
     if identity is None or identity.attrib != {
         "Name": "Greenhouse.Launcher", "Publisher": "CN=Greenhouse",

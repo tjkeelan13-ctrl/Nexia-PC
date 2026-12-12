@@ -20,6 +20,14 @@ try {
         "$repo/toolchain/test_gh_art_cache_win.cpp" /Fe:offline-art.exe /link `
         ole32.lib uuid.lib windowscodecs.lib d2d1.lib dwrite.lib winhttp.lib bcrypt.lib
     & .\offline-art.exe
+    # Process-local copies only. Never add test framework DLLs to the MSIX.
+    foreach ($file in @('nexiagl.dll','osmesa.dll','opengl32.dll')) {
+        Copy-Item -LiteralPath (Join-Path $Stage "guest/$file") -Destination .
+    }
+    & python "$repo/toolchain/nexia/mesa_payload.py" --test-framework
+    & cl.exe /nologo /std:c++20 /utf-8 /EHsc /MT /O1 "/I$repo/src/loader" `
+        "$repo/toolchain/test_gh_mesa_guest_win.cpp" /Fe:opengl.exe
+    & .\opengl.exe
     & cl.exe /nologo /std:c++20 /utf-8 /EHsc /MT /O1 "/I$repo/src/loader" "/I$repo/corpus/downloader" `
         "$repo/toolchain/test_gh_steam_startup.cpp" /Fe:startup.exe
     $exe = (Resolve-Path startup.exe).Path

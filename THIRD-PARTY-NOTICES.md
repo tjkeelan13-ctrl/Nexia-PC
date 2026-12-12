@@ -136,6 +136,10 @@ vendor's terms before you distribute a package that contains them.
 | Microsoft Visual C++ runtime (`msvcp140*.dll`, `vcruntime140*.dll`) | Microsoft Visual C++ 2015-2022 redistributable | Microsoft Software License Terms for the redistributable |
 | DirectX Shader Compiler (`dxcompiler.dll`) | <https://github.com/microsoft/DirectXShaderCompiler> release | University of Illinois/NCSA Open Source License (LLVM) and MIT; both licence files are staged next to the DLL |
 
+### Experimental Nexia PC software OpenGL
+
+The Steam profile includes the x64 Mesa 24.3.4 OSMesa software renderer and Nexia PC WGL provider from the [1.0.16.1 release](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/nexia-gl-test-v1.0.16.1). See the MSIX files under Notices/Mesa-licenses and Notices/Mesa-licensing.txt for licence terms. The [corresponding Mesa source with copyright notices](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/download/nexia-gl-test-v1.0.16.1/Mesa-24.3.4-source.tar.xz) and [Nexia PC source, build scripts and patches](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/download/nexia-gl-test-v1.0.16.1/Nexia-PC-OpenGL-source.zip) are available alongside the probe. The provider is renamed nexiagl.dll in this package. The drawable and upload headers come from Nexia PC revision b46419d2b3ec662d146b6fae1298c7d6f3bcd0e7.
+
 ## 4. Never redistributed
 
 - **Game files.** Executables, DLLs that ship with a game (for example a

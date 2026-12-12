@@ -232,15 +232,21 @@ fi
 echo "== build Unity support stubs =="
 for stub in opengl32_stub:opengl32 ghwmm:ghwmm; do
   src="${stub%%:*}"; dst="${stub##*:}"
+  gl_compile=()
+  gl_link=()
+  if [[ "$dst" == opengl32 && -n "$STAGE_ONLY" && "${GH_STAGE_PROFILE:-baseline}" == steam-library ]]; then
+    gl_compile=(/DGH_NEXIA_MESA)
+    gl_link=("/DEF:$GH/corpus/shims/opengl32_11.def")
+  fi
   clang-cl --target=x86_64-pc-windows-msvc -fuse-ld=lld-link "${PATHMAP[@]}" \
     /std:c++20 /EHsc /MT /O2 /LD \
     /imsvc "$SDK/crt/include" /imsvc "$SDK/sdk/include/$SDKVER/ucrt" \
     /imsvc "$SDK/sdk/include/$SDKVER/um" /imsvc "$SDK/sdk/include/$SDKVER/shared" \
-    "/Tp$GH/corpus/shims/${src}.cpp" \
+    "${gl_compile[@]}" "/Tp$GH/corpus/shims/${src}.cpp" \
     -o "$STAGE/guest/${dst}.dll" \
     /link "${LINK_REPRO[@]}" /libpath:"$SDK/crt/lib/x86_64" /libpath:"$SDK/sdk/lib/um/x86_64" /libpath:"$SDK/sdk/lib/ucrt/x86_64" \
           kernel32.lib libcmt.lib libvcruntime.lib libucrt.lib \
-          /DLL /ENTRY:_DllMainCRTStartup
+          "${gl_link[@]}" /DLL /ENTRY:_DllMainCRTStartup || exit 1
   rm -f "$STAGE/guest/${dst}.lib" "$STAGE/guest/${dst}.exp"
 done
 
@@ -413,6 +419,7 @@ cp "$GH"/corpus/titles/*.ghtitle.json "$STAGE/guest/titles/"
 # §65: the browser page the console serves (Manage from a browser). One file.
 mkdir -p "$STAGE/guest/web"
 if [[ -n "$STAGE_ONLY" && "${GH_STAGE_PROFILE:-baseline}" == steam-library ]]; then
+  python3 "$GH/toolchain/nexia/mesa_payload.py" "$STAGE" || exit 1
   python3 "$GH/toolchain/nexia/product_brand.py" "$STAGE" || exit 1
 else
   cp "$GH/corpus/web/console.html" "$STAGE/guest/web/" || { echo "FATAL: guest web page"; exit 1; }

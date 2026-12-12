@@ -5,6 +5,8 @@
 Download the signed `Nexia-PC-<version>-x64-test.msix` from the project's public GitHub Releases page. Each integration release includes the matching certificate, SHA-256 checksum, corresponding source and the changes since the preceding version. The download link works without a GitHub account. [Nexia PC Releases](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases)
 
 
+Experimental builds with Geometry Dash OpenGL support declare the Microsoft Visual C++ x64 UWP framework. If Xbox Device Portal requests it, add [Microsoft.VCLibs.x64.14.00.appx](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/download/nexia-gl-test-v1.0.16.1/Microsoft.VCLibs.x64.14.00.appx) as a dependency of the MSIX. The separate OpenGL test app is unnecessary. Its framework is reusable.
+
 The baseline uses the upstream x64 UWP launcher package, with both guest architectures enabled. Linux compiles and stages it. Windows generates the PRI, packs the MSIX and signs it. This is a repeatable build from a named source revision and pinned vendor inputs. Hosted runner updates and fresh signing certificates can change the resulting bytes between runs.
 
 ## Download a GitHub Actions build
@@ -45,6 +47,10 @@ On Windows with PowerShell 7.4+ and Python 3.11+, use a checkout of the same sou
 ```
 
 The script fetches Microsoft BuildTools, creates `resources.pri` from the staged files and manifest, runs MakeAppx and SignTool, verifies the signature, then unpacks the package and compares its content to the validated stage. On a local Windows build, Windows may ask you to confirm temporary trust in the public test certificate. CI uses the disposable hosted runner's machine root store so verification can run unattended. The script removes the temporary trust entry by thumbprint during cleanup.
+
+## Experimental software OpenGL
+
+The Steam profile stages the Nexia WGL provider and Mesa 24.3.4 software renderer from the pinned [console probe release](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/nexia-gl-test-v1.0.16.1). The build verifies the package and both libraries by SHA-256. It copies only the selected libraries and their notices. The baseline keeps its existing OpenGL stub. The Windows runner loads the staged proxy and provider with a separately verified framework in a disposable directory. It tests real context creation, frame data, a second session, stale leases and a D3D11 software device upload. No framework DLLs from the test directory enter the package.
 
 ## Experimental Steam add-on
 

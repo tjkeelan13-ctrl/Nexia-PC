@@ -7,6 +7,8 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 APPX = "http://schemas.microsoft.com/appx/manifest/foundation/windows10"
 UAP = "http://schemas.microsoft.com/appx/manifest/uap/windows10"
+VCLIBS = {"Name": "Microsoft.VCLibs.140.00", "MinVersion": "14.0.0.0",
+          "Publisher": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"}
 PHONE = "http://schemas.microsoft.com/appx/2014/phone/manifest"
 
 
@@ -31,6 +33,9 @@ def stage_brand(stage):
         ET.register_namespace(prefix, uri)
     path = stage / "AppxManifest.xml"
     manifest = ET.parse(path)
+    dependencies = manifest.find(f"{{{APPX}}}Dependencies")
+    if dependencies.find(f"{{{APPX}}}PackageDependency") is None:
+        ET.SubElement(dependencies, f"{{{APPX}}}PackageDependency", VCLIBS)
     properties = manifest.find(f"{{{APPX}}}Properties")
     properties.find(f"{{{APPX}}}DisplayName").text = "Nexia PC"
     properties.find(f"{{{APPX}}}PublisherDisplayName").text = "Nexia PC"

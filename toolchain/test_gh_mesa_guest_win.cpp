@@ -1,0 +1,127 @@
+// Run with the staged Nexia GL files and the x64 VC framework in a scratch
+// directory. No commercial game or graphics hardware required.
+#include <windows.h>
+#include <cassert>
+#include <cstdio>
+#include "gh_mesa_guest.h"
+#include "gl/presentation/rgba_upload.h"
+
+#include "gh_crash_trace.h"
+static int notifications, frames, swaps;
+static bool g_guestSessionLive = true;
+static struct { bool ready = true, guest12 = false; } g_gfx;
+static void GhRecordWindowMilestone(ghcollect::TraceEvent event)
+{
+    if (event == ghcollect::TraceEvent::GlCurrent) ++notifications;
+    if (event == ghcollect::TraceEvent::GlSwap) ++swaps;
+}
+static HRESULT GfxPresent(UINT, const nexiagl::Frame* f)
+{
+    const auto [rgba, bytes, w, h, pitch, origin] = *f;
+    assert(rgba && w == 48 && h == 32 && pitch == w*4 && bytes == h*pitch);
+    assert(origin == NEXIA_GL_BOTTOM_UP);
+    for (size_t i = 0; i < bytes; i += 4)
+        assert(rgba[i] == 0 && rgba[i+1] == 255 && rgba[i+2] == 0 && rgba[i+3] == 255);
+    ++frames;
+    return S_OK;
+}
+#include "gh_mesa_gdi.h"
+
+// A second process avoids coupling WARP's own imports to the guest proxy.
+static void checkUpload()
+{
+    const auto d3d = LoadLibraryW(L"d3d11.dll");
+    const auto create = (decltype(&D3D11CreateDevice))GetProcAddress(d3d, "D3D11CreateDevice");
+    ID3D11Device* device{};
+    ID3D11DeviceContext* context{};
+    assert(create && SUCCEEDED(create(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                      D3D11_SDK_VERSION, &device, nullptr, &context)));
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = 4; desc.Height = 2; desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    ID3D11Texture2D *target{}, *readback{};
+    assert(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)));
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    assert(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &readback)));
+    nexiagl::Uploader upload;
+    const unsigned char source[] = {0,255,0,255, 0,255,0,255, 0,0,255,255, 0,0,255,255};
+    nexiagl::Frame data{source, sizeof(source)-1, 2, 2, 8, NEXIA_GL_BOTTOM_UP};
+    assert(upload.Upload(context, target, data) == E_INVALIDARG);
+    data.bytes++;
+    assert(SUCCEEDED(upload.Upload(context, target, data)));
+    context->CopyResource(readback, target);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    assert(SUCCEEDED(context->Map(readback, 0, D3D11_MAP_READ, 0, &mapped)));
+    for (unsigned y = 0; y < 2; ++y) {
+        const auto row = (const unsigned char*)mapped.pData + y * mapped.RowPitch;
+        for (unsigned x = 0; x < 4; ++x) {
+            const bool inside = x == 1 || x == 2;
+            const auto pixel = row + x*4;
+            assert(pixel[0] == 0 && pixel[1] == (inside && y ? 255 : 0) &&
+                   pixel[2] == (inside && !y ? 255 : 0) && pixel[3] == 255);
+        }
+    }
+    context->Unmap(readback, 0);
+    readback->Release(); target->Release(); context->Release(); device->Release();
+    FreeLibrary(d3d);
+    puts("D3D11 upload, bounds, orientation and aspect fit passed");
+}
+int main(int argc, char** argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "--upload")) { checkUpload(); return 0; }
+    wchar_t cwd[1024]{};
+    assert(GetCurrentDirectoryW(1024, cwd) < 1024);
+    std::wstring dir = std::wstring(cwd) + L"\\";
+    HMODULE dll = LoadLibraryExW((dir + L"opengl32.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    assert(dll);
+    const auto create = (HGLRC(WINAPI*)(HDC))GetProcAddress(dll, "wglCreateContext");
+    const auto bind = (BOOL(WINAPI*)(HDC,HGLRC))GetProcAddress(dll, "wglMakeCurrent");
+    const auto destroy = (BOOL(WINAPI*)(HGLRC))GetProcAddress(dll, "wglDeleteContext");
+    const auto get = (PROC(WINAPI*)(LPCSTR))GetProcAddress(dll, "wglGetProcAddress");
+    const auto declined = (BOOL(WINAPI*)())GetProcAddress(dll, "NexiaTakeFailedGlContext");
+    assert(create && bind && destroy && get && declined && !create(nullptr) && declined() && !declined());
+    auto& guest = g_glGuest;
+    const HWND window = (HWND)(uintptr_t)17;
+    HDC previous{};
+    assert(!guest.start(dir + L"other\\", dll, window, 48, 32, GhGlPresent, GhGlCurrent));
+    assert(!guest.start(dir, dll, window, 5000, 32, GhGlPresent, GhGlCurrent));
+    for (int session = 1; session <= 2; ++session) {
+        if (!guest.start(dir, dll, window, 48, 32, GhGlPresent, GhGlCurrent)) {
+            std::fprintf(stderr, "GL provider load failed (%lu)\n", GetLastError());
+            return 1;
+        }
+        assert(!guest.acquire(nullptr) && !get("glCreateShader"));
+        auto dc = guest.acquire(window);
+        assert(dc && dc != previous && !guest.owns(previous));
+        auto& surface = guest.surface;
+        auto pfd = surface.format();
+        assert(!Bed_SwapBuffers(dc) && !create(dc) && declined());
+        assert(Bed_ChoosePixelFormat(dc, &pfd) == 1 && Bed_DescribePixelFormat(dc, 1, sizeof pfd, &pfd) == 1);
+        assert(!Bed_SetPixelFormat(dc, 2, &pfd) && Bed_SetPixelFormat(dc, 1, &pfd) && !Bed_SetPixelFormat(dc, 1, &pfd) && Bed_GetPixelFormat(dc) == 1);
+        assert(surface.release(window, dc) && guest.acquire(window) == dc);
+        assert(Bed_SetPixelFormat(dc, 1, &pfd) && !Bed_SetPixelFormat(dc, 1, &pfd));
+        auto context = create(dc);
+        assert(context && bind(dc, context) && notifications == session);
+        assert(get("glCreateShader") && !get("glNexiaInvalidExtension"));
+        const auto color = (void(WINAPI*)(float,float,float,float))GetProcAddress(dll, "glClearColor");
+        const auto clear = (void(WINAPI*)(unsigned))GetProcAddress(dll, "glClear");
+        assert(color && clear);
+        color(0,1,0,1);
+        clear(0x4000);
+        g_guestSessionLive = false;
+        assert(!Bed_SwapBuffers(dc) && frames == session-1 && swaps == session-1);
+        g_guestSessionLive = true;
+        assert(Bed_SwapBuffers(dc) && frames == session && swaps == session && !declined());
+        assert(bind(nullptr, nullptr) && destroy(context) && !Bed_SwapBuffers(dc));
+        assert(surface.release(window, dc) && guest.stop() && !guest.enabled());
+        assert(!create(dc) && declined() && !guest.acquire(window));
+        previous = dc;
+    }
+    assert(guest.start(dir, dll, window, 48, 32, GhGlPresent, GhGlCurrent));
+    assert(guest.acquire(window) && !guest.stop());
+    assert(!guest.enabled() && !guest.start(dir, dll, window, 48, 32, GhGlPresent, GhGlCurrent));
+    puts("Packaged OpenGL proxy, context, real RGBA swaps and second-session isolation passed");
+}

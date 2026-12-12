@@ -7655,8 +7655,18 @@ static bool GhConvertGuestRT(ID3D11Resource* dst)
     return true;
 }
 
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+#include "gl/presentation/rgba_upload.h"
+static HRESULT GfxPresent(UINT sync, const nexiagl::Frame* glFrame = nullptr)
+#else
 static HRESULT GfxPresent(UINT sync)
+#endif
 {
+    const HRESULT dropped =
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        glFrame ? S_FALSE :
+#endif
+        S_OK;
     GhWatchTick("GfxPresent");
     InterlockedExchange(&g_presentTid, (LONG)GetCurrentThreadId());
     InterlockedIncrement(&g_presentN);
@@ -7664,7 +7674,7 @@ static HRESULT GfxPresent(UINT sync)
     GhFrameDtTick();                             // #272
     if (!g_gfx.ready) return DXGI_ERROR_DEVICE_REMOVED;
 #ifdef GH_LAUNCHER
-    if (!g_guestSessionLive) return S_OK;
+    if (!g_guestSessionLive) return dropped;
 #endif
     // #291. Held for the whole of the dance -- release, Present, re-acquire --
     // so the keepalive presenter on the UI thread cannot be inside it too.
@@ -7683,7 +7693,7 @@ static HRESULT GfxPresent(UINT sync)
             Diag("GfxPresent #" + std::to_string(k) + " DROPPED at " + std::to_string(GhUpMs()) +
                  "ms: another thread has held the swap dance for 3s (tid=" +
                  std::to_string((unsigned long)GetCurrentThreadId()) + ") -- frame skipped, not queued");
-        return S_OK;
+        return dropped;
     }
     // One line the first time a SECOND thread presents. Whether this proxy is
     // called from one thread or several decides whether serialising it here is
@@ -7747,7 +7757,7 @@ static HRESULT GfxPresent(UINT sync)
         LONG k = InterlockedIncrement(&n);
         if (k == 1 || (k % 300) == 0)
             Diag("GfxPresent NOOP n=" + std::to_string((long)k) + GhGpuProgress());
-        return S_OK;
+        return dropped;
     }
 
     // #158 gh_sc_guestq=2: the chain was deferred so it could be created on the
@@ -7852,6 +7862,16 @@ static HRESULT GfxPresent(UINT sync)
         }
     } else {
         std::lock_guard<std::mutex> lk(g_d11Mutex);
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        // Upload inside the existing swap and D3D11 locks so neither the UI
+        // keepalive nor a second submit can replace the pixels before the copy.
+        if (glFrame) {
+            static nexiagl::Uploader uploader;
+            if (!g_guestSessionLive || g_gfx.guest12) return E_ABORT;
+            const HRESULT result = uploader.Upload(g_gfx.d11ctx.get(), g_gfx.guestRT.get(), *glFrame);
+            if (FAILED(result)) return result;
+        }
+#endif
         ID3D11Resource* cur[] = { g_gfx.wrapped[g_gfx.cur].get() };
         if (g_gfx.guest12 && g_gfx.guestRT12 && !g_gfx.guestRT12Wrapped){
             D3D11_RESOURCE_FLAGS rf{};
@@ -39440,7 +39460,16 @@ static HDC GhScreenDc(){
     static HDC dc = (HDC)GhGdiNew(GhGdiObj{ GhGdiKind::Dc });
     return dc;
 }
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+#include "gh_mesa_gdi.h"
+#endif
 static HDC WINAPI Bed_GetDC(HWND w){
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (auto dc = g_glGuest.acquire(w)) {
+        GhRecordWindowMilestone(ghcollect::TraceEvent::GlDeviceContext);
+        return dc;
+    }
+#endif
     using Fn = HDC (WINAPI*)(HWND);
     static Fn real = (Fn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDC");
     if (HDC dc = real ? real(w) : nullptr) return dc;
@@ -39448,6 +39477,9 @@ static HDC WINAPI Bed_GetDC(HWND w){
     return GhScreenDc();
 }
 static int WINAPI Bed_ReleaseDC(HWND w, HDC dc){
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (g_glGuest.owns(dc)) return g_glGuest.surface.release(w, dc);
+#endif
     if (dc && dc == GhScreenDc()) return 1;
     using Fn = int (WINAPI*)(HWND, HDC);
     static Fn real = (Fn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "ReleaseDC");
@@ -47085,6 +47117,13 @@ static const std::unordered_map<std::string, void*>& ShimTable()
         {"GetGuiResources",      (void*)&Bed_GetGuiResources},
         {"GetDC",                (void*)&Bed_GetDC},
         {"ReleaseDC",            (void*)&Bed_ReleaseDC},
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        {"ChoosePixelFormat",      (void*)&Bed_ChoosePixelFormat},
+        {"DescribePixelFormat",    (void*)&Bed_DescribePixelFormat},
+        {"GetPixelFormat",         (void*)&Bed_GetPixelFormat},
+        {"SetPixelFormat",         (void*)&Bed_SetPixelFormat},
+        {"SwapBuffers",            (void*)&Bed_SwapBuffers},
+#endif
         {"GetMonitorInfoA",      (void*)&Bed_GetMonitorInfoA},
         {"GetSystemMetrics",     (void*)&Bed_GetSystemMetrics},
         {"GetSystemInfo",        (void*)&Bed_GetSystemInfo},
@@ -47597,6 +47636,22 @@ static int PatchModuleForGuest(HMODULE h, const char* tag)
     };
     int n = 0;
     for (auto& r : redirs) n += PatchModuleImport(h, r.fn, r.bed);
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    // The rendering DLL may import GDI and USER32 directly, independently
+    // of the executable and GetProcAddress routes.
+    if (g_glGuest.enabled()) {
+        static const struct { const char* fn; void* bed; } graphics[] = {
+            {"GetDC",                  (void*)&Bed_GetDC},
+            {"ReleaseDC",              (void*)&Bed_ReleaseDC},
+            {"ChoosePixelFormat",      (void*)&Bed_ChoosePixelFormat},
+            {"DescribePixelFormat",    (void*)&Bed_DescribePixelFormat},
+            {"GetPixelFormat",         (void*)&Bed_GetPixelFormat},
+            {"SetPixelFormat",         (void*)&Bed_SetPixelFormat},
+            {"SwapBuffers",            (void*)&Bed_SwapBuffers},
+        };
+        for (auto& r : graphics) n += PatchModuleImport(h, r.fn, r.bed);
+    }
+#endif
     // UnityPlayer only: identity ScreenToClient so Input.mousePosition tracks
     // GetCursorPos. Do NOT apply these to steamclient — GPA/IAT stubs there
     // crashed SteamInternal_SteamAPI_Init (exec 0x0).
@@ -54459,6 +54514,9 @@ static void FinishGuestSession()
 {
     if (g_sessionFinished) return;
     g_sessionFinished = true;
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    if (!g_glGuest.stop()) Diag("STAGE=mesa_drawable_retired");
+#endif
 #ifdef GH_LAUNCHER
     if (g_guestCrashed || g_sessionFailure.load(std::memory_order_relaxed) != ghsession::Reason::None ||
         (g_guestExited && g_guestExitCode != 0))
@@ -55156,6 +55214,13 @@ static void RunGuest()
         HMODULE sm = op.empty() ? nullptr
             : LoadLibraryExW(op.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         Diag(sm ? "STAGE=preload_opengl32_stub_ok" : "STAGE=preload_opengl32_stub_absent");
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+        if (!g_customRun && !g_installDir.empty() && GhCfgNumZ(L"gh_mesa_gl.txt", "GH_MESA_GL", 0)) {
+            const bool attached = sm && EnsureBridge() && !g_gfx.guest12 &&
+                g_glGuest.start(g_installDir + L"guest\\", sm, kFakeHwnd, g_winW, g_winH, GhGlPresent, GhGlCurrent);
+            Diag(attached ? "STAGE=mesa_drawable_ready" : "STAGE=mesa_drawable_unavailable");
+        }
+#endif
 
         // steam_api64.dll: our Steamworks reimplementation, staged deep inside
         // the game tree at <_Data>\Plugins\x86_64\steam_api64.dll (the same
@@ -55637,6 +55702,10 @@ static DWORD WINAPI GhGuestWorkerProc(LPVOID traceContext)
     GhLogApartment("worker");
     GhProbePsPcDeps();          // #165, knob-gated
     RunGuest();
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+    // Also close a binding when mapping failed before FinishGuestSession.
+    if (!g_glGuest.stop()) Diag("STAGE=mesa_drawable_retired");
+#endif
     g_guestDone = true;
     return 0;
 }

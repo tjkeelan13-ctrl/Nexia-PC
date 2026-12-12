@@ -11,6 +11,7 @@
     "services": ["steam-runtime"]
   },
   "knobs": {
-    "gh_window_creation": 1
+    "gh_window_creation": 1,
+    "gh_mesa_gl": 1
   }
 }
