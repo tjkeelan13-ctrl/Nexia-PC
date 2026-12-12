@@ -266,6 +266,20 @@ static void* LayoutKeyboard(const char* dll, const char* name)
     return SlimKeyboard(dll, name);
 }
 
+// The app container can expose a symbol but fail a particular query.
+static int WINAPI FailedKeyA(LONG,char*,int) { return 0; }
+static int WINAPI FailedKeyW(LONG,wchar_t*,int) { return 0; }
+static void* EmptyKeyboard(const char*,const char* name)
+{
+    if (!strcmp(name,"GetKeyNameTextA")) return reinterpret_cast<void*>(&FailedKeyA);
+    if (!strcmp(name,"GetKeyNameTextW")) return reinterpret_cast<void*>(&FailedKeyW);
+    return nullptr;
+}
+static void* WideKeyboard(const char* dll,const char* name)
+{
+    return !strcmp(name,"GetKeyNameTextA") ? reinterpret_cast<void*>(&FailedKeyA) : LayoutKeyboard(dll,name);
+}
+
 static void CheckGuestKeys(ghx86::Machine& machine)
 {
     ghx86::KeyboardBeds<SlimKeyboard>::Register(machine.registry);
@@ -293,6 +307,16 @@ static void CheckGuestKeys(ghx86::Machine& machine)
     assert(call("GetKeyNameTextA", {0x00110000, out, 0}) == 0 && page[0] == 'X');
     assert(call("GetKeyNameTextW", {0x00110000, 0, 1}) == 0);
     assert(call("GetKeyNameTextA", {0, out, 16}) == 0 && !page[0]);
+    using Empty = ghx86::KeyboardBeds<EmptyKeyboard>;
+    memset(page, '!', 32);
+    assert(Empty::AnsiName(0x00110000,page,8)==1 && !strcmp(page,"W") && page[8]=='!');
+    assert(Empty::WideName(0x001c0000,(wchar_t*)page,8)==5 && !wcscmp((wchar_t*)page,L"Enter") && page[16]=='!');
+    assert(Empty::AnsiName(0x011d0000,page,8)==7 && !strcmp(page,"Right C"));
+    assert(Empty::AnsiName(0x00390000,page,8)==5 && !strcmp(page,"Space"));
+    assert(Empty::AnsiName(0x00580000,page,8)==3 && !strcmp(page,"F12"));
+    assert(Empty::AnsiName(0x00590000,page,8)==0 && !page[0]);
+    assert(Empty::AnsiName(0x00110000,page,1)==0 && !page[0]);
+    assert(ghx86::KeyboardBeds<WideKeyboard>::AnsiName(0x00110000,page,8)==5 && !strcmp(page,"Local"));
     // On a fuller host, prefer the caller's layout and the system's own name.
     using Localized = ghx86::KeyboardBeds<LayoutKeyboard>;
     assert(Localized::Map(0x11, 3, (HKL)(uintptr_t)0x04090409, true, true) == 'W');

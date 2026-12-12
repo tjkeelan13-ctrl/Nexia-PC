@@ -34,14 +34,45 @@ struct KeyboardBeds {
         return (value & 0x80000000u) | static_cast<unsigned char>(encoded);
     }
 
-    // Only used if the host has no key-name export. Ask its active layout to
-    // map the scan code, including the extended prefix for right-side keys.
+    // Use physical set-1 key names only when the layout has no answer. Some
+    // console USER32 builds expose the exports but fail individual requests.
+    static UINT StandardKey(UINT scan, bool extended)
+    {
+        if (extended) {
+            switch (scan) {
+            case 0x1c: return VK_RETURN; case 0x1d: return VK_RCONTROL;
+            case 0x35: return VK_DIVIDE; case 0x37: return VK_SNAPSHOT;
+            case 0x38: return VK_RMENU; case 0x47: return VK_HOME; case 0x48: return VK_UP;
+            case 0x49: return VK_PRIOR; case 0x4b: return VK_LEFT; case 0x4d: return VK_RIGHT;
+            case 0x4f: return VK_END; case 0x50: return VK_DOWN; case 0x51: return VK_NEXT;
+            case 0x52: return VK_INSERT; case 0x53: return VK_DELETE;
+            default: return 0;
+            }
+        }
+        if (scan >= 2 && scan <= 11) return "1234567890"[scan-2];
+        if (scan >= 0x10 && scan <= 0x19) return "QWERTYUIOP"[scan-0x10];
+        if (scan >= 0x1e && scan <= 0x26) return "ASDFGHJKL"[scan-0x1e];
+        if (scan >= 0x2c && scan <= 0x32) return "ZXCVBNM"[scan-0x2c];
+        if (scan >= 0x3b && scan <= 0x44) return VK_F1 + scan-0x3b;
+        switch (scan) {
+        case 1: return VK_ESCAPE; case 0x0e: return VK_BACK; case 0x0f: return VK_TAB;
+        case 0x1c: return VK_RETURN; case 0x1d: return VK_LCONTROL;
+        case 0x2a: return VK_LSHIFT; case 0x36: return VK_RSHIFT;
+        case 0x37: return VK_MULTIPLY; case 0x38: return VK_LMENU;
+        case 0x39: return VK_SPACE; case 0x3a: return VK_CAPITAL;
+        case 0x45: return VK_NUMLOCK; case 0x46: return VK_SCROLL;
+        case 0x57: return VK_F11; case 0x58: return VK_F12;
+        default: return 0;
+        }
+    }
+
     static std::wstring FallbackName(LONG flags)
     {
         const UINT scan = (static_cast<UINT>(flags) >> 16) & 255;
         const bool extended = (flags & (1u << 24)) != 0;
         const bool generic = (flags & (1u << 25)) != 0;
-        const UINT vk = Map(scan | (extended ? 0xe000u : 0), 3 /* MAPVK_VSC_TO_VK_EX */, nullptr, false, false);
+        UINT vk = Map(scan | (extended ? 0xe000u : 0), 3 /* MAPVK_VSC_TO_VK_EX */, nullptr, false, false);
+        if (!vk) vk = StandardKey(scan,extended);
         // Some layouts map both the keypad and the dedicated navigation key
         // to VK_UP, VK_HOME, etc. Their key names still distinguish the pad.
         if (!extended && scan >= 0x47 && scan <= 0x53) {
@@ -49,7 +80,7 @@ struct KeyboardBeds {
                 L"Num 4", L"Num 5", L"Num 6", L"Num +", L"Num 1", L"Num 2", L"Num 3", L"Num 0", L"Num Del" };
             return keypad[scan - 0x47];
         }
-        if (vk >= 'A' && vk <= 'Z') return std::wstring(1, static_cast<wchar_t>(vk));
+        if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return std::wstring(1, static_cast<wchar_t>(vk));
         if (vk >= VK_F1 && vk <= VK_F24) return L"F" + std::to_wstring(vk - VK_F1 + 1);
         if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return L"Num " + std::to_wstring(vk - VK_NUMPAD0);
         switch (vk) {
@@ -78,7 +109,12 @@ struct KeyboardBeds {
     {
         static const auto native = reinterpret_cast<NameWFn>(Resolve("user32.dll", "GetKeyNameTextW"));
         if (!out || capacity <= 0) return 0;
-        if (native) return native(flags, out, capacity);
+        out[0] = 0;
+        if (capacity == 1) return 0;
+        if (native) {
+            const int n = native(flags,out,capacity);
+            if (n > 0 && n < capacity && out[0]) { out[n] = 0; return n; }
+        }
         const auto label = FallbackName(flags);
         const size_t count = (std::min)(label.size(), static_cast<size_t>(capacity - 1));
         std::copy_n(label.data(), count, out);
@@ -90,7 +126,12 @@ struct KeyboardBeds {
     {
         static const auto native = reinterpret_cast<NameAFn>(Resolve("user32.dll", "GetKeyNameTextA"));
         if (!out || capacity <= 0) return 0;
-        if (native) return native(flags, out, capacity);
+        out[0] = 0;
+        if (capacity == 1) return 0;
+        if (native) {
+            const int n = native(flags,out,capacity);
+            if (n > 0 && n < capacity && out[0]) { out[n] = 0; return n; }
+        }
         out[0] = '\0';
         wchar_t wide[256];
         int chars = WideName(flags, wide, 256);
