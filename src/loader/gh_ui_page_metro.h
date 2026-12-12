@@ -156,6 +156,7 @@ inline Face TileFace(GhDashboardAction a)
     case Available:   return {L"Ready to install", GhMetroGlyph::Downloads, 18};
     case Installed:   return {L"Installed", GhMetroGlyph::Installed, 25};
     case Updates:     return {L"Updates", GhMetroGlyph::Packages, 13};
+    case Tools:       return {L"Console tools", GhMetroGlyph::Manage, 11};
     case Settings:    return {L"Settings", GhMetroGlyph::Settings, 19};
     case Store:       return {L"Store", GhMetroGlyph::Store, 23};
     case Search:      return {L"Search", GhMetroGlyph::Search, 7};
@@ -228,7 +229,7 @@ inline void Tile(const GhDashboardPageContext& vm, const GhMetroFrame& f, const 
     const auto r = Rect(f.Tile(tile));
     const auto face = TileFace(tile.action);
     const float s = f.unit, fs = g_ghUi.textScale*s;
-    const bool selected = active && vm.metro->Focus() == tile.action;
+    const bool selected = active && !vm.onShelf && vm.metro->Focus() == tile.action;
     GhUiFocusPaint anim(ghuimotion::Part::Home, unsigned(tile.action), r, selected, active);
     const auto tone = Mix(Color(GH_ROLE_SELECTION),Color(GH_ROLE_ACCENT),face.tint);
     Panel(r,tone,s);
@@ -311,6 +312,7 @@ inline GhMetroFrame PointerFrame(const GhMetroMenu& menu)
 {
     static ghuimotion::HubSlide slide;
     auto f = Frame(menu.Hub());
+    if (menu.Shelf()) f.ReserveShelf();
     const uint64_t now = g_ghUiMotionClockPin >= 0 ? uint64_t(g_ghUiMotionClockPin) : GetTickCount64();
     const float offset = slide.Offset(menu.Revision(),int(menu.Hub()),now,
                                       g_ghUiInteractive && g_ghUiMotionEnabled);
@@ -392,7 +394,18 @@ inline void Page(const GhDashboardPageContext& vm)
 
     const auto bar = Rect(f.footer);
     float x = bar.left;
+    if (vm.onShelf) {
+        Hint(x,bar,fs,L"A",vm.showingPins ? L"Open" : L"Play",0x197342,88.f);
+        Hint(x,bar,fs,L"B",L"Back",0x8E3F3E,85.f);
+        Hint(x,bar,fs,L"X",vm.showingPins ? L"Quick Play" : L"Pin / unpin",0x216195,165.f);
+        Hint(x,bar,fs,L"Y",vm.showingPins ? L"Edit pins" : L"My pins",0x83590E,145.f);
+        return;
+    }
     Hint(x, bar, fs, L"A", L"Select", 0x197342, 85.f);
+    if (vm.metro->Shelf() && !vm.metro->OnTabs()) {
+        Hint(x,bar,fs,L"X",L"Quick Play",0x216195,147.f);
+        Hint(x,bar,fs,L"Y",L"My pins",0x83590E,122.f);
+    }
     if (vm.metro->OnTabs() || vm.metro->Hub() != GhMetroHub::Home)
         Hint(x, bar, fs, L"B", L"Back", 0x8E3F3E, 85.f);
     Hint(x, bar, fs, f.peekDirection>0 ? L"▶" : L"◀", L"Switch at edge", 0x395B70, 210.f);

@@ -56060,6 +56060,9 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             if (!LuiPrepareLaunchCapture()) { LuiShaderBakeStart(); continue; }
 #endif
             OverlayRebakeMenuIfStale();
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+            LuiRecordLocalPlay(g_launcherSelectedApp,picked);
+#endif
             g_launcherSelectedGuest = picked;
             Diag("LAUNCHER handoff guest='" + std::string(g_launcherSelectedGuest.begin(), g_launcherSelectedGuest.end()) + "'");
             SnapshotHostThreads();

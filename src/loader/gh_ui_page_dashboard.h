@@ -15,6 +15,7 @@ struct GhDashboardPageContext {
     uint32_t recentApp = 0;
     const GhMetroMenu* metro = nullptr;
     const wchar_t* libraryStatus = nullptr;
+    bool onShelf = false, showingPins = false;
 };
 
 #include "gh_ui_page_metro.h"

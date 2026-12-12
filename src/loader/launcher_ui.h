@@ -214,6 +214,7 @@ static void GhResolveOverlayExports(HMODULE stm)
 // A single library entry: what to show, and the guest string RunGuest resolves
 // (either an absolute "E:\...\x.exe" USB path, or a "<sub>\<exe>" name resolved
 // under <LocalState>\game\, exactly like ghguest.txt).
+static std::atomic<unsigned> g_luiSteamAccountGeneration{0};   // launcher-thread sign-out invalidates mapped sessions
 struct LauncherItem {
     std::wstring display;
     std::wstring guest;      // empty => "continue with default guest"
@@ -1096,7 +1097,11 @@ static GhUiModalVM LuiTitleModel(const LauncherItem& it)
 
     if (!it.blocked.empty() && !mv.choiceCount && it.kind != LauncherItem::kPlaceholder)
         mv.addChoice(L"View requirement");
-    if (LuiCanVerify(it) || LuiCanUninstall(it) || LuiWorkshopTitle(it) || LuiModsOffered(it))
+    if (
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+        it.app || !it.guest.empty() ||
+#endif
+        LuiCanVerify(it) || LuiCanUninstall(it) || LuiWorkshopTitle(it) || LuiModsOffered(it))
         mv.addChoice(L"Game options");
 #ifdef GH_PACKAGED_STEAM_LIBRARY
     mv.addHint(GH_GLYPH_UPDOWN, L"Scroll");
@@ -1281,7 +1286,14 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
     // has them: a library is the natural grid. GhUiPageGrid falls back to the
     // list renderer for `list` and `blades`, which have no tile view, so one
     // call covers all three layouts.
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+    uint32_t hero = 0;
+    if (vm.sel >= 0 && items[vm.sel].app && std::strcmp(items[vm.sel].source,"custom"))
+        hero = items[vm.sel].app;
+    GhUiPageGrid(vm,hero,g_luiSteamAccountGeneration.load());
+#else
     GhUiPageGrid(vm);
+#endif
     GhUiRevealMenu(ghuimotion::MenuPage::Library);
 
     LuiDrawPrompt(promptKind, promptName, promptSelection);
@@ -1891,7 +1903,6 @@ static constexpr int kLuiAddonSlots = kLuiMaxInstalledAddons;
 static LuiAddon g_luiAddons[kLuiAddonSlots];
 static int g_luiAddonN = 0;
 static std::atomic<bool> g_webLibDirty{false};  // UI-thread library rebuild requested by a source
-static std::atomic<unsigned> g_luiSteamAccountGeneration{0};   // launcher-thread sign-out invalidates mapped sessions
 
 #ifdef GH_PACKAGED_STEAM_LIBRARY
 static ghsteamlib::Reauthentication g_luiReauth;
@@ -4095,7 +4106,7 @@ static const GhTitle* LuiWorkshopTitle(const LauncherItem& it)
 
 enum class LuiMenuAction {
     None, Install, Refresh, Repair, Account, RenewSteam, Remove, SignOut, FastDownloads,
-    Mods, Workshop, Subscription, Mount, Verify, Uninstall, Updates, Settings, FromPc
+    Mods, Workshop, Pin, PinLoadouts, Subscription, Mount, Verify, Uninstall, Updates, Settings, FromPc
 };
 struct LuiActionRow { LuiMenuAction action; const wchar_t* label; };
 
@@ -8989,6 +9000,10 @@ static void LauncherSettings(const std::vector<LauncherItem>& games,
     }
 }
 
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+#include "gh_console_shelf.h"
+#endif
+
 static void OverlayDraw()
 {
     if (!g_overlayOpen) return;
@@ -10217,6 +10232,11 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
     constexpr bool hasStore = false;
 #endif
     GhMetroMenu metro(LuiDiagnosticsAvailable() || kLuiMemorySettings, hasStore);
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+    LuiShelf shelf;
+    metro.SetShelf(true);
+    std::optional<ghlibrary::Focus> playOnce;
+#endif
     static ghlibrary::ReturnHandoff returnHandoff;
     const auto returnPath = std::wstring(kLocalState) + L"NexiaGameReturn.dat";
     GhMetroHover metroHover;
@@ -10305,6 +10325,9 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
     auto closeTitle = [&]() {
         if (!titleOpen) return;
         titleOpen = false;
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+        playOnce.reset();
+#endif
         titleView = {};
         restorePage(titleOrigin);
 #ifdef GH_PACKAGED_STEAM_LIBRARY
@@ -10329,10 +10352,18 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                     (dashboardRecent < 0 || item.lastPlayed > all[dashboardRecent].lastPlayed))
                     dashboardRecent = i;
             }
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+            shelf.Load(all);
+            dashboardRecent = shelf.recents.empty() ? -1 : shelf.recents.front().row;
+#endif
             dashboard.SetRecent(dashboardRecent >= 0);
             metro.SetRecent(dashboardRecent >= 0);
             if (pendingReturnTile && metro.RestoreFocus(*pendingReturnTile)) pendingReturnTile.reset();
             dashboardRecentDetail = dashboardRecent >= 0 ? LuiPlayLine(all[dashboardRecent]) : std::wstring{};
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+            if (dashboardRecent >= 0 && !all[dashboardRecent].playForever && !all[dashboardRecent].lastPlayed)
+                dashboardRecentDetail = L"Recently launched on this console";
+#endif
         }
         applyFilter();
         const int exact = selected.Find(items);
@@ -10377,6 +10408,61 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
         for (int i = 0; i < 120; ++i) { LuiDrawStatus(msg); LuiPresent(); Sleep(16); }
     };
 
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+    auto openHomeGame = [&](int index, bool play) {
+        if (index<0 || index>=int(all.size())) return;
+        const auto& target = all[index];
+        ws.drawer = 0;
+        ws.inDrawers = false;
+        g_pickQuery.clear();
+        g_pickSelStart = g_pickSelEnd = 0;
+        {
+            std::lock_guard lock(g_pickKbMu);
+            g_pickKbChars.clear(); g_pickKbBack = 0; g_pickKbClear = false;
+        }
+        applyFilter();
+        for (int i=0; i<int(items.size()); ++i) {
+            const auto& game = items[i];
+            if (game.app!=target.app || game.guest!=target.guest || game.kind!=target.kind ||
+                std::strcmp(game.source,target.source)) continue;
+            sel = i;
+            showDashboard = false;
+            titleView = {};
+            openTitle(true);
+            if (play && game.kind==LauncherItem::kLaunch && !game.incomplete && game.blocked.empty()
+                && !game.guest.empty() && !LuiGuestTransferApp(game))
+                playOnce = ghlibrary::Focus::Capture(items,sel);
+            return;
+        }
+    };
+    auto runTool = [&](int index) {
+        if (index<0 || index>=int(std::size(kLuiTools))) return;
+        switch (kLuiTools[index].action) {
+        case LuiTool::Travel: LuiTravelCheck(all); break;
+        case LuiTool::Storage: openHomeGame(LuiStorageManager(all),false); break;
+        case LuiTool::Backups: LuiSaveBackups(all); break;
+        case LuiTool::History: LuiLaunchHistory(all); break;
+        case LuiTool::Display: LuiGraphicsSettings(all); break;
+        case LuiTool::Sticks: LuiCalibrateSticks(all); break;
+        case LuiTool::Bindings: LuiOpenControllerBindings(all); break;
+        case LuiTool::Settings: LauncherSettings(all); break;
+        case LuiTool::Updates: openPackages(); break;
+        }
+    };
+    auto openTools = [&] {
+        LuiBindingContext context;
+        std::vector<LuiBindingRow> rows;
+        for (const auto& tool : kLuiTools) rows.push_back({tool.title,tool.hint});
+        rows.push_back({L"Edit Home pins",L"Games, loadouts and tools"});
+        int tool = 0;
+        while (showDashboard) {
+            tool = LuiBindingChoice(context,L"Console tools",L"Local tools and game settings",rows,tool);
+            if (tool<0) break;
+            if (tool==int(std::size(kLuiTools))) shelf.Edit(all);
+            else runTool(tool);
+        }
+    };
+#endif
     // #303: run one gh_cmd.txt batch. Every op addresses an app id -- nothing here
     // can act on the current selection, which is the whole point of the channel.
     auto runCmd = [&](LuiCmdJob& job) {
@@ -10671,7 +10757,16 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             }
         }
 
-        const WORD pressed = menuInput.PollButtons(LuiMenuPadSample(), {}, GetTickCount());
+        WORD pressed = menuInput.PollButtons(LuiMenuPadSample(), {}, GetTickCount());
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+        // One deliberate A on Quick Play still goes through all normal title,
+        // repair, Workshop and Steam gates. Never carry this across a refresh.
+        if (const auto once=std::exchange(playOnce,std::nullopt); once && !pressed && titleOpen &&
+            sel>=0 && sel<int(items.size()) && !g_webLibDirty.load() && !g_pickOskOpen &&
+            !verifyAsk && !uninstallAsk && items[sel].kind==LauncherItem::kLaunch &&
+            items[sel].app==once->app && items[sel].guest==once->guest && !LuiGuestTransferApp(items[sel]))
+            pressed = XINPUT_GAMEPAD_A;
+#endif
         if (showDashboard) {
             const auto input = ghinput::MenuController::Actions(pressed);
             const bool clicked = g_ghUiClickSerial != clickBeforeEvents;
@@ -10683,6 +10778,58 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             const auto revision = metro.Revision();
             GhDashboardAction action = GhDashboardAction::None;
             if (clicked || input) clearReturnFocus();
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+            const int cardIndex = !metro.Shelf() || !clicked ? -1 :
+                shelf.Hit(frame,g_ghUiClickX*g_ghUi.canvasW,g_ghUiClickY*g_ghUi.canvasH);
+            const bool onHome = metro.Shelf() && !metro.OnTabs();
+            bool handledShelf = false;
+            if (!onHome || (input & (ghinput::PreviousTab|ghinput::NextTab)) || (clicked && cardIndex<0))
+                shelf.active = false;
+            else if (pressed & (XINPUT_GAMEPAD_X|XINPUT_GAMEPAD_Y)) {
+                const bool wantPins = (pressed & XINPUT_GAMEPAD_Y)!=0;
+                if (shelf.active && shelf.favorites==wantPins) {
+                    if (wantPins) { shelf.Edit(all); transition(); }
+                    else if (!shelf.Cards().empty()) {
+                        const auto key = shelf.Cards()[shelf.selected].key;
+                        if (!shelf.Toggle(key,all)) notice(L"Check storage or remove a pin first (25 maximum).");
+                    }
+                } else {
+                    shelf.active=true; shelf.favorites=wantPins; shelf.selected=0;
+                }
+                handledShelf = true;
+                LuiDashboardSound(ghdashsound::Cue::Select);
+            } else if (shelf.active || cardIndex>=0) {
+                handledShelf = true;
+                if (cardIndex>=0) { shelf.active=true; shelf.selected=cardIndex; }
+                if (input & (ghinput::Up|ghinput::Back)) {
+                    shelf.active=false;
+                } else if ((input & ghinput::Open) || cardIndex>=0) {
+                    LuiDashboardSound(ghdashsound::Cue::Select);
+                    if (shelf.Cards().empty()) {
+                        if (shelf.favorites) shelf.Edit(all);
+                        else action = GhDashboardAction::Library;
+                    } else {
+                        const auto card = shelf.Cards()[shelf.selected];
+                        if (card.tool>=0) runTool(card.tool);
+                        else if (card.workshop) LuiWorkshopLoadouts(all[card.row].app);
+                        else openHomeGame(card.row,!shelf.favorites);
+                    }
+                    transition();
+                    if (!showDashboard) continue;
+                } else {
+                    const auto last=shelf.selected;
+                    shelf.selected += int(bool(input&ghinput::Right))-int(bool(input&ghinput::Left));
+                    shelf.Clamp();
+                    if (last!=shelf.selected) LuiDashboardSound(ghdashsound::Cue::Focus);
+                    else if ((input&ghinput::Right) && metro.StepHub(1)) shelf.active=false;
+                }
+            } else if (metro.OnBottomRow() && (input & ghinput::Down)) {
+                shelf.active=true;
+                handledShelf=true;
+                LuiDashboardSound(ghdashsound::Cue::Focus);
+            }
+            if (!handledShelf)
+#endif
             if (clicked) {
                 action = GhMetroClick(metro,frame,g_ghUiClickX*g_ghUi.canvasW,g_ghUiClickY*g_ghUi.canvasH);
             } else {
@@ -10755,6 +10902,10 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
 #endif
                 } else if (action == GhDashboardAction::Updates) {
                     openPackages();
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+                } else if (action == GhDashboardAction::Tools) {
+                    openTools();
+#endif
                 } else if (action == GhDashboardAction::Settings) {
                     LauncherSettings(all);
                 } else if (action == GhDashboardAction::Manage) {
@@ -10797,9 +10948,19 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             data.libraryStatus = g_luiLibraryStatus.empty() ? nullptr : g_luiLibraryStatus.c_str();
 #endif
             data.metro = &metro;
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+            data.onShelf = metro.Shelf() && shelf.active;
+            data.showingPins = shelf.favorites;
+#endif
             g_lui.dc->BeginDraw();
             ghart::BeginFrame();
             GhUiPageDashboard(data);
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+            if (metro.Shelf()) {
+                const auto live=ghmetro::PointerFrame(metro);
+                if (live.atRest) shelf.Draw(live,all);
+            }
+#endif
             g_lui.dc->EndDraw();
             LuiPresent();
             Sleep(16);
@@ -10974,7 +11135,11 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             }
 #endif
             const auto& current = items[sel];
-            const bool hasOptions = LuiCanVerify(current) || LuiCanUninstall(current) ||
+            const bool hasOptions =
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+                                    current.app || !current.guest.empty() ||
+#endif
+                                    LuiCanVerify(current) || LuiCanUninstall(current) ||
                                     LuiWorkshopTitle(current) || LuiModsOffered(current);
             if (hasOptions && !g_pickOskOpen
 #ifdef GH_PACKAGED_STEAM_LIBRARY
@@ -10985,12 +11150,26 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                 else if (navRight) titleView.actionIndex = 1;
                 if (titleView.actionIndex && (pressed & XINPUT_GAMEPAD_A)) {
                     std::vector<LuiActionRow> actions;
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+                    const auto key = LuiShelfKey(current.app,current.guest);
+                    if (!key.empty()) actions.push_back({LuiMenuAction::Pin,shelf.data.Pinned(key) ? L"Unpin from Home" : L"Pin to Home"});
+                    const auto loadout = "w"+std::to_string(current.app);
+                    if (current.app && LuiWorkshopTitle(current)) actions.push_back({LuiMenuAction::PinLoadouts,
+                        shelf.data.Pinned(loadout) ? L"Unpin Workshop loadouts" : L"Pin Workshop loadouts to Home"});
+#endif
                     if (LuiWorkshopTitle(current)) actions.push_back({LuiMenuAction::Workshop,L"Workshop"});
                     if (LuiModsOffered(current)) actions.push_back({LuiMenuAction::Mods,L"Mods"});
                     if (LuiCanVerify(current)) actions.push_back({LuiMenuAction::Verify,L"Verify files"});
                     if (LuiCanUninstall(current)) actions.push_back({LuiMenuAction::Uninstall,L"Uninstall"});
                     titleAction = LuiChooseAction(L"Game options", std::move(actions));
                     transition();
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+                    if (titleAction==LuiMenuAction::Pin || titleAction==LuiMenuAction::PinLoadouts) {
+                        const auto& id = titleAction==LuiMenuAction::Pin ? key : loadout;
+                        if (!shelf.Toggle(id,all)) notice(L"Check storage or remove a pin first (25 maximum).");
+                        continue;
+                    }
+#endif
                     if (titleAction == LuiMenuAction::None) continue;
                 }
             } else titleView.actionIndex = 0;

@@ -44,7 +44,12 @@ inline GhMetroBoard GhMetroTiles(GhMetroHub hub, bool recent, bool diagnostics =
         if (store) b.Add(Store, 2,2,recent ? 1 : 3,1);
         if (recent) b.Add(Available, 3,2,2,1);
     } else {
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+        b.Add(Settings, 0,0,3,2);
+        b.Add(Tools, 0,2,3,1);
+#else
         b.Add(Settings, 0,0,3,3);
+#endif
         b.Add(Updates, 3,0,2,1);
         b.Add(Manage, 3,1,2,diagnostics ? 1 : 2);
         if (diagnostics) b.Add(Diagnostics, 3,2,2,1);
@@ -57,6 +62,7 @@ class GhMetroMenu {
     GhMetroHub hub_ = GhMetroHub::Home;
     std::array<Cell,GhMetroHubCount> cells_{};
     bool diagnostics_, store_, recent_ = false, tabs_ = false;
+    bool shelfVisible_ = false;
     unsigned revision_ = 0;
     int direction_ = 0;
     Cell& CellHere() { return cells_[int(hub_)]; }
@@ -81,6 +87,15 @@ public:
         // A disappearing Last played feature falls back to Ready to install in place.
     }
     GhMetroHub Hub() const { return hub_; }
+    void SetShelf(bool visible) { shelfVisible_ = visible; }
+    bool Shelf() const { return shelfVisible_ && hub_ == GhMetroHub::Home; }
+    bool OnBottomRow() const {
+        if (tabs_) return false;
+        const auto& c = cells_[int(hub_)];
+        const auto board = Board();
+        const auto* tile = board.At(c.x,c.y);
+        return tile && tile->y+tile->h == board.rows;
+    }
     bool OnTabs() const { return tabs_; }
     unsigned Revision() const { return revision_; }
     int SelectionDirection() const { return direction_; }
@@ -171,10 +186,21 @@ struct GhMetroFrame {
     bool atRest = true;
     std::array<GhMetroRect,GhMetroHubCount> tabs{};
     float gap{}, unit{};
+    GhMetroRect shelf{};
+    void ReserveShelf() {
+        const auto height = board.b-board.t;
+        shelf = {board.l, board.b-height*.19f, board.r, board.b+height*.048f};
+        board.b = shelf.t-2.f*gap;
+    }
+    GhMetroRect Card(int i) const {
+        const float step = (shelf.r-shelf.l+gap)/5.f;
+        return {shelf.l+i*step,shelf.t,shelf.l+(i+1)*step-gap,shelf.b};
+    }
     float Stride() const { return board.r - board.l + 2.f*gap; }
     void Slide(float offset) {
         const float dx = offset*Stride();
         board.l += dx; board.r += dx;
+        shelf.l += dx; shelf.r += dx;
         atRest = std::abs(dx) < 1.f;
     }
     GhMetroRect Tile(const GhMetroTile& tile) const {

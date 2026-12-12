@@ -114,11 +114,24 @@ inline void GhUiPageList(const GhUiListVM& vm)
     l->list(vm, l->chrome ? l->chrome(vm.chrome) : GhUiFrame());
 }
 
-inline void GhUiPageGrid(const GhUiListVM& vm)
+#include "gh_console_home.h"
+inline void GhUiPageGrid(const GhUiListVM& vm, uint32_t backdrop = 0, uint32_t session = 0)
 {
     const GhUiLayout* l = GhUiLayoutActive();
     if (!l) return;
     GhUiBackground(vm.chrome.title.c_str());
+    // The art provider checks the current library allowlist. Never retain a
+    // bitmap across a sign-out, device reset or account switch.
+    static ghhome::Fade fade;
+    static uint32_t generation = 0;
+    if (session != generation) { generation = session; fade = {}; }
+    float amount = fade.Step(backdrop, GetTickCount64());
+    if (!g_ghUiMotionEnabled) amount = 1.f;
+    auto paint = [&](uint32_t app, float weight) {
+        if (app && weight > 0.f) GhUiArtDraw(GhUiScreen(),app,GH_ART_HERO,.34f*weight,.42f);
+    };
+    paint(fade.previous, 1.f-amount);
+    paint(fade.current, amount);
     const D2D1_RECT_F body = l->chrome ? l->chrome(vm.chrome) : GhUiFrame();
     if (l->grid) l->grid(vm, body);
     else if (l->list) l->list(vm, body);
