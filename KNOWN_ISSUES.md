@@ -185,6 +185,8 @@ The player reported uneven camera motion when strafing and turning in some games
 
 ## HL-002 — Crash on opening keyboard settings
 
+**0.1.2.100 retest, still open.** A submitted report narrows the native x86 stop to an assertion after a frame, exit code 3. The report contains no assertion expression or menu identity. A synthetic test reproduced missing key names when the platform exposes the API but returns an empty result. The new fallback handles those calls. Its connection to the assertion is unverified. A repeat assertion in a recognized component can identify its group in the existing private report.
+
 **December 12 follow-up.** The player still reports a crash entering Keyboard. A 0.1.2.99 Half-Life report recorded a frame followed by a native x86 CRT abort with exit code 3. It cannot identify the active menu. The released DLL failed a separate host test for narrow control labels. The correction passes the same test. Keep HL-002 open until the full [controller retest](COMPATIBILITY.md#december-12-dashboard-and-half-life-retest) succeeds on Series X.
 
 **December 4 follow-up.** Hovering over the tab is sufficient according to the player. The inbox recorded a native x86 return of 3 after a frame. Host tests reproduced a C runtime bug formatting binding labels with the previous package. Opening, using and leaving the Keyboard tab on the console remain the acceptance checks. Controller sensitivity can also be adjusted from the in-game Nexia guide. [Retest record and controls](COMPATIBILITY.md#december-4-series-x-retest-on-01236)
@@ -283,6 +285,8 @@ Two subsequent Half-Life reports from 0.1.2.24 captured `steam_setup_cache_conte
 A player also reported that after reinstalling the runtime, Geometry Dash stayed on “Signing in with the saved Steam account.” There is no matching build-specific account failure in the inbox. Keep this pre-launch stall separate from the game's recorded x64 exception. The other two games have no new hardware result for this run.
 
 ## NXP-GD-001
+
+**0.1.2.100 retest, still open.** The player submitted an x64 engine read fault after the window handle was returned and before a recorded frame. There was no missing API or declined OpenGL event. The experimental Geometry Dash profile now supplies a real software WGL context for the main window. A shared report can indicate acquisition of a device context, successful pixel format selection, context binding and a successful swap. Missing events alone cannot prove a cause. This path still needs a Series X test. A leaked live drawable disables reuse for the rest of the app process.
 
 **December 4 follow-up.** The 0.1.2.36 engine read fault occurred after a window handle was returned. The next build enables the window creation messages and per-window pointer storage used by GLFW 3.1 for Geometry Dash. A source-built client now recovers its pointer on first focus. The package’s default OpenGL library still declines context creation. The previous report never recorded that call. Startup and the first rendered game frame remain open. [Retest record](COMPATIBILITY.md#december-4-series-x-retest-on-01236)
 

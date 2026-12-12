@@ -2,6 +2,10 @@
 
 ## Experimental integration builds
 
+- **Half-Life Keyboard** now falls back to standard key labels when the console returns blank names. A repeat assertion can identify the calling component group in a shared report without collecting key names, paths, addresses or assertion text.
+- **Geometry Dash** now tries the software OpenGL renderer from the Nexia PC console test. The new bridge handles pixel formats, contexts and frame delivery. Shared reports can show the last graphics step reached. Both crashes remain open pending Series X tests.
+- If **Xbox Device Portal** requests the Visual C++ framework, add [Microsoft.VCLibs.x64.14.00.appx](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/download/nexia-gl-test-v1.0.16.1/Microsoft.VCLibs.x64.14.00.appx) as a dependency. The earlier OpenGL test used the same framework.
+
 - **Home artwork** keeps Last played and all five Quick Play or pinned banners in memory together. Fixed cover and banner areas prevent repeated zoom changes, and keep the cover visible for games like Portal even when the wide image is mostly background.
 
 - **Half-Life Keyboard investigation** corrects how the 32-bit runtime measures and truncates control labels. If a game still exits with a runtime abort, reports can distinguish seven failure categories without sending text or bindings. Opening Keyboard still needs an Xbox retest.

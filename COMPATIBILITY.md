@@ -10,6 +10,15 @@ reproduced results and do not replace the verified Greenhouse dataset in
 The current build milestone remains **v0.1**. Reports in this document do not
 change milestone scope or completion status.
 
+## December 12 follow-up on 0.1.2.100
+
+The player submitted both reports from Series X Developer Mode. Neither report flagged a missing API. Both issues remain open.
+
+| Title | Submitted report | Host evidence for the next build | Series X check |
+|---|---|---|---|
+| Half-Life | A native x86 assertion ended the session with code 3 after a frame. The player reports that entering Keyboard still crashes. The report cannot identify the menu. | Synthetic tests reproduced an empty Windows key label and recovered common key names. Guest runtime tests distinguish five caller groups while keeping unknown callers anonymous. | Enter Options → Keyboard, scroll, back out and reopen. If stable, change and restore one binding. |
+| Geometry Dash | An x64 read fault in a game engine module followed window creation, before the first recorded frame. No declined context was recorded. | The player previously showed the standalone OpenGL test on Xbox. Synthetic Windows tests created real Mesa contexts, checked RGBA output across two sessions and verified D3D upload orientation and aspect fit separately. | Start from the library, check for the title screen and try one level if it opens. Report the last visible step if startup fails. |
+
 ## December 12 dashboard and Half-Life retest
 
 - **User reports on Series X** include flashing, changing crops on Home, missing Portal artwork and a repeat exit when entering Half-Life’s Keyboard settings.
