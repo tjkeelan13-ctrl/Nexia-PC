@@ -1007,6 +1007,7 @@ static std::wstring g_lastGameDir;  // last launched game dir (survives ResetGue
 // into <install>\guest\titles\ and overridable by id from LocalState\titles\
 // (GhTitles(), with the config helpers). The semantics above are unchanged.
 #include "gh_guest_library.h"
+#include "gh_console_tuning_policy.h"
 
 struct GhTitleKnob { std::wstring file; unsigned value; bool early; };
 struct GhTitle {
@@ -1023,6 +1024,8 @@ struct GhTitle {
     // 1080p on an Xbox One and ~27 at 720p, a cost a Series X need not pay.
     std::vector<std::pair<std::string, std::wstring>> argsByConsole;
     std::vector<GhTitleKnob> knobs;
+    std::string graphicsEngine;
+    std::vector<std::string> automaticDisplayModels;
     bool hasPsoDeny = false;      // gh_pso_deny.txt stand-in when that file is absent
     std::string psoDeny;          // 32-hex keys, one per line
     unsigned steamAppId = 0;
@@ -38021,6 +38024,9 @@ static bool              g_synSticky = false;
 // 32-bit guest's RegisterDeviceNotification windows hear about it (gh_x86_wndq.h).
 static std::atomic<uint32_t> g_padEpoch{0};
 static DWORD             g_padPacket = 0;
+#ifdef GH_LAUNCHER
+static ghtune::Sample g_calibrationPad; // physical samples only, guarded by g_padMutex
+#endif
 
 // Lethal Company / Unity Input System reads Windows.Gaming.Input directly,
 // not XInputGetState. Zeroing the XInput bed does not hide the pad from the
@@ -38693,6 +38699,9 @@ static void GhPadPollWgi([[maybe_unused]] bool background = false)
         std::lock_guard<std::mutex> lk(g_padMutex);
         g_padState = g;
         g_padConnected = connected;
+#ifdef GH_LAUNCHER
+        g_calibrationPad={g.sThumbLX,g.sThumbLY,g.sThumbRX,g.sThumbRY,GetTickCount64(),connected};
+#endif
         ++g_padPacket;
     }
     if (connected != wasConnected) {
@@ -40259,6 +40268,21 @@ static bool GhTitleFromJson(const ghjson::Value& j, GhTitle& t, std::string& why
             t.psoDeny += e.s; t.psoDeny += '\n';
         }
     }
+    if ((v = j.get("graphics"))) {
+        const auto* engine=v->get("engine");
+        const auto* models=v->get("autoDisplay");
+        if (!v->isObj() || !engine || !engine->isStr() || (engine->s!="goldsrc" && engine->s!="source") ||
+            !models || !models->isArr() || models->arr.size()>3 || !t.steamAppId) {
+            why="invalid graphics engine or automatic display models"; return false;
+        }
+        t.graphicsEngine=engine->s;
+        for (const auto& model : models->arr) {
+            if (!model.isStr() || (model.s!="ONE" && model.s!="SERIES_X" && model.s!="SERIES_S")) {
+                why="unrecognized graphics console"; return false;
+            }
+            t.automaticDisplayModels.push_back(model.s);
+        }
+    }
     if ((v = j.get("args"))){ if (!v->isStr()){ why = "args is not a string"; return false; } t.args = GhUtf8ToW(v->s); }
     // Per-console overrides. A model name this loader does not know is skipped, not
     // rejected, so a config written for a future console still loads here; a known
@@ -40289,7 +40313,7 @@ static bool GhTitleFromJson(const ghjson::Value& j, GhTitle& t, std::string& why
     }
 
     static const char* kKnown[] = { "schema", "id", "name", "match", "requires", "early", "knobs",
-                                    "psoDeny", "args", "byConsole", "seed", "input" };
+                                    "psoDeny", "args", "byConsole", "seed", "input", "graphics" };
     for (const auto& kv : j.obj){
         bool known = false;
         for (const char* k : kKnown) if (kv.first == k){ known = true; break; }
@@ -40314,6 +40338,20 @@ static void GhTitleApplySteamRoute(const GhTitle& current, GhTitle& local)
     if (local.steamBranch == current.steamBranch && local.launch == current.launch) {
         local.previousSteamBranch = current.previousSteamBranch;
         if (local.libraryDir.empty()) local.libraryDir = current.libraryDir;
+    }
+}
+
+// Only the signed package introduces a graphics policy. A site or local override
+// can retain it when it still launches the same engine with the same options.
+static void GhTitleUsePackagedGraphics(const GhTitle* package,GhTitle& local)
+{
+    local.graphicsEngine.clear();
+    local.automaticDisplayModels.clear();
+    if (package && package->id==local.id && package->steamAppId==local.steamAppId &&
+        !_wcsicmp(package->exe.c_str(),local.exe.c_str()) && package->launch==local.launch &&
+        package->libraryDir==local.libraryDir && package->args==local.args && package->argsByConsole==local.argsByConsole) {
+        local.graphicsEngine=package->graphicsEngine;
+        local.automaticDisplayModels=package->automaticDisplayModels;
     }
 }
 
@@ -40345,6 +40383,7 @@ static void GhTitlesLoadDir(const std::wstring& dir, const char* where, std::vec
         GhTitle* same = nullptr;
         for (GhTitle& e : out) if (e.id == t.id){ same = &e; break; }
         if (same) GhTitleApplySteamRoute(*same, t);
+        if (strcmp(where,"package")) GhTitleUsePackagedGraphics(same,t);
         if (!same){
             // Two configs may share an exe only when each names its own Steam app
             // (Portal and Half-Life 2 are both hl2.exe): GhTitleMatch tells them
@@ -53997,6 +54036,21 @@ static BOOL WINAPI Bed_GetExitCodeProcess(HANDLE h, LPDWORD ec)
 // (corpus/titles/*.ghtitle.json) rather than set through ghcmd.txt because
 // ghcmd.txt replaces the WHOLE command line, which pins the launcher slot to one
 // title and hands the next game the previous one's argv[0].
+#ifdef GH_LAUNCHER
+#include "gh_repo.h"
+static std::wstring GhGraphicsPath(unsigned app) {
+    return std::wstring(kLocalState)+L"gh_graphics_"+std::to_wstring(app)+L".txt";
+}
+static ghtune::Preset GhGraphicsChoice(unsigned app) {
+    std::vector<uint8_t> b;
+    if (!ghrepo::ReadFileAll(GhGraphicsPath(app),b,16) || b.empty()) return ghtune::Preset::Game;
+    return ghtune::Parse({reinterpret_cast<const char*>(b.data()),b.size()});
+}
+static bool GhAutomaticGraphics(const GhTitle& t) {
+    return std::find(t.automaticDisplayModels.begin(),t.automaticDisplayModels.end(),GhConsoleModelName())
+           != t.automaticDisplayModels.end();
+}
+#endif
 static std::wstring GuestExtraArgs(const std::wstring& exePath)
 {
     size_t sl = exePath.find_last_of(L"\\/");
@@ -54007,7 +54061,8 @@ static std::wstring GuestExtraArgs(const std::wstring& exePath)
             Diag("CMDLINE custom launch options (" + std::to_string(g_customArgs.size()) + " chars)");
         return g_customArgs;
     }
-    if (const GhTitle* tp = GhTitleByExe(base, GhTitleAppFor(exePath))){
+    const auto app=GhTitleAppFor(exePath);
+    if (const GhTitle* tp = GhTitleByExe(base,app)){
         const GhTitle& t = *tp;
         const std::wstring* chosen = &t.args;
         std::string from;
@@ -54016,8 +54071,16 @@ static std::wstring GuestExtraArgs(const std::wstring& exePath)
             for (const auto& b : t.argsByConsole)
                 if (b.first == model){ chosen = &b.second; from = std::string(", byConsole ") + model; break; }
         }
-        if (chosen->empty()) return L"";
         std::wstring args(*chosen);
+#ifdef GH_LAUNCHER
+        if (!t.graphicsEngine.empty() && t.steamAppId==app && !ghtune::ExplicitSize(args) &&
+            !ghtune::ExplicitSize(g_guestCmdLineW) && !ghtune::ExplicitSize(g_modArgs)) {
+            const auto preset=GhGraphicsChoice(t.steamAppId);
+            const auto mode=ghtune::Resolve(preset,t.graphicsEngine,preset==ghtune::Preset::Automatic && GhAutomaticGraphics(t),g_winW,g_winH);
+            if (mode.w) args+=L" -w "+std::to_wstring(mode.w)+L" -h "+std::to_wstring(mode.h);
+        }
+#endif
+        if (args.empty()) return L"";
         // The command line is exe + args as they stand: "-condebug" without its
         // leading space became "gmod.exe-condebug".
         if (!iswspace(args[0])) args.insert(args.begin(), L' ');

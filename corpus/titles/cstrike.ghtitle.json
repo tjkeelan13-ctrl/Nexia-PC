@@ -15,6 +15,10 @@
     ]
   },
   "args": "-steam -game cstrike -soft -novid -condebug",
+  "graphics": {
+    "engine": "goldsrc",
+    "autoDisplay": []
+  },
   "input": "builtin-source",
   "knobs": {
     "gh_dsound": 1,

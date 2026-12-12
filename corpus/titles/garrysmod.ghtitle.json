@@ -18,6 +18,10 @@
     ]
   },
   "args": "-steam -condebug --single-process --no-sandbox",
+  "graphics": {
+    "engine": "source",
+    "autoDisplay": ["SERIES_X"]
+  },
   "input": "builtin-gmod",
   "knobs": {
     "gh_dsound": 1

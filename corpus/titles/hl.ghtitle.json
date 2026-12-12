@@ -19,6 +19,10 @@
       "args": "-game valve -soft -condebug -novid -w 1280 -h 720"
     }
   },
+  "graphics": {
+    "engine": "goldsrc",
+    "autoDisplay": ["SERIES_X"]
+  },
   "input": "builtin-goldsrc",
   "knobs": {
     "gh_dsound": 1,

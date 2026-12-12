@@ -19,6 +19,10 @@
     ]
   },
   "args": "-game hl2 -condebug -novid",
+  "graphics": {
+    "engine": "source",
+    "autoDisplay": ["SERIES_X"]
+  },
   "input": "builtin-wasd-vgui",
   "knobs": {
     "gh_dsound": 1,

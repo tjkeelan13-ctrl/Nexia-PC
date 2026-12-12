@@ -14,6 +14,10 @@
     ]
   },
   "args": "-game portal -condebug -novid",
+  "graphics": {
+    "engine": "source",
+    "autoDisplay": []
+  },
   "input": "builtin-wasd-vgui",
   "seed": "portal",
   "knobs": {

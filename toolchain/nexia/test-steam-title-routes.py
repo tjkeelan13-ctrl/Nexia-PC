@@ -133,6 +133,16 @@ int main(int argc, char** argv) {
         GhTitle invalid; assert(!GhTitleFromJson(parsed,invalid,why,notes));
     }
     assert(title.workshop && GhTitleMatch(title.exe,4000) == &title);
+    assert(title.graphicsEngine == "source" && title.automaticDisplayModels == std::vector<std::string>{"SERIES_X"});
+    assert(GhTitleMatch(L"hl.exe",70)->graphicsEngine == "goldsrc");
+    assert(GhTitleMatch(L"hl2.exe",400)->automaticDisplayModels.empty());
+    GhTitle graphics=title;
+    graphics.graphicsEngine="goldsrc"; graphics.automaticDisplayModels={"ONE"};
+    GhTitleUsePackagedGraphics(&title,graphics);
+    assert(graphics.graphicsEngine==title.graphicsEngine && graphics.automaticDisplayModels==title.automaticDisplayModels);
+    graphics.args+=L" -w 1024";
+    GhTitleUsePackagedGraphics(&title,graphics); assert(graphics.graphicsEngine.empty() && graphics.automaticDisplayModels.empty());
+    graphics=title; GhTitleUsePackagedGraphics(nullptr,graphics); assert(graphics.graphicsEngine.empty());
     GhTitle local = title;
     local.libraryDir.clear(); local.steamBranch = "x86-64"; local.previousSteamBranch.clear();
     local.launch = L"bin\\win64\\gmod.exe"; local.exe = L"gmod.exe"; local.input = "custom";

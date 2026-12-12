@@ -123,3 +123,9 @@ Select a trailer with the D-pad and press A to play it inside the page. Press A 
 Installing, resuming or verifying with the bundled Steam provider keeps the same game page open. A fixed tray shows the current phase, file count and live download, read and write rates. Scroll to read the listing or watch a trailer while the worker runs. A on the overview or B on the page returns to the library with the worker still running. X stops that title's transfer. An install that finishes while the overview is selected returns to the library. Reading or playing a trailer keeps the page open when the job finishes.
 
 Read speed measures bytes read from existing game files during validation and resumption. A fresh install can show Idle because downloaded chunks are verified in memory and written to disk. The overview also shows cumulative bytes read and written so short checks are visible after they finish.
+
+## Game graphics presets
+
+**Game graphics** in Settings stores a launch preference on this Xbox for each supported Steam title. Half-Life, Half-Life 2, Garry's Mod, Portal and the original Counter-Strike offer **Performance** (720p), **Balanced** (900p) and **Quality** (1080p). Nexia requests the game's own 16:9 rendering mode on the next launch. If the guest display is smaller, it requests the highest mode that fits. Select **Game settings** to restore the original launch options.
+
+**Automatic** is available for Half-Life, Half-Life 2 and Garry's Mod on a recognized Series X. It requests the closest supported 16:9 size within the guest display, up to 1080p. The signed title record identifies the game, compatible engine and eligible console. Custom launches and explicit resolution arguments take precedence. Automated coverage checks profile selection, display bounds and override handling. FPS and presentation at each new preset still need Series X testing.

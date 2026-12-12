@@ -186,6 +186,16 @@ static bool LuiEditButtons(LuiBindingContext& context, GhInputProfile& profile, 
     }
 }
 
+static bool LuiMeasureSticks(ghtune::Deadzones& result);
+static bool LuiApplyDeadzones(GhInputProfile& profile, ghtune::Deadzones values) {
+    const int left=profile.bind[GH_SRC_LS].kind, right=profile.bind[GH_SRC_RS].kind;
+    const bool move=left==GH_TGT_WASD || left==GH_TGT_ARROWS || left==GH_TGT_GAME_MOVE;
+    const bool look=right==GH_TGT_MOUSE;
+    if (move) profile.dead=values.move;
+    if (look) profile.lookDead=values.look;
+    return move || look;
+}
+
 static bool LuiTuneController(LuiBindingContext& context, GhInputProfile& profile)
 {
     bool changed = false;
@@ -200,12 +210,21 @@ static bool LuiTuneController(LuiBindingContext& context, GhInputProfile& profil
             {L"Precision menu pointer",profile.precisionPointer ? L"On" : L"Off"},
             {L"Right-stick look deadzone",profile.lookDead<0 ? L"Same as movement" :
                 std::to_wstring((profile.lookDead*100+16383)/32767)+L"%"},
-            {L"Previous / next tab keys",profile.menuArrowTabs ? L"Left / Right" : L"Ctrl + Tab"}},chosen);
+            {L"Previous / next tab keys",profile.menuArrowTabs ? L"Left / Right" : L"Ctrl + Tab"},
+            {L"Measure stick drift",L"Live calibration"}},chosen);
         if (chosen<0) return changed;
         if (chosen==2) profile.invertY = !profile.invertY;
         else if (chosen==3) profile.menuNavigation = !profile.menuNavigation;
         else if (chosen==4) profile.precisionPointer = !profile.precisionPointer;
         else if (chosen==6) profile.menuArrowTabs = !profile.menuArrowTabs;
+        else if (chosen==7) {
+            ghtune::Deadzones values{};
+            if (!LuiMeasureSticks(values)) continue;
+            if (!LuiApplyDeadzones(profile,values)) {
+                LuiBindingChoice(context,L"Native sticks",L"This layout passes both sticks to the game. Use its own deadzone settings.",{{L"Back",L""}});
+                continue;
+            }
+        }
         else {
             const int step = chosen==0 ? 5 : 2, start = chosen==0 ? 25 : 0, end = chosen==0 ? 200 : 90;
             std::vector<LuiBindingRow> values;
@@ -224,7 +243,8 @@ static bool LuiTuneController(LuiBindingContext& context, GhInputProfile& profil
     }
 }
 
-static void LuiEditPlayerBindings(LuiBindingContext& context, const LauncherItem& game, GhInputScope scope, const std::wstring& dir)
+static void LuiEditPlayerBindings(LuiBindingContext& context, const LauncherItem& game, GhInputScope scope, const std::wstring& dir,
+                                  const ghtune::Deadzones* calibration=nullptr)
 {
     const auto slash = game.guest.find_last_of(L"/\\");
     const auto base = game.guest.substr(slash==std::wstring::npos ? 0 : slash+1);
@@ -251,6 +271,16 @@ static void LuiEditPlayerBindings(LuiBindingContext& context, const LauncherItem
     int choice = 0;
     std::wstring message = recommended ? L"Using the recommended game layout." :
         enabled ? L"Using this player's saved layout." : L"Saved layout is off. Native game controls are active.";
+    if (calibration) {
+        if (enabled && LuiApplyDeadzones(draft,*calibration)) {
+            recommended=false;
+            customized=true;
+            choice=4;
+            message=L"Measured deadzones are ready. Save this player layout to apply.";
+        } else {
+            message=L"Sticks are handled by the game. Choose a mapped layout to use Nexia deadzones.";
+        }
+    }
     for (;;) {
         choice = LuiBindingChoice(context,heading,message,{
             {L"Preset",draft.name},{L"Buttons and sticks",L""},{L"Button combinations",L""},
@@ -286,7 +316,7 @@ static void LuiEditPlayerBindings(LuiBindingContext& context, const LauncherItem
     }
 }
 
-static void LuiOpenControllerBindings(const std::vector<LauncherItem>& games)
+static void LuiOpenControllerBindings(const std::vector<LauncherItem>& games, const ghtune::Deadzones* calibration)
 {
     std::vector<LuiBindingRow> rows;
     LuiBindingContext context;
@@ -302,7 +332,8 @@ static void LuiOpenControllerBindings(const std::vector<LauncherItem>& games)
     for (;;) {
         if (context.session != g_luiSteamAccountGeneration) return;
         context.game = nullptr;
-        sel = LuiBindingChoice(context,L"Controller bindings",L"Choose a game.",rows,sel);
+        sel = LuiBindingChoice(context,calibration ? L"Apply stick calibration" : L"Controller bindings",
+            L"Choose a game.",rows,sel);
         if (sel<0) return;
         context.game = rows[sel].game;
         const auto& game = *context.game;
@@ -315,7 +346,12 @@ static void LuiOpenControllerBindings(const std::vector<LauncherItem>& games)
                 {L"Player 1",current==1 ? L"Active" : L""},{L"Player 2",current==2 ? L"Active" : L""}},current-1);
             if (player<0) break;
             scope.player = player+1;
-            LuiEditPlayerBindings(context,game,scope,dir);
+            LuiEditPlayerBindings(context,game,scope,dir,calibration);
         }
     }
+}
+
+static void LuiOpenControllerBindings(const std::vector<LauncherItem>& games)
+{
+    LuiOpenControllerBindings(games,nullptr);
 }

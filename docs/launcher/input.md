@@ -184,3 +184,9 @@ and reconnect behavior still need a Series X smoke test.
 Moving the D-pad or left stick lifts the focused dashboard card, cover, menu row, or choice and extends its accent edge over 150 milliseconds. A USB mouse moving across a control uses the same visual feedback wherever CoreWindow supplies pointer coordinates. A activates the controller selection. The in-game guide reveals selected rows and binding keys from their cached textures. It performs the extra texture copy only during a transition while the guide is visible.
 
 Nexia PC reads the system animation preference at startup. Set `gh_ui_motion.txt` to `0` in LocalState to use stationary focus and hover cues, or `1` to enable transitions. [Display settings](../reference/knobs.md)
+
+## Calibrate stick drift
+
+Open **Stick calibration** in Settings, release both sticks, and press **A**. Two live plots show the physical controller's axes. Nexia samples at least 25 new readings over two seconds and stops if the controller disconnects, readings stall, or either stick moves beyond the rest range. The movement recommendation uses the larger left-stick axis. The look recommendation uses radial right-stick drift. Both include two percentage points of clearance.
+
+Press **X** to measure again or **A** to choose a game and player. **Save and use for this game** applies the measured thresholds to that player's mapped movement and look. **B** discards an unsaved draft. The same measurement is available under **Controls → game → player → Stick and menu settings**. Games using native sticks manage their own deadzones. Raw controller samples stay in memory.

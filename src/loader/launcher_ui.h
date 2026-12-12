@@ -5172,6 +5172,7 @@ static void LuiDrawQr(const wchar_t* title, const uint8_t* m, int n,
 }
 
 #include "gh_controller_editor.h"
+#include "gh_console_tuning.h"
 
 #ifdef GH_PACKAGED_STEAM_LIBRARY
 #include "gh_store_page.h"
