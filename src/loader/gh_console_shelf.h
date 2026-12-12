@@ -58,7 +58,19 @@ struct LuiShelf {
     const std::vector<LuiHomeCard>& Cards() const { return favorites ? pins : recents; }
     int First() const { return (selected / 5)*5; }
     void Clamp() { selected = std::clamp(selected,0,(std::max)(0,int(Cards().size())-1)); }
+    bool Restore(const std::string& key,bool pinsMode) {
+        const auto& cards = pinsMode ? pins : recents;
+        for (int i=0; i<int(cards.size()); ++i) {
+            if (cards[i].key!=key) continue;
+            favorites=pinsMode;
+            active=true;
+            selected=i;
+            return true;
+        }
+        return false;
+    }
     void Load(const std::vector<LauncherItem>& games) {
+        const auto focus = active && !Cards().empty() ? Cards()[selected].key : std::string{};
         data = LuiReadShelf();
         recents.clear();
         pins.clear();
@@ -89,6 +101,7 @@ struct LuiShelf {
                 if (key == kLuiTools[i].key) pins.push_back({key,kLuiTools[i].title,-1,i});
         }
         Clamp();
+        if (!focus.empty() && !Restore(focus,favorites)) active=false;
     }
     bool Toggle(const std::string& key, const std::vector<LauncherItem>& games) {
         auto next = data;
@@ -103,8 +116,9 @@ struct LuiShelf {
         for (;;) {
             std::vector<LuiBindingRow> rows;
             std::vector<std::string> keys;
+            std::unordered_set<std::string> seen;
             auto add = [&](const std::string& key,const std::wstring& text,const wchar_t* hint) {
-                if (key.empty() || std::find(keys.begin(),keys.end(),key)!=keys.end()) return;
+                if (key.empty() || !seen.insert(key).second) return;
                 keys.push_back(key);
                 rows.push_back({text,data.Pinned(key) ? L"Pinned" : hint});
             };
@@ -128,44 +142,25 @@ struct LuiShelf {
             if (f.Card(i-First()).Contains(x,y)) return i;
         return -1;
     }
-    void Draw(const GhMetroFrame& f,const std::vector<LauncherItem>& games) const {
-        using namespace ghmetro;
-        const float s=f.unit, fs=s*g_ghUi.textScale;
-        if (s<=0) return;
-        const auto area=Rect(f.shelf);
-        const auto& cards=Cards();
-        if (cards.empty()) {
-            Panel(area,Color(GH_ROLE_PANEL),s);
-            Text(favorites ? L"My pins   ·   Press A to choose games, tools or Workshop loadouts"
-                           : L"Quick Play   ·   Your recent games will appear here",
-                 Type::Tile,GhUiInset(area,18.f*s,0),Color(GH_ROLE_TEXT));
-            if (active) Focus(area,s);
-            return;
-        }
-        for (int i=First(); i<int(cards.size()) && i<First()+5; ++i) {
-            const auto& card=cards[i];
-            const auto r=Rect(f.Card(i-First()));
-            const bool focused = active && selected==i;
-            GhUiFocusPaint motion(ghuimotion::Part::Home,64+i,r,focused);
-            Panel(r,Color(GH_ROLE_PANEL_ALT),s);
-            const auto app = card.row<0 ? 0u : games[card.row].app;
-            const bool art = app && (GhUiArtDraw(r,app,GH_ART_HERO,1.f,.45f) || GhUiArtDraw(r,app,GH_ART_COVER,1.f,.38f));
-            const float height = (std::min)(GhUiH(r)*.48f,41.f*fs);
-            if (!art) {
-                auto icon=r; icon.bottom-=height;
-                const float edge = (std::min)(GhUiH(icon)*.75f,60.f*s);
-                GhMetroTileGlyph(GhUiCenterBox(icon,edge,edge),card.tool>=0 ? GhMetroGlyph::Settings :
-                    card.workshop ? GhMetroGlyph::Packages : GhMetroGlyph::Library);
+    void Populate(GhDashboardPageContext& data,const std::vector<LauncherItem>& games) const {
+        data.onShelf = active;
+        data.showingPins = favorites;
+        data.shelfSelection = selected;
+        data.shelfCount = int(Cards().size());
+        for (int i=First(); i<data.shelfCount && i<First()+5; ++i) {
+            const auto& card = Cards()[i];
+            auto glyph = card.workshop ? GhMetroGlyph::Packages : GhMetroGlyph::Library;
+            if (card.tool>=0) {
+                switch (kLuiTools[card.tool].action) {
+                case LuiTool::Display: case LuiTool::Sticks: case LuiTool::Bindings: glyph=GhMetroGlyph::Sliders; break;
+                case LuiTool::Storage: case LuiTool::Backups: glyph=GhMetroGlyph::Installed; break;
+                case LuiTool::History: case LuiTool::Travel: glyph=GhMetroGlyph::Diagnostics; break;
+                case LuiTool::Updates: glyph=GhMetroGlyph::Packages; break;
+                default: glyph=GhMetroGlyph::Settings; break;
+                }
             }
-            const auto label=D2D1::RectF(r.left,r.bottom-height,r.right,r.bottom);
-            Fill(label,Color(focused ? GH_ROLE_SELECTION : GH_ROLE_PANEL),.94f);
-            Text(card.label.c_str(),Type::Detail,GhUiInset(label,11.f*s,0),Color(focused ? GH_ROLE_TEXT_ON_SEL : GH_ROLE_TEXT));
-            if (!favorites && data.Pinned(card.key)) Fill(D2D1::RectF(r.left,r.top,r.left+60.f*s,r.top+6.f*s),Color(GH_ROLE_ACCENT));
-            if (focused) Focus(r,s);
-        }
-        if (cards.size()>5) {
-            const auto count=std::to_wstring(selected+1)+L" / "+std::to_wstring(cards.size());
-            Text(count.c_str(),Type::Detail,Rect(f.footer),Color(GH_ROLE_TEXT_ON_BG),DWRITE_TEXT_ALIGNMENT_TRAILING);
+            data.shelf[i-First()] = {card.label.c_str(),card.row<0 ? 0u : games[card.row].app,
+                                     glyph,data.Pinned(card.key)};
         }
     }
 };

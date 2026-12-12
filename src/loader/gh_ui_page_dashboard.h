@@ -4,6 +4,7 @@
 #include "gh_ui_dashboard.h"
 #include "gh_metro_menu.h"
 #include "gh_ui_layout.h"
+#include "gh_ui_dashboard_art.h"
 
 struct GhDashboardPageContext {
     const GhDashboardMenu& menu;
@@ -15,7 +16,15 @@ struct GhDashboardPageContext {
     uint32_t recentApp = 0;
     const GhMetroMenu* metro = nullptr;
     const wchar_t* libraryStatus = nullptr;
+    struct Card {
+        const wchar_t* label{};
+        uint32_t app{};
+        GhMetroGlyph glyph = GhMetroGlyph::Library;
+        bool pinned{};
+    };
     bool onShelf = false, showingPins = false;
+    int shelfSelection = 0, shelfCount = 0;
+    std::array<Card,5> shelf{};
 };
 
 #include "gh_ui_page_metro.h"

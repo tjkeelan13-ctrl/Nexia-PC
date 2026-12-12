@@ -4,7 +4,7 @@
 
 enum class GhMetroGlyph {
     Library, Installed, Recent, Play, Packages, Themes, Diagnostics,
-    Downloads, Settings, Profile, Home, Search, Manage, Store
+    Downloads, Settings, Profile, Home, Search, Manage, Store, Sliders
 };
 
 namespace ghmetroart {
@@ -133,6 +133,22 @@ inline void GhMetroTileGlyph(const D2D1_RECT_F& area, GhMetroGlyph kind, bool da
 {
     const float side = (std::min)(GhUiW(area), GhUiH(area));
     if (side <= 0.f) return;
+    if (kind == GhMetroGlyph::Sliders) {
+        if (!g_ghUi.dc) return;
+        auto* pen = GhUiBrush(darkInk ? GH_ROLE_TEXT : GH_ROLE_TEXT_ON_SEL);
+        if (!pen) return;
+        const float x = (area.left+area.right)*.5f, y = (area.top+area.bottom)*.5f;
+        constexpr float stops[] = {-.18f,.19f,-.04f};
+        for (int i=0;i<3;++i) {
+            const float cy = y+(i-1)*.255f*side;
+            const float cx = x+stops[i]*side;
+            const float radius = side*.071f;
+            g_ghUi.dc->DrawLine(D2D1::Point2F(x-side*.39f,cy),D2D1::Point2F(cx-radius,cy),pen,side*.043f);
+            g_ghUi.dc->DrawLine(D2D1::Point2F(cx+radius,cy),D2D1::Point2F(x+side*.39f,cy),pen,side*.043f);
+            g_ghUi.dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx,cy),radius,radius),pen,side*.045f);
+        }
+        return;
+    }
     if (kind == GhMetroGlyph::Store && g_ghUi.dc) {
         GhCom<ID2D1SolidColorBrush> ink;
         if (FAILED(g_ghUi.dc->CreateSolidColorBrush(D2D1::ColorF(darkInk ? 0x172737u : 0xFFFFFFu), ink.put()))) return;

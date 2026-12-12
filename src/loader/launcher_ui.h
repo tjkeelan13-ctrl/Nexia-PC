@@ -8969,6 +8969,9 @@ static void LauncherThemes()
 }
 
 #include "gh_ui_page_settings.h"
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+#include "gh_console_storage.h"
+#endif
 static void LuiOpenControllerBindings(const std::vector<LauncherItem>& games);
 #ifdef GH_NEXIA_MEMORY_EXPERIMENT_SHARING
 static constexpr bool kLuiMemorySettings = true;
@@ -10307,6 +10310,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
     LuiShelf shelf;
     metro.SetShelf(true);
     std::optional<ghlibrary::Focus> playOnce;
+    std::string pendingShelfKey;
 #endif
     static ghlibrary::ReturnHandoff returnHandoff;
     const auto returnPath = std::wstring(kLocalState) + L"NexiaGameReturn.dat";
@@ -10334,7 +10338,13 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
     // the desired row/tile for a refresh until the player takes over.
     std::optional<ghlibrary::Focus> pendingReturnRow;
     std::optional<GhDashboardAction> pendingReturnTile;
-    auto clearReturnFocus = [&] { pendingReturnRow.reset(); pendingReturnTile.reset(); };
+    auto clearReturnFocus = [&] {
+        pendingReturnRow.reset();
+        pendingReturnTile.reset();
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+        pendingShelfKey.clear();
+#endif
+    };
     ghdialog::Focus confirmation;
     bool uninstallAsk = false;
     LauncherItem uninstallIt;
@@ -10425,6 +10435,8 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             }
 #if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
             shelf.Load(all);
+            if (!pendingShelfKey.empty() && shelf.Restore(pendingShelfKey,pendingReturnTile==GhDashboardAction::Favorite))
+                clearReturnFocus();
             dashboardRecent = shelf.recents.empty() ? -1 : shelf.recents.front().row;
 #endif
             dashboard.SetRecent(dashboardRecent >= 0);
@@ -10714,6 +10726,12 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
         restorePage(origin->page);
         if (!showDashboard && origin->page.game.Find(items) < 0) pendingReturnRow = origin->page.game;
         if (LuiDashboardEnabled() && !metro.RestoreFocus(origin->tile)) pendingReturnTile = origin->tile;
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+        if (showDashboard && (origin->tile==GhDashboardAction::QuickPlay || origin->tile==GhDashboardAction::Favorite)) {
+            pendingShelfKey = LuiShelfKey(origin->page.game.app,origin->page.game.guest);
+            if (shelf.Restore(pendingShelfKey,origin->tile==GhDashboardAction::Favorite)) clearReturnFocus();
+        }
+#endif
     }
     Diag("LAUNCHER picker items=" + std::to_string(all.size()));
     LuiRepoStartupCheck();              // background index check -> "Packages · N update(s)" badge
@@ -10848,7 +10866,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             const auto before = metro.Focus();
             const auto revision = metro.Revision();
             GhDashboardAction action = GhDashboardAction::None;
-            if (clicked || input) clearReturnFocus();
+            if (clicked || pressed) clearReturnFocus();
 #if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
             const int cardIndex = !metro.Shelf() || !clicked ? -1 :
                 shelf.Hit(frame,g_ghUiClickX*g_ghUi.canvasW,g_ghUiClickY*g_ghUi.canvasH);
@@ -10899,12 +10917,12 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                 handledShelf=true;
                 LuiDashboardSound(ghdashsound::Cue::Focus);
             }
-            if (!handledShelf)
+#else
+            constexpr bool handledShelf = false;
 #endif
-            if (clicked) {
-                action = GhMetroClick(metro,frame,g_ghUiClickX*g_ghUi.canvasW,g_ghUiClickY*g_ghUi.canvasH);
-            } else {
-                action = metro.Apply(input);
+            if (!handledShelf) {
+                if (clicked) action = GhMetroClick(metro,frame,g_ghUiClickX*g_ghUi.canvasW,g_ghUiClickY*g_ghUi.canvasH);
+                else action = metro.Apply(input);
             }
             if (!clicked && (input & ghinput::Back))
                 LuiDashboardSound(ghdashsound::Cue::Back);
@@ -11027,18 +11045,11 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
 #endif
             data.metro = &metro;
 #if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
-            data.onShelf = metro.Shelf() && shelf.active;
-            data.showingPins = shelf.favorites;
+            if (metro.Shelf()) shelf.Populate(data,all);
 #endif
             g_lui.dc->BeginDraw();
             ghart::BeginFrame();
             GhUiPageDashboard(data);
-#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
-            if (metro.Shelf()) {
-                const auto live=ghmetro::PointerFrame(metro);
-                if (live.atRest) shelf.Draw(live,all);
-            }
-#endif
             g_lui.dc->EndDraw();
             LuiPresent();
             Sleep(16);
@@ -11442,7 +11453,12 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
 #ifdef GH_PACKAGED_STEAM_LIBRARY
             OverlayPrepareDownloads(all, it.app);
 #endif
-            returnHandoff.Remember(returnPath, {titleOrigin, metro.Focus()});
+            auto originTile = metro.Focus();
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+            if (titleOrigin.home && shelf.active)
+                originTile = shelf.favorites ? GhDashboardAction::Favorite : GhDashboardAction::QuickPlay;
+#endif
+            returnHandoff.Remember(returnPath, {titleOrigin,originTile});
             PickerOskHide();
             return it.guest;
         }

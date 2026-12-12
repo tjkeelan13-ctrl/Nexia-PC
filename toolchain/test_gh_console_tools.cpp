@@ -1,9 +1,33 @@
 #include "../src/loader/gh_console_notice.h"
 #include "../src/loader/gh_console_home.h"
+#include "../src/loader/gh_metro_menu.h"
 #include <cassert>
 #include <string>
 int main() {
     using namespace ghconsole;
+    GhMetroMenu menu;
+    menu.SetShelf(true);
+    menu.SetRecent(true);
+    assert(menu.Shelf() && !menu.OnBottomRow());
+    menu.Apply(ghinput::Down);
+    assert(menu.OnBottomRow());
+    menu.Apply(ghinput::NextTab);
+    assert(!menu.Shelf() && menu.Hub()==GhMetroHub::System);
+    menu.Apply(ghinput::Down);
+    assert(menu.Apply(ghinput::Open)==GhDashboardAction::Tools);
+    menu.Apply(ghinput::PreviousTab);
+    assert(menu.Shelf() && menu.OnBottomRow());
+    for (const float scale : {.8f,1.f,1.4f}) {
+        auto frame=GhMetroArrange({30,15,1250,705},scale,GhMetroHub::Home);
+        frame.ReserveShelf();
+        assert(frame.board.b<frame.shelf.t && frame.shelf.b<frame.footer.t);
+        for(int i=0;i<5;++i) {
+            auto r=frame.Card(i);
+            assert(r.l>=frame.board.l-1 && r.r<=frame.board.r+1 && r.b>r.t);
+            assert(GhMetroTarget(menu,frame,r.l+1,r.t+1).kind==GhMetroHit::None);
+            if(i) assert(frame.Card(i-1).r<r.l);
+        }
+    }
     Notices events;
     assert(events.Current(1000) == Event::None);
     events.Post(Event::Connected, 1000);

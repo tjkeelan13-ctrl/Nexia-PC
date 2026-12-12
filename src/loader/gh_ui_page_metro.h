@@ -156,7 +156,7 @@ inline Face TileFace(GhDashboardAction a)
     case Available:   return {L"Ready to install", GhMetroGlyph::Downloads, 18};
     case Installed:   return {L"Installed", GhMetroGlyph::Installed, 25};
     case Updates:     return {L"Updates", GhMetroGlyph::Packages, 13};
-    case Tools:       return {L"Console tools", GhMetroGlyph::Manage, 11};
+    case Tools:       return {L"Console tools", GhMetroGlyph::Sliders, 11};
     case Settings:    return {L"Settings", GhMetroGlyph::Settings, 19};
     case Store:       return {L"Store", GhMetroGlyph::Store, 23};
     case Search:      return {L"Search", GhMetroGlyph::Search, 7};
@@ -332,6 +332,47 @@ inline void PaintBoard(const GhDashboardPageContext& vm, const GhMetroBoard& til
     g_ghUi.dc->PopAxisAlignedClip();
 }
 
+inline void Shelf(const GhDashboardPageContext& vm,const GhMetroFrame& f)
+{
+    const float s=f.unit, fs=s*g_ghUi.textScale;
+    if (s<=0) return;
+    const auto area=Rect(f.shelf);
+    const int selected=vm.shelfSelection, start=selected/5*5;
+    const bool active=vm.onShelf, favorites=vm.showingPins;
+    if (vm.shelfCount==0) {
+        Panel(area,Color(GH_ROLE_PANEL),s);
+        Text(favorites ? L"My pins   ·   Press A to choose games, tools or Workshop loadouts"
+                       : L"Quick Play   ·   Your recent games will appear here",
+             Type::Tile,GhUiInset(area,18.f*s,0),Color(GH_ROLE_TEXT));
+        if (active) Focus(area,s);
+        return;
+    }
+    for (int i=start; i<vm.shelfCount && i<start+5; ++i) {
+        const auto& card=vm.shelf[i-start];
+        const auto r=Rect(f.Card(i-start));
+        const bool focused = active && selected==i;
+        GhUiFocusPaint motion(ghuimotion::Part::Home,64+i,r,focused);
+        Panel(r,Color(GH_ROLE_PANEL_ALT),s);
+        const auto app = card.app;
+        const bool art = app && (GhUiArtDraw(r,app,GH_ART_HERO,1.f,.45f) || GhUiArtDraw(r,app,GH_ART_COVER,1.f,.38f));
+        const float height = (std::min)(GhUiH(r)*.48f,41.f*fs);
+        if (!art) {
+            auto icon=r; icon.bottom-=height;
+            const float edge = (std::min)(GhUiH(icon)*.75f,60.f*s);
+            GhMetroTileGlyph(GhUiCenterBox(icon,edge,edge),card.glyph);
+        }
+        const auto label=D2D1::RectF(r.left,r.bottom-height,r.right,r.bottom);
+        Fill(label,Color(focused ? GH_ROLE_SELECTION : GH_ROLE_PANEL),.94f);
+        Text(card.label,Type::Detail,GhUiInset(label,11.f*s,0),Color(focused ? GH_ROLE_TEXT_ON_SEL : GH_ROLE_TEXT));
+        if (!favorites && card.pinned) Fill(D2D1::RectF(r.left,r.top,r.left+60.f*s,r.top+6.f*s),Color(GH_ROLE_ACCENT));
+        if (focused) Focus(r,s);
+    }
+    if (vm.shelfCount>5) {
+        const auto count=std::to_wstring(selected+1)+L" / "+std::to_wstring(vm.shelfCount);
+        Text(count.c_str(),Type::Detail,Rect(f.footer),Color(GH_ROLE_TEXT_ON_BG),DWRITE_TEXT_ALIGNMENT_TRAILING);
+    }
+}
+
 inline void Page(const GhDashboardPageContext& vm)
 {
     const auto f = Frame(vm.metro->Hub());
@@ -379,6 +420,11 @@ inline void Page(const GhDashboardPageContext& vm)
         Fill(dim,Color(GH_ROLE_BG),.44f);
     }
     PaintBoard(vm,vm.metro->Board(),active,clip,true);
+    if (vm.metro->Shelf()) {
+        g_ghUi.dc->PushAxisAlignedClip(GhUiSafe(),D2D1_ANTIALIAS_MODE_ALIASED);
+        Shelf(vm,active);
+        g_ghUi.dc->PopAxisAlignedClip();
+    }
     if (active.atRest) {
         const auto peek = Rect(f.peek);
         const float cx = (peek.left+peek.right)*.5f, cy=(peek.top+peek.bottom)*.5f;
@@ -395,9 +441,10 @@ inline void Page(const GhDashboardPageContext& vm)
     const auto bar = Rect(f.footer);
     float x = bar.left;
     if (vm.onShelf) {
-        Hint(x,bar,fs,L"A",vm.showingPins ? L"Open" : L"Play",0x197342,88.f);
+        Hint(x,bar,fs,L"A",vm.showingPins || !vm.shelfCount ? L"Open" : L"Play",0x197342,88.f);
         Hint(x,bar,fs,L"B",L"Back",0x8E3F3E,85.f);
-        Hint(x,bar,fs,L"X",vm.showingPins ? L"Quick Play" : L"Pin / unpin",0x216195,165.f);
+        if (vm.showingPins || vm.shelfCount)
+            Hint(x,bar,fs,L"X",vm.showingPins ? L"Quick Play" : L"Pin / unpin",0x216195,165.f);
         Hint(x,bar,fs,L"Y",vm.showingPins ? L"Edit pins" : L"My pins",0x83590E,145.f);
         return;
     }

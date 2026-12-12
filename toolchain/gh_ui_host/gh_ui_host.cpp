@@ -1097,7 +1097,7 @@ static void PaintTokenSheet(const GhTheme& t)
 // review before a deploy: every page the launcher draws, in one theme, in one
 // command. The caller owns BeginDraw/EndDraw, as the launcher's own pages do.
 static const char* kPages[] = {
-    "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-transition", "dashboard-transition-home", "dashboard-system", "dashboard-library", "settings", "settings-dropdown", "settings-diagnostics", "bindings", "bindings-player", "bindings-local", "title", "title-owned", "title-wall",
+    "tokens", "picker", "dashboard", "dashboard-recent", "dashboard-cover", "dashboard-pins", "dashboard-transition", "dashboard-transition-home", "dashboard-system", "dashboard-library", "settings", "settings-dropdown", "settings-diagnostics", "bindings", "bindings-player", "bindings-local", "title", "title-owned", "title-wall",
     "store", "store-search", "store-keyboard", "store-empty", "store-product", "store-owned",
     "title-about", "title-about-scrolled", "title-reviews", "title-trailer", "title-trailer-playing", "trailer-fullscreen", "trailer-fullscreen-unknown", "title-install", "title-install-trailer", "empty", "installed-empty", "installed-transfers", "packages", "mods", "workshop",
     "progress", "busy", "qr", "qrnocode", "status", "uninstall", "verify",
@@ -1263,9 +1263,9 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
         GhUiRevealMenu(ghuimotion::MenuPage::Library);
         return true;
     }
-    if (page == "dashboard" || page == "dashboard-recent" || page == "dashboard-cover" ||
+    if (page == "dashboard" || page == "dashboard-pins" || page == "dashboard-recent" || page == "dashboard-cover" ||
         page == "dashboard-transition" || page == "dashboard-transition-home" || page == "dashboard-games" || page == "dashboard-system") {
-        const bool cover = page == "dashboard-cover";
+        const bool cover = page == "dashboard-cover" || page == "dashboard-pins";
         const bool system = page == "dashboard-system" || page == "dashboard-transition";
         const bool recent = cover || page == "dashboard-recent" || page == "dashboard-games";
         GhDashboardMenu menu(true);
@@ -1281,6 +1281,19 @@ static bool PaintPage(const std::string& page, const GhTheme& t)
                                     cover ? L"Orbital Relay" : recent ? L"Half-Life 2" : nullptr,
                                     cover ? L"Find your way through the abandoned relay, restore its power and bring the missing survey crew home." : recent ? L"Played today" : nullptr,
                                     cover ? 1u : 0u, &metro};
+        metro.SetShelf(true);
+        if (cover) {
+            data.shelfCount = 5;
+            data.shelf = {{{L"Orbital Relay",1,GhMetroGlyph::Library,true},{L"River Festival",2},{L"Corner Shop",3},
+                           {L"Cloudline",4},{L"An extra long game name for the scrolling library",5}}};
+            if (page == "dashboard-pins") {
+                data.onShelf = data.showingPins = true;
+                data.shelfSelection = 2;
+                data.shelf[1] = {L"Travel check",0,GhMetroGlyph::Diagnostics};
+                data.shelf[2] = {L"Workshop loadouts",0,GhMetroGlyph::Packages};
+                data.shelf[3] = {L"Storage manager",0,GhMetroGlyph::Installed};
+            }
+        }
         if (page == "dashboard-transition" || page == "dashboard-transition-home") {
             // Pause a real hub transition partway through for a reviewable frame.
             const auto clock = g_ghUiMotionClockPin;
