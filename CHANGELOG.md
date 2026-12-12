@@ -2,6 +2,14 @@
 
 ## Experimental integration builds
 
+- **Home** adds a five-game Quick Play row, pins for games, Workshop loadouts and console tools, and a shortcut back to the selected title. Library backgrounds fade with the selection. Press **X** for Quick Play or **Y** for pins. [Home controls](docs/launcher/library.md#quick-play-and-home-pins)
+- **Search** combines installed, owned and Steam Store titles. Store tiles show console-specific compatibility. Save a local wishlist, check regional price drops and browse recommendations. Returning from Steam checkout on Xbox requests a fresh ownership check. [Steam Store](docs/launcher/library.md#steam-store)
+- **System → Console tools** adds Travel check, a storage breakdown, local launch history and campaign save backups for managed Half-Life, Half-Life 2 and Portal installs. [Recovery and storage](docs/launcher/library.md#console-tools)
+- Choose graphics profiles for supported games, with optional Series X automatic resolution selection for Half-Life, Half-Life 2 and Garry’s Mod. Measure stick drift before saving personal deadzones. [Graphics](docs/launcher/library.md#game-graphics-presets) · [Calibration](docs/launcher/input.md#calibrate-stick-drift)
+- **Menu + View → Quick settings** opens look speed, game mixer, Downloads and an optional FPS, frame-time and app memory display. Background installs ease off during uneven frames. Connection and transfer notifications appear on supported screens. [Quick settings](docs/launcher/overlay.md#quick-settings-and-performance)
+- **Workshop loadouts** stores up to 12 sets per game, including an option to play without add-ons. Switching sets leaves Steam subscriptions intact. [Workshop](docs/steam/in-game.md)
+- This experimental package still needs Series X hardware testing. The Half-Life tram and Keyboard settings issues and Geometry Dash startup remain open.
+
 - Open **Store** on Home to search Steam and browse new releases, top sellers and deals with the controller. Open a game’s official Steam page to buy it or claim a free license. After returning, **Check ownership** connects the purchased game to its ordinary library page. [Using the Steam Store](docs/launcher/library.md#steam-store)
 
 - Half-Life 2, Portal, Garry’s Mod, original Counter-Strike and the WASD + mouse preset share Half-Life’s right-stick aiming curve. For other games that accept controller and mouse input together, **Native + Half-Life look** gives the right stick the same response while keeping the game’s analog movement and buttons. [Controller presets](docs/launcher/input.md)

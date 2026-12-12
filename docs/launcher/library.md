@@ -3,6 +3,27 @@
 What this covers: where the rows on the library wall come from, how a row finds its executable and its title config, and how art, play time and compatibility marks are attached.
 Where the code is: `src/loader/launcher_ui.h` (`LibrarySource`, `kLuiSources`, `LuiEnumerate`), `src/loader/gh_art.h`, `src/loader/gh_custom.h`.
 
+## Quick Play and Home pins
+
+The experimental Steam build keeps a row of up to five recent games on Home. Press **X**, or move down past the bottom tiles, then highlight a game and press **A** to play. A new console shows recent installed titles reported by Steam. The console also remembers local launches after Steam setup, including games added locally. A launch in this list can still fail. Incomplete, blocked and transferring games are excluded. The normal Steam, Workshop and game startup checks still apply.
+
+Press **Y** on Home to see pinned shortcuts. Press **Y** again to edit up to 25 pins. A game pin opens the full game page. Pin an individual game or its Workshop loadouts from **Game options**, or press **X** on a recent game. Pins also support direct shortcuts to tools, settings and updates. Shortcuts are local to this installation. Unavailable pins stay hidden on Home and can be removed in the editor. A shortcut never grants access to a game.
+
+## Console tools
+
+Go to **System → Console tools**. With the controller, use **A** to select, **B** to go back and the D-pad or left stick to move.
+
+| Tool | What to check |
+| --- | --- |
+| Travel check | Pick a game to review the executable, saved artwork and description, and required Steam runtime. Launch it once offline before your trip. Local files alone cannot confirm that a game supports offline play. |
+| Storage manager | Check games, Workshop, saves, restore points, incomplete installs and caches. **RB** opens the installed list and **A** opens a game's page. **LB** returns to totals. Counts cover managed folders only. |
+| Save backups | Review restore points or create one before changing a campaign. Restoration asks for confirmation and makes a safety copy before replacing matching slots. |
+| Launch history | Open one of the last 24 entries for its outcome, last recorded stage, available error codes and recovery advice. An interrupted session identifies where recording stopped. It cannot establish the cause of a crash. |
+| Graphics profiles | Choose a rendering resolution for a supported game. |
+| Stick calibration | Check both sticks at rest and review the recommended deadzones before saving to a game and player. |
+
+Automatic save protection covers direct campaign **.sav** files in known managed installs of Half-Life, Half-Life 2 and Portal. Nexia checks before launch and after supported normal returns. It keeps up to four local restore points for each game, skips identical snapshots and preserves unrelated slots on restore. An interrupted restore can be retried from **Save backups**. Custom installs, Workshop files, settings and Steam Cloud saves are outside this backup. Save archives and local history stay on the Xbox and are separate from crash sharing. Uninstalling the app can remove its local data, including backups.
+
 ## Rows and sources
 
 Every wall item is a `LauncherItem`: display name, guest path (the exe), app id, a `kind` (`kLaunch`, `kPlaceholder`, `kAcquire`), the source that produced it, flags (`incomplete`, `blocked`), and a play record.
@@ -110,7 +131,13 @@ Open **Home → Store**. Use the D-pad or left stick to move between the categor
 
 The product page can open Steam’s official website in the Xbox browser. Sign in there with the same Steam account you use in Nexia. Valve handles the cart, regional availability, final price, payment and any Steam Guard approval. The browser has its own sign-in session. If the console has no usable browser, the product’s QR code opens the same public listing on another device.
 
-After a purchase or free license claim, return to the product in Nexia and select **Check ownership**. When the signed-in Steam account reports the game, open its library page to install it. Unowned search results stay in the Store. Each game’s Xbox compatibility is tracked separately from whether the account owns it.
+After a purchase or free license claim, return from the Xbox browser to the product in Nexia. The launcher requests an ownership refresh when Xbox reports the return. If the game is missing or the console did not report a return, select **Check ownership**. When the signed-in Steam account reports the game, open its library page to install it. Unowned search results stay in the Store. Each game’s Xbox compatibility is tracked separately from whether the account owns it.
+
+**Home → Search** combines installed games, other owned games and public Steam matches. Local matches remain available during a network outage. **Y** in the Library still filters that library. Store tiles use Xbox-specific compatibility records. **Untested here** means the dataset has no matching result for the current console.
+
+**Wishlist** stores up to 128 games per signed-in Steam account on this console. It does not change your Steam account's own wishlist. Press **Y** on the category to refresh public offers. Price drops compare observed prices from the same country and currency. Steam confirms the final amount at checkout.
+
+**For you** looks up public related games for up to two titles in the owned library and filters out known purchases. Only those game IDs are used as suggestions for the public lookup. Details, artwork and price requests to Steam require an internet connection on first use.
 
 ## Steam game details
 
@@ -126,6 +153,6 @@ Read speed measures bytes read from existing game files during validation and re
 
 ## Game graphics presets
 
-**Game graphics** in Settings stores a launch preference on this Xbox for each supported Steam title. Half-Life, Half-Life 2, Garry's Mod, Portal and the original Counter-Strike offer **Performance** (720p), **Balanced** (900p) and **Quality** (1080p). Nexia requests the game's own 16:9 rendering mode on the next launch. If the guest display is smaller, it requests the highest mode that fits. Select **Game settings** to restore the original launch options.
+**System → Console tools → Graphics profiles** stores a launch preference on this Xbox for each supported Steam title. Half-Life, Half-Life 2, Garry's Mod, Portal and the original Counter-Strike offer **Performance** (720p), **Balanced** (900p) and **Quality** (1080p). Nexia requests the game's own 16:9 rendering mode on the next launch. If the guest display is smaller, it requests the highest mode that fits. Select **Game settings** to restore the original launch options.
 
 **Automatic** is available for Half-Life, Half-Life 2 and Garry's Mod on a recognized Series X. It requests the closest supported 16:9 size within the guest display, up to 1080p. The signed title record identifies the game, compatible engine and eligible console. Custom launches and explicit resolution arguments take precedence. Automated coverage checks profile selection, display bounds and override handling. FPS and presentation at each new preset still need Series X testing.

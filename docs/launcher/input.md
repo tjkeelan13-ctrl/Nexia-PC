@@ -187,6 +187,6 @@ Nexia PC reads the system animation preference at startup. Set `gh_ui_motion.txt
 
 ## Calibrate stick drift
 
-Open **Stick calibration** in Settings, release both sticks, and press **A**. Two live plots show the physical controller's axes. Nexia samples at least 25 new readings over two seconds and stops if the controller disconnects, readings stall, or either stick moves beyond the rest range. The movement recommendation uses the larger left-stick axis. The look recommendation uses radial right-stick drift. Both include two percentage points of clearance.
+Open **System → Console tools → Stick calibration**, release both sticks, and press **A**. Two live plots show the physical controller's axes. Nexia samples at least 25 new readings over two seconds and stops if the controller disconnects, readings stall, or either stick moves beyond the rest range. The movement recommendation uses the larger left-stick axis. The look recommendation uses radial right-stick drift. Both include two percentage points of clearance.
 
 Press **X** to measure again or **A** to choose a game and player. **Save and use for this game** applies the measured thresholds to that player's mapped movement and look. **B** discards an unsaved draft. The same measurement is available under **Controls → game → player → Stick and menu settings**. Games using native sticks manage their own deadzones. Raw controller samples stay in memory.

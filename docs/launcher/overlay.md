@@ -26,6 +26,8 @@ In the experimental Steam build, hold **Menu + View**, select **Quick settings**
 
 The HUD measures guest swapchain presentation cadence. The launcher, keepalive refreshes and failed presentations do not enter the sample window. Graphics paths that bypass the guide compositor can still provide timing when they present through the guest swapchain, but cannot display the sidebar or HUD. Series X gameplay and audio still need verification.
 
+Background installs briefly yield when the guest frame intervals become uneven. The worker slows only after Steam has released its metadata session. Regular frame pacing, including a steady 30 FPS cap, leaves downloads alone. A missing or stale frame sample clears the signal. Dashboard and compatible game views show brief notifications for controller connections and completed installs or file checks.
+
 ## Opening it
 
 Hold **Menu + View** (Start + Back) together while a game runs. `OverlayPollChord` toggles `g_overlayOpen` on the rising edge of the chord and logs `OVERLAY open (Start+Back)` / `OVERLAY close (Start+Back)`. The same chord closes it. The overlay does not exist in the launcher itself.
