@@ -80,7 +80,22 @@ jobs:
           ln -s "$(command -v clang-19)" "$RUNNER_TEMP/llvm-bin/clang-cl"
           ln -s "$(command -v lld-link-19)" "$RUNNER_TEMP/llvm-bin/lld-link"
           ln -s "$(command -v llvm-dlltool-19)" "$RUNNER_TEMP/llvm-bin/llvm-dlltool"
+          if [[ "$STAGE_PROFILE" == steam-library ]]; then
+            ln -s "$(command -v llvm-lib-19)" "$RUNNER_TEMP/llvm-bin/llvm-lib"
+            ln -s "$(command -v llvm-readobj-19)" "$RUNNER_TEMP/llvm-bin/llvm-readobj"
+          fi
           echo "$RUNNER_TEMP/llvm-bin" >> "$GITHUB_PATH"
+      - name: Prepare self-contained software OpenGL build
+        if: env.STAGE_PROFILE == 'steam-library'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! { command -v bison && command -v flex && command -v m4; } >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends bison flex m4
+          fi
+          command -v llvm-lib llvm-readobj
+          python3 -m pip --version
       - name: Fetch Microsoft SDK and runtime inputs
         run: toolchain/nexia/fetch-inputs.sh --accept-microsoft-license
       - name: Build the Xbox launcher payload

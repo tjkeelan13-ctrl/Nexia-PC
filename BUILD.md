@@ -5,7 +5,7 @@
 Download the signed `Nexia-PC-<version>-x64-test.msix` from the project's public GitHub Releases page. Each integration release includes the matching certificate, SHA-256 checksum, corresponding source and the changes since the preceding version. The download link works without a GitHub account. [Nexia PC Releases](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases)
 
 
-Experimental builds with Geometry Dash OpenGL support declare the Microsoft Visual C++ x64 UWP framework. If Xbox Device Portal requests it, add [Microsoft.VCLibs.x64.14.00.appx](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/download/nexia-gl-test-v1.0.16.1/Microsoft.VCLibs.x64.14.00.appx) as a dependency of the MSIX. The separate OpenGL test app is unnecessary. Its framework is reusable.
+Install the current experimental MSIX directly through Xbox Device Portal. The OpenGL renderer includes its Visual C++ runtime. Leave the dependency list empty. The older 0.1.2.102 package used a separate VCLibs framework. An existing framework can stay installed. On first Play, Nexia retrieves Valve's runtime directly from Valve if the required files are missing.
 
 The baseline uses the upstream x64 UWP launcher package, with both guest architectures enabled. Linux compiles and stages it. Windows generates the PRI, packs the MSIX and signs it. This is a repeatable build from a named source revision and pinned vendor inputs. Hosted runner updates and fresh signing certificates can change the resulting bytes between runs.
 
@@ -50,7 +50,9 @@ The script fetches Microsoft BuildTools, creates `resources.pri` from the staged
 
 ## Experimental software OpenGL
 
-The Steam profile stages the Nexia WGL provider and Mesa 24.3.4 software renderer from the pinned [console probe release](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/nexia-gl-test-v1.0.16.1). The build verifies the package and both libraries by SHA-256. It copies only the selected libraries and their notices. The baseline keeps its existing OpenGL stub. The Windows runner loads the staged proxy and provider with a separately verified framework in a disposable directory. It tests real context creation, frame data, a second session, stale leases and a D3D11 software device upload. No framework DLLs from the test directory enter the package.
+The Steam profile builds the Nexia WGL provider and Mesa 24.3.4 softpipe from source for x64 AppContainer. Both link the static Visual C++ runtime. The baseline retains its existing OpenGL stub. The Linux build requires LLVM 19 including llvm-lib and llvm-readobj, Flex, Bison, M4, and CPython 3.11–3.13 with pip on x86-64. The build installs hash-pinned wheels in temporary storage. It verifies the [Mesa source archive](https://archive.mesa3d.org/mesa-24.3.4.tar.xz) before extraction. See [the build script](toolchain/nexia/mesa_payload.py) and [source patches](toolchain/nexia/mesa).
+
+The Linux build checks the imports of both graphics libraries. Windows runs real context creation, swaps, session isolation and D3D upload tests using only the packaged graphics DLLs. Package checks reject any declared framework dependency. Hardware validation on a console without a previously installed framework remains separate.
 
 ## Experimental Steam add-on
 

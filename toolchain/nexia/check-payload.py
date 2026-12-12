@@ -108,9 +108,6 @@ def verify(stage, version, unpacked, profile):
     staged = files(stage)
     check_inventory(staged, expected)
     if profile == "steam-library":
-        for name, digest in mesa_payload.LIBS.items():
-            if hashlib.sha256(staged[name].read_bytes()).hexdigest() != digest:
-                raise ValueError(f"unexpected Mesa library: {name}")
         index = staged["sdk-imports.txt"]
         if index.stat().st_size > sdk_imports.MAX_BYTES:
             raise ValueError("oversized SDK import index")
@@ -121,9 +118,8 @@ def verify(stage, version, unpacked, profile):
     manifest = ET.parse(staged["AppxManifest.xml"])
     identity = manifest.find(f"{NS}Identity")
     family = manifest.find(f"{NS}Dependencies/{NS}TargetDeviceFamily")
-    frameworks = manifest.findall(f"{NS}Dependencies/{NS}PackageDependency")
-    if [node.attrib for node in frameworks] != ([product_brand.VCLIBS] if profile == "steam-library" else []):
-        raise ValueError("unexpected framework dependency")
+    if manifest.findall(".//{*}PackageDependency"):
+        raise ValueError("Xbox deployment must not require a second package")
     app = manifest.find(f"{NS}Applications/{NS}Application")
     if identity is None or identity.attrib != {
         "Name": "Greenhouse.Launcher", "Publisher": "CN=Greenhouse",

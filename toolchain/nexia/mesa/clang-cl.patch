@@ -1,0 +1,51 @@
+--- a/src/util/u_atomic.h
++++ b/src/util/u_atomic.h
+@@ -22,6 +22,8 @@
+  */
+ #if defined(__sun)
+ #define PIPE_ATOMIC_OS_SOLARIS
++#elif defined(__clang__) && defined(USE_GCC_ATOMIC_BUILTINS)
++#define PIPE_ATOMIC_GCC_INTRINSIC
+ #elif defined(_MSC_VER)
+ #define PIPE_ATOMIC_MSVC_INTRINSIC
+ #elif defined(__GNUC__)
+--- a/src/util/disk_cache_os.c
++++ b/src/util/disk_cache_os.c
+@@ -58,14 +58,8 @@
+    if (filename_length == 0 || filename_length == ARRAY_SIZE(filename))
+       return false;
+
+-   HANDLE mod_as_file = CreateFileW(
+-        filename,
+-        GENERIC_READ,
+-        FILE_SHARE_READ,
+-        NULL,
+-        OPEN_EXISTING,
+-        FILE_ATTRIBUTE_NORMAL,
+-        NULL);
++   HANDLE mod_as_file = CreateFile2(filename, GENERIC_READ, FILE_SHARE_READ,
++                                    OPEN_EXISTING, NULL);
+    if (mod_as_file == INVALID_HANDLE_VALUE)
+       return false;
+
+--- a/src/mesa/program/program_lexer.l
++++ b/src/mesa/program/program_lexer.l
+@@ -168,6 +168,7 @@
+ sat    (_SAT)?
+
+ %option prefix="_mesa_program_lexer_"
++%option never-interactive
+ %option bison-bridge bison-locations reentrant noyywrap
+ %%
+
+--- a/src/gallium/targets/osmesa/meson.build
++++ b/src/gallium/targets/osmesa/meson.build
+@@ -8,7 +8,7 @@
+ if with_shared_glapi
+   osmesa_link_with += libglapi
+ endif
+-if with_ld_version_script
++if with_ld_version_script and host_machine.system() != 'windows'
+   osmesa_link_args += [
+     '-Wl,--version-script', join_paths(meson.current_source_dir(), 'osmesa.sym')
+   ]

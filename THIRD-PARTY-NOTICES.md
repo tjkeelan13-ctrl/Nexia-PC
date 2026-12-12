@@ -138,7 +138,7 @@ vendor's terms before you distribute a package that contains them.
 
 ### Experimental Nexia PC software OpenGL
 
-The Steam profile includes the x64 Mesa 24.3.4 OSMesa software renderer and Nexia PC WGL provider from the [1.0.16.1 release](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/nexia-gl-test-v1.0.16.1). See the MSIX files under Notices/Mesa-licenses and Notices/Mesa-licensing.txt for licence terms. The [corresponding Mesa source with copyright notices](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/download/nexia-gl-test-v1.0.16.1/Mesa-24.3.4-source.tar.xz) and [Nexia PC source, build scripts and patches](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/download/nexia-gl-test-v1.0.16.1/Nexia-PC-OpenGL-source.zip) are available alongside the probe. The provider is renamed nexiagl.dll in this package. The drawable and upload headers come from Nexia PC revision b46419d2b3ec662d146b6fae1298c7d6f3bcd0e7.
+The Steam profile builds the x64 OSMesa software renderer from [Mesa 24.3.4 source and copyright notices](https://archive.mesa3d.org/mesa-24.3.4.tar.xz). The MSIX includes the licence summary under Notices/Mesa-licensing.txt and the licence texts under Notices/Mesa-licenses. The [Nexia PC source release](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases) includes the build script and patches in toolchain/nexia and the WGL provider and presentation code under src/loader/gl, adapted from Nexia PC revision b46419d2b3ec662d146b6fae1298c7d6f3bcd0e7. The two graphics libraries link the Microsoft Visual C++ runtime statically under Microsoft's redistribution terms.
 
 ## 4. Never redistributed
 

@@ -10,6 +10,10 @@ reproduced results and do not replace the verified Greenhouse dataset in
 The current build milestone remains **v0.1**. Reports in this document do not
 change milestone scope or completion status.
 
+## Single-package deployment after 0.1.2.102
+
+The experimental renderer links its Visual C++ runtime statically. Host tests verified context creation, repeated swaps, frame orientation and the GLFW pixel test using just the three packaged graphics DLLs. Series X installation and gameplay remain unverified. For the next console update, leave the Device Portal dependency list empty. Keep any framework already installed for other apps. If testing a fresh console, record whether the MSIX registers and starts before installing anything else.
+
 ## December 12 follow-up on 0.1.2.100
 
 The player submitted both reports from Series X Developer Mode. Neither report flagged a missing API. Both issues remain open.

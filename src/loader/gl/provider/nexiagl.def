@@ -1,0 +1,9 @@
+LIBRARY nexiagl
+EXPORTS
+    wglCreateContext=NexiaWglCreateContext
+    wglDeleteContext=NexiaWglDeleteContext
+    wglGetCurrentContext=NexiaWglGetCurrentContext
+    wglGetCurrentDC=NexiaWglGetCurrentDC
+    wglGetProcAddress=NexiaWglGetProcAddress
+    wglMakeCurrent=NexiaWglMakeCurrent
+    wglShareLists=NexiaWglShareLists

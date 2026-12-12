@@ -2,6 +2,9 @@
 
 ## Experimental integration builds
 
+- **One MSIX for Xbox** includes the Visual C++ runtime needed by the OpenGL renderer. Leave Xbox Device Portal’s dependency list empty. Existing VCLibs installations can stay in place.
+- **Build verification** checks the graphics libraries for external runtime imports and tests rendering without a separately downloaded framework. Steam and game files still come from Valve on the console.
+
 - **Half-Life Keyboard** now falls back to standard key labels when the console returns blank names. A repeat assertion can identify the calling component group in a shared report without collecting key names, paths, addresses or assertion text.
 - **Geometry Dash** now tries the software OpenGL renderer from the Nexia PC console test. The new bridge handles pixel formats, contexts and frame delivery. Shared reports can show the last graphics step reached. Both crashes remain open pending Series X tests.
 - If **Xbox Device Portal** requests the Visual C++ framework, add [Microsoft.VCLibs.x64.14.00.appx](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/download/nexia-gl-test-v1.0.16.1/Microsoft.VCLibs.x64.14.00.appx) as a dependency. The earlier OpenGL test used the same framework.
