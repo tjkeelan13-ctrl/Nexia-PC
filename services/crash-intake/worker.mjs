@@ -53,7 +53,10 @@ function validVersion(value) {
 // One fixed CRT category per confirmed native exit. No assertion text,
 // module paths, arguments, key names or pointer values cross the wire.
 const crtFailures = new Set(['x86_crt_abort', 'x86_crt_assert', 'x86_crt_terminate',
-  'x86_crt_parameter', 'x86_crt_purecall', 'x86_crt_length', 'x86_crt_thread']);
+  'x86_crt_parameter', 'x86_crt_purecall', 'x86_crt_length', 'x86_crt_thread',
+  'x86_assert_gameui', 'x86_assert_vgui', 'x86_assert_input', 'x86_assert_engine', 'x86_assert_files']);
+const windowEvents = new Set(['window_class_registered', 'window_handle_returned',
+  'gl_device_context', 'gl_pixel_format', 'gl_current', 'gl_swap']);
 
 function validEvents(events, report) {
   if (!Array.isArray(events) || !events.length || events.length > 16) return false;
@@ -70,7 +73,7 @@ function validEvents(events, report) {
       hasCrtFailure = true;
       continue;
     }
-    if (event === 'window_class_registered' || event === 'window_handle_returned') {
+    if (windowEvents.has(event)) {
       if (events.indexOf(event) !== events.lastIndexOf(event) ||
           report.title !== 'geometry-dash' || report.architecture !== 'x64' || !afterEntry) return false;
       continue;

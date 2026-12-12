@@ -107,6 +107,13 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
         {events:['window_handle_returned','window_handle_returned']}, {events:[{windowClass:'private'}]}]) {
       assert.equal(validReport({...gdWindow,...invalid}),false);
     }
+    for (const event of ['gl_device_context','gl_pixel_format','gl_current','gl_swap']) {
+      const sample = {...gdWindow,events:['entry_called', event, 'guest_exception']};
+      assert.equal(validReport(sample), true);
+      for (const override of [{title:'other'},{architecture:'x86_native'},{phase:'starting'},
+          {events:[event,event]},{events:[event + '_private']},{events:[{event}]}])
+        assert.equal(validReport({...sample,...override}),false);
+    }
     const moduleFault = {...r,architecture:'x64',reason:'read_launcher',events:['gl_context_declined',{launcherSite:341}]};
     assert.equal(validReport(moduleFault),true);
     for (const sample of [{...moduleFault,reason:'access_read'}, {...moduleFault,events:[{launcherSite:0}]},
@@ -135,8 +142,9 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
     const aborted = {...r, title:'half-life', architecture:'x86_native', outcome:'error_exit', reason:'none',
       exitCode:3, exceptionCode:null, events:['x86_begin','x86_crt_abort','x86_returned']};
     assert.equal(validReport(aborted),true);
-    for (const kind of ['assert','terminate','parameter','purecall','length','thread']) {
-      const marker = 'x86_crt_' + kind;
+    for (const marker of ['x86_crt_assert','x86_crt_terminate','x86_crt_parameter','x86_crt_purecall',
+        'x86_crt_length','x86_crt_thread','x86_assert_gameui','x86_assert_vgui',
+        'x86_assert_input','x86_assert_engine','x86_assert_files']) {
       const detail = {...aborted, events:['x86_begin',marker,'x86_returned']};
       assert.equal(validReport(detail),true);
       for (const invalid of [{events:[marker,marker]},{events:[marker,'x86_crt_abort']},

@@ -704,6 +704,7 @@ void _invalid_parameter_noinfo_noreturn(void) { crt_abort_from(nexia_crt_paramet
 void _wassert(const wchar* msg, const wchar* file, unsigned line)
 {
     (void)msg; (void)file; (void)line;
+    nexia_assert_origin = (u32)(uintptr_t)__builtin_return_address(0);
     crt_abort_from(nexia_crt_assert_marker);
 }
 // The CRT's top-level __except filter. Declining is deliberate: the loader

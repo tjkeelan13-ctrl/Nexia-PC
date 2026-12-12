@@ -1248,9 +1248,12 @@ void _amsg_exit(int code)
     OutputDebugStringA(b);
     ExitProcess(255);
 }
+// The loader reduces the immediate caller to a reviewed module category.
+__declspec(dllexport) volatile u32 nexia_assert_origin;
 void _assert(const char* msg, const char* file, unsigned line)
 {
     (void)msg; (void)file; (void)line;
+    nexia_assert_origin = (u32)(uintptr_t)__builtin_return_address(0);
     crt_abort_from(nexia_crt_assert_marker);
 }
 

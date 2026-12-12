@@ -99,6 +99,19 @@ int main()
     const auto windowJSON = WithTrace(original, windowTrace);
     assert(windowJSON.find(R"("entry_called","window_class_registered","window_handle_returned","guest_exception")") !=
            windowJSON.npos);
+    const auto graphics = log.Begin(true);
+    log.Record(graphics, E::GlDeviceContext);
+    log.Record(graphics, E::EntryCalled);
+    for (auto step : { E::GlDeviceContext, E::GlPixelFormat, E::GlCurrent, E::GlSwap, E::GlCurrent, E::GlSwap })
+        log.Record(graphics, step);
+    assert(log.Snapshot(graphics).Size() == 5);
+    assert(WithTrace(original, log.Snapshot(graphics)).find(
+        R"("entry_called","gl_device_context","gl_pixel_format","gl_current","gl_swap")") != std::string::npos);
+    for (auto step : { E::X86AssertGameUi, E::X86AssertVgui, E::X86AssertInput, E::X86AssertEngine, E::X86AssertFiles }) {
+        Trace t;
+        t.Add(step);
+        assert(DecodeTrace(EncodeTrace(t), decoded) && t == decoded);
+    }
     const auto beforeWindow = log.Begin(true);
     log.Record(beforeWindow, E::EntryCalled);
     log.Record(beforeWindow, E::GuestException);
@@ -107,6 +120,7 @@ int main()
     const auto other = log.Begin();
     log.Record(other, E::EntryCalled);
     log.Record(other, E::WindowHandleReturned);
+    log.Record(other, E::GlSwap);
     assert(log.Snapshot(other).Size() == 1);
     const auto catalog = SdkImports::Parse("NexiaSdkImports/1\na.dll!Foo\nb32.dll!GetBarW\n");
     assert(catalog.Find("A.DLL!Foo") == 1 && catalog.Find("b32.dll!GetBarW") == 2);

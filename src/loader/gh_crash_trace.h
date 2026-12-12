@@ -14,7 +14,9 @@ enum class TraceEvent : uint8_t {
     X86Begin, X86Failed, X86Returned, ImageAllocated, ImageRelocated, ImportsBound,
     ProtectionsSet, TlsCallbacks, EntryCalled, GuestException, EntryReturned, GuestExit, GlContextDeclined,
     WindowClassRegistered, WindowHandleReturned, X86CrtAbort,
-    X86CrtAssert, X86CrtTerminate, X86CrtParameter, X86CrtPurecall, X86CrtLength, X86CrtThread
+    X86CrtAssert, X86CrtTerminate, X86CrtParameter, X86CrtPurecall, X86CrtLength, X86CrtThread,
+    X86AssertGameUi, X86AssertVgui, X86AssertInput, X86AssertEngine, X86AssertFiles,
+    GlDeviceContext, GlPixelFormat, GlCurrent, GlSwap
 };
 
 inline constexpr auto TraceNames = std::to_array<std::string_view>({
@@ -22,9 +24,11 @@ inline constexpr auto TraceNames = std::to_array<std::string_view>({
     "x86_begin", "x86_failed", "x86_returned", "image_allocated", "image_relocated", "imports_bound",
     "protections_set", "tls_callbacks", "entry_called", "guest_exception", "entry_returned", "guest_exit", "gl_context_declined",
     "window_class_registered", "window_handle_returned", "x86_crt_abort",
-    "x86_crt_assert", "x86_crt_terminate", "x86_crt_parameter", "x86_crt_purecall", "x86_crt_length", "x86_crt_thread"
+    "x86_crt_assert", "x86_crt_terminate", "x86_crt_parameter", "x86_crt_purecall", "x86_crt_length", "x86_crt_thread",
+    "x86_assert_gameui", "x86_assert_vgui", "x86_assert_input", "x86_assert_engine", "x86_assert_files",
+    "gl_device_context", "gl_pixel_format", "gl_current", "gl_swap"
 });
-static_assert(TraceNames.size() == static_cast<size_t>(TraceEvent::X86CrtThread) + 1);
+static_assert(TraceNames.size() == static_cast<size_t>(TraceEvent::GlSwap) + 1);
 
 inline constexpr TraceEvent CrtMarker(std::string_view symbol)
 {
@@ -172,12 +176,16 @@ public:
         if (event == TraceEvent::GuestException || event == TraceEvent::GuestExit || event == TraceEvent::EntryReturned)
             insideEntry = false;
         // Steam uses the same window shims during bootstrap. Only the selected
-        // guest worker can contribute these two observations after PE entry.
+        // guest worker can contribute window and graphics observations after PE entry.
         if (event == TraceEvent::EntryCalled && armWindowOnEntry) {
-            pendingWindowEvents = {true, true};
+            pendingWindowEvents.fill(true);
             armWindowOnEntry = false;
-        } else if (event == TraceEvent::WindowClassRegistered || event == TraceEvent::WindowHandleReturned) {
-            auto& pending = pendingWindowEvents[event == TraceEvent::WindowHandleReturned ? 1 : 0];
+        } else if (event == TraceEvent::WindowClassRegistered || event == TraceEvent::WindowHandleReturned ||
+                   (event >= TraceEvent::GlDeviceContext && event <= TraceEvent::GlSwap)) {
+            const size_t slot = event >= TraceEvent::GlDeviceContext ?
+                2 + size_t(event) - size_t(TraceEvent::GlDeviceContext) :
+                size_t(event) - size_t(TraceEvent::WindowClassRegistered);
+            auto& pending = pendingWindowEvents[slot];
             if (!pending) return;
             pending = false;
         } else if (event == TraceEvent::GuestException || event == TraceEvent::GuestExit ||
@@ -209,7 +217,7 @@ private:
     std::mutex mutex;
     uint64_t generation = 0;
     bool armWindowOnEntry = false, insideEntry = false;
-    std::array<bool, 2> pendingWindowEvents{};
+    std::array<bool, 6> pendingWindowEvents{};
     Trace trace;
 };
 } // namespace ghcollect

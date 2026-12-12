@@ -187,7 +187,11 @@ static bool CheckPackagedCrt(const std::filesystem::path& directory, const std::
     assert(cpu.run(10000) == ghx86::Status::HostCall && cpu.host_call_target == exitGate);
     using E = ghcollect::TraceEvent;
     assert(machine.crt_abort_observed.load() == E::None);
-    auto checkAbort = [&](const char* function, E expected) {
+    auto& fixtureModule = machine.dlls.emplace_back();
+    fixtureModule.base = base;
+    fixtureModule.size = 4096;
+    auto checkAbort = [&](const char* function, E expected, const char* owner = "") {
+        fixtureModule.name = owner;
         machine.crt_abort_observed.store(E::None);
         const auto target = machine.export_addr(runtime,function,0);
         // Deliberately invalid sentinels. Fatal paths must not dereference
@@ -195,6 +199,7 @@ static bool CheckPackagedCrt(const std::filesystem::path& directory, const std::
         const uint32_t args[] = {1,2,3};
         put(frame,args,sizeof args);
         assert(target && cpu.call_guest(target,frame));
+        if (*owner) put(frame-4,&narrow,4); // synthetic return into the named fixture module
         assert(cpu.run(10000) == ghx86::Status::HostCall && cpu.host_call_target == debugGate);
         bool ok = true;
         auto ret = cpu.pop32(ok);
@@ -216,6 +221,12 @@ static bool CheckPackagedCrt(const std::filesystem::path& directory, const std::
     checkAbort("abort",E::X86CrtAbort);
     checkAbort("_assert",E::X86CrtAssert);
     checkAbort("_wassert",E::X86CrtAssert);
+    checkAbort("_assert",E::X86AssertGameUi,"gameui.dll");
+    checkAbort("_wassert",E::X86AssertVgui,"vgui2.dll");
+    checkAbort("_wassert",E::X86AssertInput,"sdl2.dll");
+    checkAbort("_assert",E::X86AssertEngine,"sw.dll");
+    checkAbort("_assert",E::X86AssertFiles,"filesystem_stdio.dll");
+    checkAbort("_wassert",E::X86CrtAssert,"unlisted.dll");
     checkAbort("terminate",E::X86CrtTerminate);
     checkAbort("__std_terminate",E::X86CrtTerminate);
     checkAbort("_purecall",E::X86CrtPurecall);

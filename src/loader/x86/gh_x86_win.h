@@ -2758,6 +2758,45 @@ struct Machine {
 
     std::atomic<ghcollect::TraceEvent> crt_abort_observed{ghcollect::TraceEvent::None};
 
+    // Only read our own runtime's exported word. Map the caller locally to
+    // a fixed group. No address, path, expression or user key is recorded.
+    ghcollect::TraceEvent assertion_source(const GuestDll& runtime)
+    {
+        using E = ghcollect::TraceEvent;
+        for (const auto& e : runtime.exports) {
+            if (e.name != "nexia_assert_origin" || !e.forward.empty() ||
+                !e.rva || uint64_t(e.rva)+4 > runtime.size) continue;
+            const uint64_t slot = uint64_t(runtime.base)+e.rva;
+            if (slot < cpu.mem_low || slot+4 > cpu.mem_limit || slot+4 > 0x100000000ull) break;
+            uint32_t origin = 0;
+            if (cpu.mem_base) {
+                // The interpreter test maps the runtime inside a bounded image.
+                std::memcpy(&origin,reinterpret_cast<const void*>(cpu.mem_base+slot),sizeof origin);
+            } else if (!read_assert_origin(static_cast<uint32_t>(slot),origin)) break;
+            for (const auto& dll : dlls) {
+                if (!origin || origin < dll.base || origin - dll.base >= dll.size) continue;
+                const auto& name = dll.name;
+                if (name == "gameui.dll") return E::X86AssertGameUi;
+                if (name == "vgui.dll" || name == "vgui2.dll" || name == "vguimatsurface.dll") return E::X86AssertVgui;
+                if (name == "sdl2.dll" || name == "inputsystem.dll") return E::X86AssertInput;
+                if (name == "hw.dll" || name == "sw.dll" || name == "engine.dll" || name == "client.dll")
+                    return E::X86AssertEngine;
+                if (name == "filesystem_stdio.dll") return E::X86AssertFiles;
+                break;
+            }
+            break;
+        }
+        return E::X86CrtAssert;
+    }
+
+    static bool read_assert_origin(uint32_t address,uint32_t& origin)
+    {
+        __try {
+            std::memcpy(&origin,reinterpret_cast<const void*>(uintptr_t(address)),sizeof origin);
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
     void observe_crt_debug_pointer(uint32_t pointer)
     {
         if (!pointer || g_x86_sys_dir.empty()) return;
@@ -2771,7 +2810,8 @@ struct Machine {
                 if (!entry.forward.empty() || entry.rva != pointer - dll->base) continue;
                 const auto marker = ghcollect::CrtMarker(entry.name);
                 if (marker == ghcollect::TraceEvent::None) continue;
-                crt_abort_observed.store(marker, std::memory_order_release);
+                crt_abort_observed.store(marker == ghcollect::TraceEvent::X86CrtAssert ?
+                    assertion_source(*dll) : marker, std::memory_order_release);
                 return;
             }
         }
