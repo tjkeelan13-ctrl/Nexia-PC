@@ -145,6 +145,12 @@ When a local Workshop preference is active, the launcher atomically publishes
 inventory first. The pause marker mounts zero Workshop items. Disabled IDs are excluded from enumeration, direct install lookups and download requests. Removing the preference restores
 the original inventory. The full sync inventory and account membership remain independent of this file.
 
+### Named local loadouts
+
+Open a game’s **Workshop → Actions → Workshop loadouts**. **Standard** restores the game’s existing enable and disable choices. **Vanilla** skips Workshop for that launch and stays selected for later launches. To save an exact set, mark add-ons in Workshop with **X**, open loadouts and choose **Save marked items as a loadout**. With no marks, **Save current items** copies the current named set or the enabled items in the local sync inventory. Press **A** on the saved name to select it. A newly subscribed item joins the set only when you enable it. A saved item must still be subscribed and available to Steam before it can be downloaded.
+
+The launcher stores up to 12 named sets per game in one atomically replaced LocalState file. **X** on a named set lets you remove it with confirmation. Removing the selected set restores Standard. Loadout changes are local and work offline with cached items. The packaged Steam add-on uses the selection on sync, and the packaged x64 Workshop bridge uses it for enumeration, direct lookups and downloads. Other Workshop providers may handle their own subscriptions differently.
+
 ## Friends, lobbies, invites, overlay
 
 The in-game overlay belongs to the loader ([../launcher/overlay.md](../launcher/overlay.md)). It gets

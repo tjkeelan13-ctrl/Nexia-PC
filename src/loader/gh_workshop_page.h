@@ -145,7 +145,8 @@ static void LauncherWorkshop(const GhTitle& title)
     std::vector<uint64_t> pending;
     std::wstring status,query;
     ghws::Policy policy;
-    bool policyOK=LuiReadWorkshopPolicy(app,policy);
+    bool vanilla=false;
+    bool policyOK=LuiReadWorkshopPolicy(app,policy,&vanilla);
     if (!policyOK) {status=L"Local Workshop settings could not be read"; bad=true;}
     int confirmChoice=0;
     unsigned picture=0;
@@ -156,11 +157,11 @@ static void LauncherWorkshop(const GhTitle& title)
     ghinput::MenuController nav;
 
     auto save=[&](ghws::Policy changed) {
-        if (!policyOK || changed.disabled.size()>ghws::MaxItems ||
-            !ghrepo::WriteFileAtomic(LuiWorkshopPolicyPath(app),ghws::Serialize(changed))) {
+        if (!policyOK || !LuiSaveWorkshopPolicy(app,changed)) {
             status=L"Could not save local Workshop settings"; bad=true; return;
         }
-        policy=std::move(changed); bad=false;
+        policyOK=LuiReadWorkshopPolicy(app,policy,&vanilla); bad=!policyOK;
+        if (!policyOK) { status=L"Could not read local Workshop settings"; return; }
         status=policy.paused?L"All Workshop items disabled for this game":L"Launch preferences saved";
     };
     auto request=[&](std::vector<uint64_t> ids,bool to) {
@@ -216,8 +217,9 @@ static void LauncherWorkshop(const GhTitle& title)
         }
     };
 
+    enum Action { LoadoutMenu, Pause, SubSelected, UnsubSelected, SubShown, UnsubAll, MarkAll, Clear, Sync, Refresh };
     auto labels=[&] {return std::vector<std::wstring>{
-        policy.paused?L"Resume Workshop on launch":L"Disable all Workshop items on launch",
+        L"Workshop loadouts", vanilla?L"Restore standard Workshop settings":policy.paused?L"Resume Workshop on launch":L"Disable all Workshop items on launch",
         L"Subscribe selected",L"Unsubscribe selected",L"Subscribe all shown",L"Unsubscribe all for "+tname,
         L"Select all shown",L"Clear selection",L"Sync enabled items now",L"Refresh this tab"};};
     auto activate=[&] {
@@ -225,21 +227,26 @@ static void LauncherWorkshop(const GhTitle& title)
         menu=false;
         std::vector<uint64_t> ids;
         switch (action) {
-        case 0: {auto changed=policy; changed.paused=!changed.paused;save(std::move(changed));break;}
-        case 1: case 2:
-            ids.assign(selected.begin(),selected.end());request(std::move(ids),action==1);break;
-        case 3:
+        case Pause: {auto changed=policy; changed.paused=!changed.paused;save(std::move(changed));break;}
+        case SubSelected: case UnsubSelected:
+            ids.assign(selected.begin(),selected.end());request(std::move(ids),action==SubSelected);break;
+        case SubShown:
             for (const auto& i:items) if (!(i.flags&GH_WS_SUBSCRIBED)) ids.push_back(i.id);
             request(std::move(ids),true);break;
-        case 4:
+        case UnsubAll:
             if (job) {status=L"Wait for the current Steam request";break;}
             job=std::make_shared<Job>();job->task=Task::Snapshot;Run(job,api,app,0);break;
-        case 5:
+        case MarkAll:
             for (const auto& i:items) if (selected.size()<ghws::MaxItems) selected.insert(i.id);
             break;
-        case 6: selected.clear();break;
-        case 7: sync();break;
-        case 8: if (!job) {tabs[tab]=Tab{};status.clear();bad=false;} else status=L"Wait for the current Steam request";break;
+        case Clear: selected.clear();break;
+        case Sync: sync();break;
+        case LoadoutMenu:
+            LuiWorkshopLoadoutPicker(app,selected);
+            policyOK=LuiReadWorkshopPolicy(app,policy,&vanilla);
+            status=policyOK?L"Launch preferences refreshed":L"Could not read local Workshop settings";
+            bad=!policyOK;nav.Reset();break;
+        case Refresh: if (!job) {tabs[tab]=Tab{};status.clear();bad=false;} else status=L"Wait for the current Steam request";break;
         }
     };
 
@@ -263,7 +270,7 @@ static void LauncherWorkshop(const GhTitle& title)
             auto bmp=gallery.Show(it->pictures.empty()?std::string{}:it->pictures[picture]);
             GhUiWorkshopDetail({it->title.c_str(),state.c_str(),it->description.empty()?L"No description provided":it->description.c_str(),
                 gallery.Loading()?L"Loading artwork…":L"Artwork unavailable",bmp,(unsigned)it->pictures.size(),picture,
-                bool(it->flags&GH_WS_SUBSCRIBED),!policy.disabled.count(it->id)},scroll);
+                bool(it->flags&GH_WS_SUBSCRIBED),policy.Includes(it->id)},scroll);
         } else {
             GhUiListVM vm;
             vm.chrome.title.setElided((L"Workshop  ·  "+tname).c_str());
@@ -351,14 +358,15 @@ static void LauncherWorkshop(const GhTitle& title)
             if (pressed&XINPUT_GAMEPAD_A) {
                 chosen = LuiChooseAction(it->title.c_str(), {
                     {LuiMenuAction::Subscription, (it->flags&GH_WS_SUBSCRIBED) ? L"Unsubscribe" : L"Subscribe"},
-                    {LuiMenuAction::Mount, policy.disabled.count(it->id) ? L"Enable on launch" : L"Disable on launch"}
+                    {LuiMenuAction::Mount, policy.Includes(it->id) ? L"Disable on launch" : L"Enable on launch"}
                 });
                 nav.Reset();
             }
             if (chosen == LuiMenuAction::Subscription) request({it->id},!(it->flags&GH_WS_SUBSCRIBED));
             if (chosen == LuiMenuAction::Mount || (pressed&XINPUT_GAMEPAD_X)) {
+                if (vanilla) { status=L"Choose Standard or a named loadout in Workshop actions to edit items"; continue; }
                 auto changed=policy;
-                if (!changed.disabled.erase(it->id)) changed.disabled.insert(it->id);
+                changed.Toggle(it->id);
                 save(std::move(changed));
             }
         } else if (menu) {
@@ -383,7 +391,7 @@ static void LauncherWorkshop(const GhTitle& title)
                 t.sel=std::clamp(t.sel+step,0,last);
             }
             it=t.sel>=0 && t.sel<(int)t.items.size()?&t.items[t.sel]:nullptr;
-            if (pressed&XINPUT_GAMEPAD_START) {action=0;menu=true;}
+            if (pressed&XINPUT_GAMEPAD_START) {action=LoadoutMenu;menu=true;}
             if ((pressed&XINPUT_GAMEPAD_A) && it) {picture=0;scroll=0;detail=true;}
             if ((pressed&XINPUT_GAMEPAD_X) && it) {
                 if (!selected.erase(it->id) && selected.size()<ghws::MaxItems) selected.insert(it->id);

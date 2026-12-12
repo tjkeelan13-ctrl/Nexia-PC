@@ -1,4 +1,4 @@
-#include "gh_workshop.h"
+#include "gh_workshop_loadouts.h"
 #include <cassert>
 #include <cstdio>
 
@@ -62,5 +62,47 @@ int main() {
     assert(!PrepareBatch(batch));
     batch.clear(); assert(!PrepareBatch(batch));
     batch.resize(MaxItems+1,1); assert(!PrepareBatch(batch));
-    puts("Workshop policy round trips, mount filters, gallery, snapshots and batch selection passed");
+    Loadouts sets;
+    assert(sets.Create("Multiplayer",{2,42}) && sets.Create("Sandbox",{1}));
+    for (auto name : {"SANDBOX","vanilla","Standard","","..","A/B","bad\nname"," spaced", "-"})
+        assert(!sets.Create(name,{}));
+    assert(!sets.Create("With zero",{0}));
+    assert(!sets.Apply(active) && !active.only);
+    sets.active="Multiplayer";
+    Loadouts restored;
+    assert(ParseLoadouts(EncodeLoadouts(sets),restored));
+    Policy first;
+    assert(restored.Apply(first));
+    assert(first.Mount(2) && first.Mount(42) && !first.Mount(1) && !first.Mount(99));
+    assert(ActiveInventory(rows,first)=="#only\n#allowed\t2\n#allowed\t42\n"+rows.substr(rows.find('\n')+1));
+    first.Toggle(2); first.Toggle(3);
+    assert(!first.Mount(2) && first.Mount(3));
+    restored.active = "Sandbox";
+    assert(restored.Apply(first) && first.Mount(1) && !first.Mount(2));
+    restored.sets[1].paused = true;
+    assert(restored.Apply(first) && first.Includes(1) && !first.Mount(1) && ActiveInventory(rows,first)=="#paused\n");
+    restored.active = Vanilla;
+    assert(restored.Apply(first) && first.paused && first.only && first.only->empty());
+    restored.active.clear();
+    assert(!restored.Apply(changed) && changed.paused && changed.disabled.count(1)); // standard choices survive switching
+    const std::string header="nexia.workshop-loadouts/1\n";
+    for (const auto* bad : {"","Unlisted\n","-\nX\tactive\t0\n", "-\nX\tactive\t1\t1\n",
+                            "-\nX\tactive\t01\n", "-\nA\tpaused\nA\tactive\n","-\nfoo\tactive\t1",
+                            "-\n../file\tactive\n","-\nX\tbroken\n","-\nX\tactive\t\n","-\nA\tactive\t18446744073709551616\n"}) {
+        auto saved = EncodeLoadouts(restored);
+        assert(!ParseLoadouts(header+bad,restored) && EncodeLoadouts(restored)==saved);
+    }
+    std::set<uint64_t> installed;
+    assert(SnapshotInstalled(rows,active,installed) && (installed==std::set<uint64_t>{1,2}));
+    active.disabled.insert(1);
+    assert(SnapshotInstalled(rows,active,installed) && (installed==std::set<uint64_t>{2}));
+    assert(!SnapshotInstalled("2\tbad\n",active,installed) && (installed==std::set<uint64_t>{2}));
+    Loadouts max;
+    for (size_t i=0; i<MaxLoadouts; ++i) assert(max.Create("Set "+std::to_string(i),{}));
+    assert(!max.Create("overflow",{}));
+    std::string tooMany=header+"-\nSet\tactive";
+    for (size_t i=1; i<=MaxItems+1; ++i) tooMany+='\t'+std::to_string(i);
+    assert(!ParseLoadouts(tooMany+'\n',sets));
+    assert(!ParseLoadouts(std::string(MaxLoadoutBytes+1,'0'),sets));
+    puts("Workshop policies, exact loadouts, mount filters, gallery, snapshots and batch selection passed");
 }

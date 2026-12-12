@@ -25,6 +25,7 @@
 #include "../../../src/loader/gh_product_name.h"
 #include "cm_downloader.h"               // namespace ghdl (WinHTTP + Winsock + BCrypt + zlib)
 #include "cm_transfer_metrics.h"
+#include "../../../src/loader/gh_workshop_loadouts.h"
 #include "cm_workshop.h"                 // ghdl::Workshop* (PublishedFile.* over the same CM session)
 extern "C" {
 #include "qrcodegen.h"
@@ -680,7 +681,9 @@ static int WorkshopSync(uint32_t app)
     }
     ghws::Policy policy;
     const auto local = g_ls + L"NexiaWorkshop_" + std::to_wstring(app) + L".cfg";
-    if (GetFileAttributesW(local.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    ghws::Loadouts sets;
+    if (!ghws::ReadLoadouts(g_ls,app,sets)) { Scrub(c.token); return -4; }
+    if (!sets.Apply(policy) && GetFileAttributesW(local.c_str()) != INVALID_FILE_ATTRIBUTES) {
         std::string data;
         if (!ReadFileBytes(local,data,128*1024) || !ghws::ParsePolicy(data,policy)) { Scrub(c.token); return -4; }
     }

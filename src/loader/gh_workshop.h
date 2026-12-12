@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cstdint>
 #include <set>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -14,7 +15,13 @@ constexpr size_t MaxPictures = 9;
 struct Policy {
     bool paused = false;
     std::set<uint64_t> disabled;
-    bool Mount(uint64_t id) const { return !paused && !disabled.count(id); }
+    std::optional<std::set<uint64_t>> only;
+    bool Includes(uint64_t id) const { return only ? only->count(id) != 0 : disabled.count(id) == 0; }
+    bool Mount(uint64_t id) const { return !paused && Includes(id); }
+    void Toggle(uint64_t id) {
+        auto& ids = only ? *only : disabled;
+        if (!ids.erase(id)) ids.insert(id);
+    }
 };
 inline bool Id(std::string_view s, uint64_t& value) {
     if (s.empty() || s.front()=='0') return false;
@@ -60,7 +67,10 @@ inline std::string MountList(std::string_view state, const Policy& policy) {
 inline std::string ActiveInventory(std::string_view state,const Policy& policy) {
     if (policy.paused) return "#paused\n";
     std::string out;
-    for (auto id:policy.disabled) out+="#disabled\t"+std::to_string(id)+'\n';
+    if (policy.only) {
+        out = "#only\n";
+        for (auto id : *policy.only) out += "#allowed\t" + std::to_string(id) + '\n';
+    } else for (auto id:policy.disabled) out+="#disabled\t"+std::to_string(id)+'\n';
     return out+MountList(state,policy);
 }
 // Account pagination is a snapshot. A failed or moving snapshot must never

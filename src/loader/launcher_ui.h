@@ -51,7 +51,7 @@
 // pages are ported one at a time.
 #include "gh_theme.h"
 #include "gh_dashboard_sound_win.h"
-#include "gh_workshop.h"
+#include "gh_workshop_loadouts.h"
 #include "gh_ui.h"
 #include "gh_ui_guide.h"
 // What Greenhouse is known to do with a title (greenhouse.compat/1). One reviewed
@@ -2368,8 +2368,13 @@ static std::wstring LuiWorkshopPolicyPath(uint32_t app)
 {
     return std::wstring(kLocalState) + L"NexiaWorkshop_" + std::to_wstring(app) + L".cfg";
 }
-static bool LuiReadWorkshopPolicy(uint32_t app, ghws::Policy& out)
+static bool LuiReadWorkshopPolicy(uint32_t app, ghws::Policy& out, bool* vanilla = nullptr)
 {
+    ghws::Loadouts sets;
+    if (!ghws::ReadLoadouts(kLocalState,app,sets)) return false;
+    if (vanilla) *vanilla = sets.active == ghws::Vanilla;
+    if (sets.Apply(out)) return true;
+    out = {};
     const auto path = LuiWorkshopPolicyPath(app);
     if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return GetLastError() == ERROR_FILE_NOT_FOUND;
     std::vector<uint8_t> data;
@@ -2405,7 +2410,7 @@ static bool LuiWorkshopSync(const LauncherItem& it)
     const auto active = stem + L"active_" + suffix;
     auto publish = [&] {
         if (policy.paused) return ghrepo::WriteFileAtomic(active,ghws::ActiveInventory({},policy));
-        if (policy.disabled.empty()) return DeleteFileW(active.c_str()) || GetLastError()==ERROR_FILE_NOT_FOUND;
+        if (!policy.only && policy.disabled.empty()) return DeleteFileW(active.c_str()) || GetLastError()==ERROR_FILE_NOT_FOUND;
         const auto state = stem + suffix;
         std::vector<uint8_t> bytes;
         if (!ghrepo::ReadFileAll(state,bytes,16u<<20)) {
@@ -4134,6 +4139,7 @@ static LuiMenuAction LuiChooseAction(const wchar_t* title, std::vector<LuiAction
     }
 }
 
+#include "gh_workshop_loadout_page.h"
 #include "gh_workshop_page.h"
 
 static void LauncherMods(const GhTitle& title)

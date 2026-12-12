@@ -2142,7 +2142,7 @@ static int        g_ws_n = -1;              // -1 = no state file: forward every
 static FILETIME   g_ws_mtime = {};
 static uint32_t   g_ws_app = 0;
 static bool       g_ws_filtered = false;
-static bool       g_ws_paused = false;
+static bool       g_ws_paused = false, g_ws_only = false;
 static int        g_ws_blocked_start = 0, g_ws_capacity = 0;
 static SRWLOCK    g_ws_lk = SRWLOCK_INIT;
 static void gh_ws_load() {
@@ -2177,15 +2177,16 @@ static void gh_ws_load() {
     for (DWORD i = 0; i < rd; ++i) lines += buf[i] == '\n';
     GhWsEntry* v = (GhWsEntry*)calloc((size_t)lines, sizeof(GhWsEntry));
     int n = 0, blockedStart = lines;
-    bool paused = false;
+    bool paused = false, only = false;
     for (char* line = buf; v && line && *line; ) {
         char* nl = strchr(line, '\n');
         if (nl) *nl = 0;
         char* f[6] = {}; int k = 0;
         for (char* c = line; k < 6; ) { f[k++] = c; char* t = strchr(c, '\t'); if (!t) break; *t = 0; c = t + 1; }
         if (filtered && k == 1 && !strcmp(f[0], "#paused")) paused = true;
-        else if (filtered && k == 2 && !strcmp(f[0], "#disabled")) {
-            // Keep blocked IDs at the end, outside the enumerated install rows.
+        else if (filtered && k == 1 && !strcmp(f[0], "#only")) only = true;
+        else if (filtered && k == 2 && !strcmp(f[0], only ? "#allowed" : "#disabled")) {
+            // The sorted filter IDs stay outside the enumerated install rows.
             v[--blockedStart].id = _strtoui64(f[1], nullptr, 10);
         } else if (k >= 5 && f[0][0]) {
             GhWsEntry& e = v[n];
@@ -2201,6 +2202,7 @@ static void gh_ws_load() {
     free(buf);
     AcquireSRWLockExclusive(&g_ws_lk);
     g_ws_paused = filtered && (paused || !v);
+    g_ws_only = filtered && only;
     g_ws_capacity = v ? lines : 0;
     g_ws_blocked_start = v ? blockedStart : 0;
     free(g_ws); g_ws = v; g_ws_n = v ? n : (filtered ? 0 : -1); g_ws_mtime = fa.ftLastWriteTime; g_ws_app = app; g_ws_filtered = filtered;
@@ -2231,7 +2233,8 @@ static bool gh_ws_excluded(PublishedFileId_t id) {
             if (g_ws[mid].id > id) lo = mid + 1;
             else hi = mid;
         }
-        excluded = lo < g_ws_capacity && g_ws[lo].id == id;
+        const bool listed = lo < g_ws_capacity && g_ws[lo].id == id;
+        excluded = g_ws_only ? !listed : listed;
     }
     ReleaseSRWLockShared(&g_ws_lk);
     return excluded;
