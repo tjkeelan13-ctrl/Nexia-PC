@@ -38579,6 +38579,15 @@ static WORD GhWgiButtonsToXi(uint32_t bb)
 
 #include "gh_pad_poll.h"
 
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+#include "gh_console_notice.h"
+static ghconsole::Notices g_consoleNotices;
+static std::wstring GhConsoleNoticeText()
+{
+    return ghconsole::Message(g_consoleNotices.Current(GetTickCount64()));
+}
+#endif
+
 // Always dispatch through the controller in the current collection. WGI can
 // expose the same physical controller as a new COM object after a power cycle.
 static GhWgiPadReading GhReadLiveWgiPad(const WGI::Gamepad& pad)
@@ -38607,7 +38616,13 @@ static void GhPadPollWgi([[maybe_unused]] bool background = false)
         winrt::Windows::Foundation::Collections::IVectorView<WGI::Gamepad> pads{nullptr};
         const auto result = ghinput::PollCurrentPad(g, [&] {
             pads = WGI::Gamepad::Gamepads();
-            return pads.Size();
+            const auto count = pads.Size();
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+            static uint32_t previous = 0;
+            if (count > previous) g_consoleNotices.Post(ghconsole::Event::Connected,now);
+            previous = count;
+#endif
+            return count;
         }, [&](unsigned i) {
             const auto pad = pads.GetAt(i);
             const auto r = GhReadLiveWgiPad(pad);

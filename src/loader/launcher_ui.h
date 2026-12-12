@@ -1295,6 +1295,26 @@ static void LuiDrawMenu(const std::vector<LauncherItem>& items, int sel, const s
 static void LuiPresent()
 {
     if (!g_gfx.ready) return;
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+    const auto event = g_consoleNotices.Current(GetTickCount64());
+    if (event != ghconsole::Event::None && g_ghUi.dc && g_ghUi.dw) {
+        using namespace ghmetro;
+        const float unit = Frame().unit;
+        const auto safe = GhUiSafe();
+        const float fs = unit*g_ghUi.textScale;
+        const auto box = D2D1::RectF((std::max)(safe.left,safe.right-464.f*fs),safe.top,
+                                      safe.right,safe.top+62.f*fs);
+        g_ghUi.dc->BeginDraw();
+        PrepareType(fs);
+        Fill(box,Color(GH_ROLE_PANEL));
+        Stroke(box,Color(GH_ROLE_ACCENT),2.f*unit);
+        auto copy = GhUiInset(box,14.f*fs,0);
+        const auto check = GhUiCutLeft(copy,42.f*fs);
+        Text(L"✓",Type::Brand,check,Color(GH_ROLE_ACCENT));
+        Text(ghconsole::Message(event),Type::Hint,copy,Color(GH_ROLE_TEXT));
+        g_ghUi.dc->EndDraw();
+    }
+#endif
     ID3D11Resource* cur[] = { g_gfx.wrapped[g_gfx.cur].get() };
     g_gfx.d11ctx->CopyResource(cur[0], g_lui.uiTex.get());
     g_gfx.on12->ReleaseWrappedResources(cur, 1);
@@ -1390,6 +1410,9 @@ static bool LuiSteamLoginStalled()
 static bool LuiWaitForTransferMetadata(std::unique_lock<std::timed_mutex>& lease,
     const wchar_t* status = L"Steam is preparing download files. Your game will start shortly.   B  Back");
 static thread_local std::unique_lock<std::timed_mutex>* g_luiWorkerMetadata = nullptr;
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+static thread_local ghconsole::Pacer g_luiWorkerPacer;
+#endif
 
 static ghdownload::ProgressFrame LuiDisplayTransfer(const std::shared_ptr<LuiTransferJob>& job, uint64_t now)
 {
@@ -2142,6 +2165,13 @@ static void LuiAddonProgressFiles(const wchar_t* phase, int percent, int fdone, 
             p.fdone = fdone; p.ftot = ftot; p.bytes = bytes;
             LuiDlRateTick(p);
         });
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+        if (g_luiWorkerMetadata && !g_luiWorkerMetadata->owns_lock() && percent < 100 &&
+            !g_luiWorkerTransfer->stop.load()) {
+            const unsigned delay = g_luiWorkerPacer.Delay(bytes,GhQuickFramePressure());
+            if (delay) Sleep(delay);
+        }
+#endif
         return;
     }
     if (!LuiAddonUiLive("progressFiles")) return;
@@ -2297,6 +2327,10 @@ template <int K> static bool LuiAddonAcquire(const LauncherItem& it, int mode)
     g_luiAddonAcqTid = GetCurrentThreadId();
     g_luiAddonAcquiring = true;
     const bool ok = LuiAcquireGame(transfer, r, m);
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+    if (ok && !(cancels && g_luiAddonCancel)) g_consoleNotices.Post(mode == kAcqVerify ?
+        ghconsole::Event::Repaired : ghconsole::Event::Downloaded, GetTickCount64());
+#endif
     if (!ok && !(cancels && g_luiAddonCancel))
         GhRecordDiagnostic(ghdiag::InstallFailure(g_dlProg.phase));
     if (g_dlProg.fastSteamAcquire) {
@@ -2915,6 +2949,10 @@ static LuiStartDl LuiStartTransfer(LauncherItem it, LuiAcquireMode mode, const s
             try { awake = Request(); awake.RequestActive(); } catch (...) { awake = nullptr; }
             auto row = LuiItemToAddonRow(it);
             const bool ok = LuiAcquireGame(*api, row, mode == kAcqVerify ? GH_ACQ_VERIFY : mode == kAcqResume ? GH_ACQ_RESUME : GH_ACQ_NEW);
+#if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
+            if (ok && !job.stop.load()) g_consoleNotices.Post(mode == kAcqVerify ?
+                ghconsole::Event::Repaired : ghconsole::Event::Downloaded, GetTickCount64());
+#endif
             if (!ok && !job.stop.load())
                 GhRecordDiagnostic(ghdiag::InstallFailure(job.Read().second.phase));
             if (awake) { try { awake.RequestRelease(); } catch (...) {} }
