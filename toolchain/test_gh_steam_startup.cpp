@@ -25,6 +25,14 @@ static void CheckConsoleRecovery() {
     assert(NeedsRecoveryAttention(Result::Unsupported, true, false));
     assert(!NeedsRecoveryAttention(Result::Unsupported, false, false));
     assert(!NeedsRecoveryAttention(Result::Unavailable, true, true));
+    assert(SignInFor(Result::Done, true, false) == SignInRoute::OpenLocal);
+    assert(SignInFor(Result::Done, false, false) == SignInRoute::ScanOrKeep);
+    for (const auto state : {Result::Absent, Result::Unsupported, Result::Unavailable, Result::QrRequired})
+        assert(SignInFor(state, false, false) == SignInRoute::Scan);
+    assert(SignInFor(Result::QrRequired, true, false) == SignInRoute::Scan);
+    assert(SignInFor(Result::Unavailable, true, false) == SignInRoute::OpenLocal);
+    assert(SignInFor(Result::Done, true, true) == SignInRoute::Scan);
+    assert(SignInFor(Result::Done, false, true) == SignInRoute::Scan);
 }
 
 static GhAddonApi makeProvider() {
@@ -39,6 +47,31 @@ static GhAddonApi makeProvider() {
     api.account = [](wchar_t*, uint32_t) -> uint32_t { return 0; };
     api.signOut = [] { return 0; };
     return api;
+}
+
+static void checkReinstallQr() {
+    using namespace ghsteamlib;
+    using ghconsolelogin::SignInRoute;
+    auto api = makeProvider();
+    wchar_t label[128]{};
+    bool kept = false;
+    api.beginLibrarySession = [](wchar_t*, uint32_t, int renew) { return renew ? 0 : 1; };
+    api.renewLibrarySession = [](wchar_t*, uint32_t) { return 0; }; // B
+    assert(!CanKeepRecovered(api));
+    assert(!StartLibrary(api, SignInRoute::ScanOrKeep, label, 128, kept) && !kept);
+    api.account = [](wchar_t* buf, uint32_t) -> uint32_t { buf[0] = L'a'; return 1; };
+    assert(CanKeepRecovered(api));
+    assert(StartLibrary(api, SignInRoute::ScanOrKeep, label, 128, kept) == 1 && kept);
+    assert(StartLibrary(api, SignInRoute::OpenLocal, label, 128, kept) == 1 && !kept);
+    assert(!StartLibrary(api, SignInRoute::Scan, label, 128, kept) && !kept);
+    // Failure is distinct from pressing B. A replacement with an unreadable
+    // cache has already committed a new account and cannot use the old one.
+    api.renewLibrarySession = [](wchar_t* buf, uint32_t) { buf[0] = L'!'; return 0; };
+    assert(!StartLibrary(api, SignInRoute::ScanOrKeep, label, 128, kept) && !kept && label[0] == L'!');
+    api.renewLibrarySession = [](wchar_t*, uint32_t) { return -1; };
+    assert(StartLibrary(api, SignInRoute::ScanOrKeep, label, 128, kept) == -1 && !kept);
+    api.renewLibrarySession = [](wchar_t*, uint32_t) { return 1; };
+    assert(StartLibrary(api, SignInRoute::ScanOrKeep, label, 128, kept) == 1 && !kept);
 }
 
 static void checkSteamPackagesAndPlay() {
@@ -406,6 +439,7 @@ static int pressB(const wchar_t* title, const uint8_t* modules, int size,
 
 int wmain(int argc, wchar_t** argv) {
     CheckConsoleRecovery();
+    checkReinstallQr();
     checkLibraryMembership();
     checkSteamPackagesAndPlay();
     checkProviderSelection();
@@ -484,6 +518,12 @@ int wmain(int argc, wchar_t** argv) {
     frames = 0; // cancel the fresh QR at its first controller frame
     assert(api.renewLibrarySession(label, 128) == 0 && frames == 1);
     assert(api.account(label, 128) && std::wcscmp(label, L"fixture") == 0);
+    bool kept = false;
+    label[0] = 0;
+    frames = 0;
+    assert(ghsteamlib::CanKeepRecovered(api));
+    assert(ghsteamlib::StartLibrary(api, ghconsolelogin::SignInRoute::ScanOrKeep, label, 128, kept) == 1);
+    assert(kept && frames == 1);
     assert(contents(legacy) == "43\tOther account\n");
     app = 0;
     api.enumerate(&app, [](void* p, const GhAddonRow* row) { *static_cast<uint32_t*>(p) = row->app; });
@@ -505,6 +545,7 @@ int wmain(int argc, wchar_t** argv) {
 #else
 int main() {
     CheckConsoleRecovery();
+    checkReinstallQr();
     checkLibraryMembership();
     checkSteamPackagesAndPlay();
     checkProviderSelection();

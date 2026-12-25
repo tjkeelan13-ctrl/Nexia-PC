@@ -1,7 +1,7 @@
 // steam_addon.cpp -- Steam as a Greenhouse add-on (gh_addon_abi.h, docs/steam/README.md).
 //
 // Everything the Launcher used to carry for Steam, outside the loader:
-//   - sign-in: QR device auth over our OWN CM client (ghdl::CmClient: anon logon,
+//   - sign-in: QR device auth over our OWN CM client (ghdl::CmClient: WSS or anonymous TCP,
 //     BeginAuthSessionViaQR, PollAuthSessionStatus with challenge rotation). No
 //     steamclient engine and no Valve binary is involved. The host draws the code;
 //     the module matrix comes from qrcodegen here.
@@ -369,72 +369,131 @@ static bool ScreenFor(DWORD ms, const std::vector<uint8_t>* m, int size, const w
     return false;
 }
 
-// QR device auth over our own CM connection. 1 = signed in (c filled, file written),
-// 0 = skipped / timed out / failed. Rotation is followed in place (qr_poll updates
-// the session and we redraw), so the session survives Steam's ~30 s challenge cycle.
-static int QrSignIn(Cred& out, int timeoutSec)
-{
-    const wchar_t* kHint = L"Scan with the Steam mobile app   ·   B to skip";
-    std::vector<uint8_t> m; int size = 0;
-    const DWORD start = GetTickCount();
-    for (int attempt = 0; attempt < 5; ++attempt) {
-        if (Screen(nullptr, 0, L"Connecting to Steam…", L"B to skip")) { Log("sign-in skipped"); return 0; }
-        ghdl::CmClient c;
-        if (!c.connect_and_secure() || !c.login_anon()) {
-            Log("sign-in: CM connect/anon logon failed (attempt " + std::to_string(attempt + 1) + ")");
-            if (c.s != INVALID_SOCKET) closesocket(c.s);
-            if (ScreenFor(3000, nullptr, 0, L"Can't reach Steam — retrying…", L"B to skip")) return 0;
-            continue;
+// CM connection and WebSocket waits run on the sign-in thread. Keep B live
+// while waiting, and never publish a reply after the player backs out.
+struct QrScreen {
+    inline static thread_local QrScreen* current = nullptr;
+    ghdl::CancelFn previous = ghdl::g_cancelFn;
+    const std::vector<uint8_t>* modules = nullptr;
+    int size = 0;
+    const wchar_t* status = L"Connecting to Steam…";
+    DWORD lastDraw = 0;
+    bool skipped = false;
+    QrScreen() {
+        current = this;
+        ghdl::g_cancelFn = []() -> int { return current->draw(false); };
+    }
+    ~QrScreen() { ghdl::g_cancelFn = previous; current = nullptr; }
+    bool draw(bool force = true) {
+        if (!skipped && (force || GetTickCount() - lastDraw >= 40)) {
+            lastDraw = GetTickCount();
+            skipped = Screen(modules, size, status, modules ?
+                L"Scan with the Steam mobile app   ·   B to skip" : L"B to skip") != 0;
         }
+        return skipped;
+    }
+};
+
+// A cancelled renewal has an empty label. Every failure has an actionable,
+// credential-free label, including when recovery is available on reinstall.
+static bool QrSignIn(Cred& out, wchar_t* label, uint32_t cap, bool renewing = false)
+{
+    const auto fail = [&](const wchar_t* message) {
+        if (label && cap) wcsncpy_s(label, cap, message, _TRUNCATE);
+        return false;
+    };
+    if (label && cap) wcsncpy_s(label, cap, renewing ? L"" : L"Steam sign-in skipped", _TRUNCATE);
+    const DWORD start = GetTickCount();
+    constexpr DWORD timeout = 600000;
+    constexpr int sessions = 5;
+    const wchar_t* error = L"Steam connection failed";
+    QrScreen ui;
+    for (int attempt = 0; attempt < sessions; ++attempt) {
+        if (GetTickCount() - start >= timeout) return fail(L"Steam QR sign-in timed out");
+        ui.modules = nullptr;
+        ui.size = 0;
+        ui.status = attempt ? L"Trying another Steam server…" : L"Connecting to Steam…";
+        if (ui.draw()) return false;
+        ghdl::CmClient c;
+        ghdl::CmConnectionCleanup connection{c};
+        const auto retry = [&](const wchar_t* message, int code) {
+            connection.close();
+            if (ui.skipped) return false;
+            error = message;
+            Log("sign-in: " + std::string(message, message + wcslen(message)) +
+                " result=" + std::to_string(code) + " attempt=" + std::to_string(attempt+1));
+            if (code == 84) error = L"Steam sign-in rate limit reached. Try again later.";
+            const bool again = code != 84 && attempt + 1 < sessions;
+            ui.skipped = ScreenFor(again ? 1300 : 3000, nullptr, 0, error,
+                                   again ? L"Retrying…   ·   B to skip" : L"B to skip");
+            return again && !ui.skipped;
+        };
+        if (!c.connect_and_secure(true, attempt)) {
+            if (retry(c.directoryUnavailable ? L"Steam server list and backup unavailable"
+                                             : L"Could not connect to a Steam server", 0)) continue;
+            break;
+        }
+        if (!c.directQr) {
+            ui.status = L"Opening a Steam session…";
+            if (ui.draw()) return false;
+            if (!ghdl::CmClient::socket_timeouts(c.s, 8000) || !c.login_anon()) {
+                if (retry(L"Steam could not open a sign-in session", c.logonResult)) continue;
+                break;
+            }
+        }
+        ui.status = L"Requesting your Steam QR code…";
+        if (ui.draw()) return false;
         ghdl::CmClient::QrSession qs;
         int32_t er = c.qr_begin(GH_PRODUCT_DEVICE, qs);
-        if (er != 1 || !QrMatrix(qs.url, m, size)) {
-            Log("sign-in: BeginAuthSessionViaQR er=" + std::to_string(er));
-            closesocket(c.s);
-            if (ScreenFor(3000, nullptr, 0, L"Steam refused the sign-in request — retrying…", L"B to skip")) return 0;
-            continue;
+        std::vector<uint8_t> matrix;
+        if (er != 1 || !QrMatrix(qs.url, matrix, ui.size)) {
+            if (retry(er != 1 ? L"Steam QR request failed" : L"Could not draw the Steam QR code", er)) continue;
+            break;
         }
-        Log("sign-in: QR up (url " + std::to_string(qs.url.size()) + " chars, poll every " +
-            std::to_string((int)(qs.interval * 1000)) + " ms)");
+        Log(c.directQr ? "sign-in: QR ready over secure WebSocket" : "sign-in: QR ready over TCP");
+        ui.modules = &matrix;
         bool remoteSeen = false;
-        DWORD nextPoll = GetTickCount() + (DWORD)(qs.interval * 1000);
+        const DWORD pollMs = static_cast<DWORD>(qs.interval * 1000);
+        DWORD nextPoll = GetTickCount() + pollMs;
         for (;;) {
-            const wchar_t* st = remoteSeen ? L"Approve the sign-in on your phone…" : L"Waiting for you to scan…";
-            if (Screen(&m, size, st, kHint)) { Log("sign-in skipped"); closesocket(c.s); return 0; }
-            if (timeoutSec > 0 && GetTickCount() - start > (DWORD)timeoutSec * 1000) {
-                Log("sign-in timed out"); closesocket(c.s); return 0;
-            }
+            ui.status = remoteSeen ? L"Approve the sign-in on your phone…" : L"Waiting for you to scan…";
+            if (ui.draw()) return false;
+            if (GetTickCount() - start >= timeout) return fail(L"Steam QR sign-in timed out");
             if ((int)(GetTickCount() - nextPoll) < 0) { Sleep(30); continue; }
-            bool remote = false, rotated = false; std::string tok, acct;
+            bool remote = false, rotated = false;
+            std::string tok, acct;
             er = c.qr_poll(qs, remote, rotated, tok, acct);
-            nextPoll = GetTickCount() + (DWORD)(qs.interval * 1000);
-            if (er != 1) {                    // challenge expired or the socket dropped: start over
-                Log("sign-in: poll er=" + std::to_string(er) + ", new session");
-                Scrub(tok); closesocket(c.s); break;
+            nextPoll = GetTickCount() + pollMs;
+            if (ui.skipped || er != 1 || GetTickCount() - start >= timeout) {
+                Scrub(tok);
+                if (ui.skipped) return false;
+                if (GetTickCount() - start >= timeout) return fail(L"Steam QR sign-in timed out");
+                break;
             }
-            if (remote && !remoteSeen) { remoteSeen = true; Log("sign-in: code scanned, waiting for approval"); }
-            if (rotated) {
-                if (QrMatrix(qs.url, m, size)) Log("sign-in: challenge rotated, code redrawn");
-            }
+            remoteSeen = remoteSeen || remote;
             if (!tok.empty()) {
+                if (ui.draw()) { Scrub(tok); return false; }
                 out.sid = JwtSubject(tok);
                 out.account = acct;
                 out.token.swap(tok);
                 Scrub(tok);
-                closesocket(c.s);
                 if (!out.sid || out.account.empty()) {
-                    Log("sign-in: approved but the reply had no account/SteamID; not saved");
-                    Scrub(out.token); return 0;
+                    Scrub(out.token);
+                    return fail(L"Steam returned an incomplete sign-in. Try a new QR code.");
                 }
-                if (!CredWrite(out)) { Log("sign-in: approved but gh_cred.txt could not be written"); Scrub(out.token); return 0; }
+                if (!CredWrite(out)) {
+                    Scrub(out.token);
+                    return fail(L"Could not save Steam sign-in. Check available storage.");
+                }
                 Log("sign-in approved and saved");
                 ScreenFor(900, nullptr, 0, L"Signed in ✓", L"");
-                return 1;
+                return true;
             }
+            if (rotated && !QrMatrix(qs.url, matrix, ui.size)) { er = -2; break; }
         }
+        if (!retry(L"Steam QR session expired or disconnected", er)) break;
     }
-    Log("sign-in: gave up after 5 sessions");
-    return 0;
+    return ui.skipped ? false : fail(error);
 }
 
 static int UseLocalLibrary(Cred& c, wchar_t* label, uint32_t cap)
@@ -456,10 +515,7 @@ static int BeginLibrarySession(wchar_t* label, uint32_t cap, int renew)
     OwnedReplace({});
     Cred c;
     if (renew || !CredRead(c)) {
-        if (!QrSignIn(c, 600)) {
-            if (label && cap) wcsncpy_s(label, cap, L"Steam sign-in skipped", _TRUNCATE);
-            return 0;
-        }
+        if (!QrSignIn(c, label, cap)) return 0;
     }
     return UseLocalLibrary(c, label, cap);
 }
@@ -469,7 +525,7 @@ static int BeginLibrarySession(wchar_t* label, uint32_t cap, int renew)
 static int RenewLibrarySession(wchar_t* label, uint32_t cap)
 {
     Cred c;
-    if (!QrSignIn(c, 600)) return 0;
+    if (!QrSignIn(c, label, cap, true)) return 0;
     return UseLocalLibrary(c, label, cap) ? 1 : -1;
 }
 
@@ -490,7 +546,7 @@ static int SignIn(wchar_t* label, uint32_t cap)
     const bool usedSavedLogin = CredRead(c);
     if (!usedSavedLogin) {
         Log("no saved sign-in: QR");
-        if (!QrSignIn(c, /*timeoutSec=*/600)) { setLabel(L"not signed in · skipped"); return 0; }
+        if (!QrSignIn(c, label, cap)) return 0;
     } else {
         Log("using saved sign-in");
     }
@@ -501,7 +557,7 @@ static int SignIn(wchar_t* label, uint32_t cap)
         Log("saved sign-in refused by Steam: QR");
         Scrub(c.token);
         Cred fresh;
-        if (!QrSignIn(fresh, /*timeoutSec=*/600)) { setLabel(L"not signed in · sign-in expired"); return 0; }
+        if (!QrSignIn(fresh, label, cap)) return 0;
         c = fresh;
         Scrub(fresh.token);
         OwnedLoad(c.sid);
@@ -712,6 +768,7 @@ static int WorkshopQuery(uint32_t app, uint32_t sort, uint32_t page, const wchar
     uint32_t tot = 0;
     int rc = -1;
     ghdl::CmClient cm;
+    ghdl::CmConnectionCleanup connection{cm};
     if (cm.connect_and_secure() && cm.login_token(c.sid,c.token,c.account)) {
         if (sort == GH_WS_SORT_SUBSCRIBED) {
             rc = ghdl::ws_user_page(cm,c.sid,app,page ? page : 1,20,false,true,items,tot) ? 0 : -3;
@@ -725,7 +782,7 @@ static int WorkshopQuery(uint32_t app, uint32_t sort, uint32_t page, const wchar
             }
         }
     }
-    if (cm.s != INVALID_SOCKET) closesocket(cm.s);
+    connection.close();
     Scrub(c.token);
     if (rc) { Log("workshop query app=" + std::to_string(app) + " sort=" + std::to_string(sort) + " rc=" + std::to_string(rc)); return rc; }
     const auto st = ghdl::ws_state_read(WsStatePath(app));
@@ -769,11 +826,12 @@ static int WorkshopSubscriptions(uint32_t app, void* ctx, void (*emit)(void*,uin
     Cred cred;
     if (!CredRead(cred)) return -10;
     ghdl::CmClient cm;
+    ghdl::CmConnectionCleanup connection{cm};
     std::vector<ghdl::WsItem> items;
     const bool ok = cm.connect_and_secure() && cm.login_token(cred.sid,cred.token,cred.account) &&
                     ghdl::ws_subscribed(cm,cred.sid,app,items,true);
     Scrub(cred.token);
-    if (cm.s != INVALID_SOCKET) closesocket(cm.s);
+    connection.close();
     if (!ok) return -3;
     for (const auto& it : items) emit(ctx,it.id);
     return 0;
@@ -786,6 +844,7 @@ static int WorkshopBatch(uint32_t app, const uint64_t* ids, uint32_t count, int 
     Cred cred;
     if (!CredRead(cred)) return -10;
     ghdl::CmClient cm;
+    ghdl::CmConnectionCleanup connection{cm};
     const bool ok = cm.connect_and_secure() && cm.login_token(cred.sid,cred.token,cred.account);
     Scrub(cred.token);
     int rc = ok ? 0 : -3;
@@ -794,7 +853,7 @@ static int WorkshopBatch(uint32_t app, const uint64_t* ids, uint32_t count, int 
         result(ctx,ids[n], er == 1 ? 0 : -3);
         if (!er) { rc=-3; break; } // connection lost; leave remaining subscriptions untouched
     }
-    if (cm.s != INVALID_SOCKET) closesocket(cm.s);
+    connection.close();
     return rc;
 }
 

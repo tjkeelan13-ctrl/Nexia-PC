@@ -34,7 +34,8 @@
 #include <memory>
 #include <unordered_map>
 #include "cm_cdn_transport.h"
-#include "cm_directory.h"
+#include "cm_routes.h"
+#include "cm_websocket.h"
 #include "cm_chunk_pipeline.h"
 #include "cm_transfer_metrics.h"
 #include "cm_saved_login.h"
@@ -133,6 +134,7 @@ static const uint32_t PROTO_MASK = 0x80000000u;
 enum : uint32_t {
     EMsg_Multi=1, EMsg_ServiceMethodResponse=147, EMsg_ServiceMethodCallFromClient=151,
     EMsg_ChannelEncryptRequest=1303, EMsg_ChannelEncryptResponse=1304, EMsg_ChannelEncryptResult=1305,
+    EMsg_ClientHello=9805, EMsg_ServiceMethodCallFromClientNonAuthed=9804,
     EMsg_ClientLogOnResponse=751, EMsg_ClientLogon=5514,
     EMsg_ClientGetDepotDecryptionKey=5438, EMsg_ClientGetDepotDecryptionKeyResponse=5439,
     EMsg_ClientLicenseList=780,
@@ -542,16 +544,20 @@ inline void parse_app_depots_vdf(const Bytes& vdf,const std::string& branch,std:
 inline bool (*g_rejectSavedLogin)(uint64_t, const std::string&, const std::string&) = nullptr;
 
 struct CmClient {
+    static constexpr uint32_t Protocol = 65581;
+    std::unique_ptr<CmWebSocket> ws;
+    bool directQr = false;
+    bool directoryUnavailable = false;
     SOCKET s=INVALID_SOCKET; uint8_t key[32]={0},hmac[16]={0}; bool secured=false;
     uint64_t steamid=ANON_STEAMID; int32_t sessionid=0; uint64_t jobid=1;
     int32_t logonResult = 0;  // No CM response until ClientLogOnResponse arrives.
     bool rejectedCurrentLogin = false;
     bool authenticatedChannel = false;
     std::vector<uint32_t> licenses; bool want_licenses=false;   // captured during token logon
-    bool recv_message(Bytes& out){ uint8_t hd[8]; if(!recv_all(s,hd,8))return false; uint32_t len; memcpy(&len,hd,4); if(memcmp(hd+4,"VT01",4))return false; out.resize(len); return len?recv_all(s,out.data(),len):true; }
+    bool recv_message(Bytes& out){ uint8_t hd[8]; if(!recv_all(s,hd,8))return false; uint32_t len; memcpy(&len,hd,4); if(memcmp(hd+4,"VT01",4) || len > (16u << 20))return false; out.resize(len); return len?recv_all(s,out.data(),len):true; }
     bool send_message(const Bytes& m){ uint8_t pre[8]; uint32_t len=(uint32_t)m.size(); memcpy(pre,&len,4); memcpy(pre+4,"VT01",4); return send_all(s,pre,8)&&send_all(s,m.data(),m.size()); }
-    bool send_enc(const Bytes& p){ if(!secured)return send_message(p); Bytes e; if(!sym_encrypt_hmac(key,hmac,p,e))return false; return send_message(e); }
-    bool recv_dec(Bytes& p){ Bytes r; if(!recv_message(r))return false; if(!secured){p=std::move(r);return true;} return authenticatedChannel ? sym_decrypt_hmac(key,hmac,r,p) : sym_decrypt(key,r,p); }
+    bool send_enc(const Bytes& p){ if(ws)return ws->send(p); if(!secured)return send_message(p); Bytes e; if(!sym_encrypt_hmac(key,hmac,p,e))return false; return send_message(e); }
+    bool recv_dec(Bytes& p){ if(ws)return ws->receive(p); Bytes r; if(!recv_message(r))return false; if(!secured){p=std::move(r);return true;} return authenticatedChannel ? sym_decrypt_hmac(key,hmac,r,p) : sym_decrypt(key,r,p); }
     Bytes header(uint64_t jid=0xFFFFFFFFFFFFFFFFull,const std::string& method=""){
         // jobid_source is field 10 in this build (confirmed: content-service um() works with 10,
         // dies with 11). The response echoes it back as jobid_target in field 11.
@@ -559,49 +565,61 @@ struct CmClient {
         if(jid!=0xFFFFFFFFFFFFFFFFull)pb_fix64(h,10,jid); if(!method.empty())pb_str(h,12,method); return h; }
     // er (optional) receives the response's EResult.
     bool um(const std::string& method,const Bytes& body,Bytes& respbody,int32_t* er=nullptr,bool exactJob=false){
-        uint64_t myjid=jobid;
-        Bytes f=build_proto_frame(EMsg_ServiceMethodCallFromClient,header(jobid++,method),body); if(!send_enc(f))return false;
+        const uint64_t myjid=jobid++;
+        Bytes h;
+        if (directQr) {
+            // The pre-login Authentication service uses a zero session and a
+            // target job name. Never send account or game calls on this route.
+            if (method!="Authentication.BeginAuthSessionViaQR#1" &&
+                method!="Authentication.PollAuthSessionStatus#1") return false;
+            pb_fix64(h,1,0); pb_u32(h,2,0); pb_fix64(h,10,myjid); pb_str(h,12,method); pb_u32(h,32,1);
+        } else h=header(myjid,method);
+        const auto call = directQr ? EMsg_ServiceMethodCallFromClientNonAuthed : EMsg_ServiceMethodCallFromClient;
+        if(!send_enc(build_proto_frame(call,h,body)))return false;
         // Read past the post-login flood (hundreds of EMsg 766 persona-state updates for the
         // account's friends) until OUR response arrives (jobid_target echoes our jobid_source).
         // Time-bounded rather than message-count-bounded: a big friends list otherwise buries
         // the ServiceMethodResponse past any fixed count.
         bool have=false; SteamMsg best; DWORD start=GetTickCount(); int reads=0;
-        while(!have && GetTickCount()-start<30000){ Bytes raw; if(!recv_dec(raw)){ ghlog("um recv-fail wsa="+std::to_string(WSAGetLastError())+" reads="+std::to_string(reads)); break; } reads++; std::vector<SteamMsg> q; collect(raw.data(),raw.size(),q);
-            for(auto&m:q){ if(m.emsg==EMsg_ServiceMethodResponse){
-                if(m.jt==myjid || m.js==myjid){ best=m; have=true;
-                    if(m.eresult!=1) ghlog("um "+method+" er="+std::to_string(m.eresult)+(m.errmsg.empty()?"":" "+m.errmsg));
+        while(!have && !cancelled() && GetTickCount()-start<30000){ Bytes raw; if(!recv_dec(raw)){ ghlog("um recv-fail wsa="+std::to_string(WSAGetLastError())+" reads="+std::to_string(reads)); break; } reads++; std::vector<SteamMsg> q; collect(raw.data(),raw.size(),q);
+            for(auto&m:q){ if(directQr && m.emsg==EMsg_ClientLogOnResponse)return false;
+                if(m.emsg==EMsg_ServiceMethodResponse){
+                if(m.js==myjid || (!directQr && m.jt==myjid)){ best=std::move(m); have=true;
+                    if(best.eresult!=1) ghlog("um "+method+" er="+std::to_string(best.eresult));
                     break; }
-                if(best.emsg==0){ best=m; }   // fallback: first seen
+                if(!exactJob && best.emsg==0){ best=m; }   // fallback: first seen
             } }
             (void)reads; }
         if(best.emsg==0 || (exactJob && !have)) return false;
         if(er) *er=best.eresult;
-        respbody=best.body; return true; }
+        respbody=std::move(best.body); return true; }
 
     // ---- QR device auth over this connection (no steamclient engine) ----
-    // The same two calls the shim makes through the engine (corpus/shims/gh_steam_qr.h),
-    // and like the engine they need login_anon() first: the TCP CM closes the socket on
-    // a non-authed call (EMsg 9804) sent with no logon, with or without a steamid in the
-    // header (cm_qr_test modes none/zero, 2026-10-18).
+    // WebSocket uses Steam's pre-login Authentication service. On TCP keep
+    // the anonymous session first, as required by the original CM client.
     // Only the user scans the challenge URL. The refresh token qr_poll may return is
     // a SECRET: callers persist it and scrub it, and nothing here logs it.
     struct QrSession { uint64_t client_id=0; Bytes request_id; std::string url; float interval=5.f; };
     int32_t qr_begin(const std::string& device,QrSession& qs){
+        qs = QrSession{};
         Bytes dd; pb_str(dd,1,device); pb_u32(dd,2,1);              // device_details: name, platform SteamClient
         Bytes body; pb_str(body,1,device); pb_u32(body,2,1);         // device_friendly_name, platform_type
         pb_bytes(body,3,dd); pb_str(body,4,"Client");                // device_details, website_id
         Bytes r; int32_t er=2;
-        if(!um("Authentication.BeginAuthSessionViaQR#1",body,r,&er)) return -1;
+        if(!um("Authentication.BeginAuthSessionViaQR#1",body,r,&er,true)) return -1;
         if(er!=1) return er;
         PbReader pr(r.data(),r.size()); uint32_t f,w;
         while(pr.next(f,w)){
             if(f==1&&w==0) qs.client_id=pr.varint();
             else if(f==2&&w==2){ Bytes b=pr.lendelim(); qs.url.assign(b.begin(),b.end()); }
             else if(f==3&&w==2) qs.request_id=pr.lendelim();
-            else if(f==4&&w==5){ uint32_t v=0; for(int i=0;i<4&&pr.p<pr.end;i++) v|=(uint32_t)(*pr.p++)<<(8*i); memcpy(&qs.interval,&v,4); }
+            else if(f==4&&w==5){ if(!pr.available(4))return -2; uint32_t v=0; for(int i=0;i<4;i++) v|=(uint32_t)(*pr.p++)<<(8*i); memcpy(&qs.interval,&v,4); }
             else pr.skip(w);
         }
-        return (qs.client_id && !qs.url.empty()) ? 1 : -2;
+        if (!pr.valid || !qs.client_id || qs.request_id.empty() || qs.request_id.size() > 1024 ||
+            qs.url.empty() || qs.url.size() > 2048 || qs.url.find('\0')!=std::string::npos) return -2;
+        if (!(qs.interval >= 1.f && qs.interval <= 60.f)) qs.interval=5.f;
+        return 1;
     }
     // One poll. Follows challenge rotation in place (qs.client_id / qs.url change;
     // rotated reports it). Returns the EResult; token/account are set only once
@@ -610,18 +628,22 @@ struct CmClient {
         remote=false; rotated=false;
         Bytes body; pb_u64(body,1,qs.client_id); pb_bytes(body,2,qs.request_id);
         Bytes r; int32_t er=2;
-        if(!um("Authentication.PollAuthSessionStatus#1",body,r,&er)) return -1;
+        if(!um("Authentication.PollAuthSessionStatus#1",body,r,&er,true)) return -1;
         if(er!=1) return er;
         PbReader pr(r.data(),r.size()); uint32_t f,w;
         while(pr.next(f,w)){
             if(f==1&&w==0){ uint64_t v=pr.varint(); if(v&&v!=qs.client_id){ qs.client_id=v; rotated=true; } }
             else if(f==2&&w==2){ Bytes b=pr.lendelim(); if(b.size()>1){ qs.url.assign(b.begin(),b.end()); rotated=true; } }
-            else if(f==3&&w==2){ Bytes b=pr.lendelim(); token.assign(b.begin(),b.end()); }   // refresh_token (SECRET)
+            else if(f==3&&w==2){ Bytes b=pr.lendelim(); token.assign(b.begin(),b.end()); if (!b.empty()) SecureZeroMemory(b.data(),b.size()); }   // refresh_token (SECRET)
             else if(f==5&&w==0) remote=pr.varint()!=0;
             else if(f==6&&w==2){ Bytes b=pr.lendelim(); account.assign(b.begin(),b.end()); }
             else pr.skip(w);
         }
-        return 1;
+        const bool valid = pr.valid && qs.url.size() <= 2048 && qs.url.find('\0') == std::string::npos &&
+            token.find_first_of("\r\n\0",0,3) == std::string::npos &&
+            account.find_first_of("\r\n\0",0,3) == std::string::npos;
+        if (!r.empty()) SecureZeroMemory(r.data(),r.size());
+        return valid ? 1 : -2;
     }
     bool winsockStarted = false;
     static bool wait_socket(SOCKET fd, bool writing, ULONGLONG deadline) {
@@ -770,33 +792,58 @@ struct CmClient {
         return true;
     }
 
-    // Winsock is active for this call. Only a completed encrypted channel
-    // remains open, so the next candidate always starts with a fresh socket.
-    bool try_channels(const std::vector<CmEndpoint>& candidates) {
-        unsigned attempt=0;
+    void close_channel() {
+        ws.reset();
+        if (s!=INVALID_SOCKET) { closesocket(s); s=INVALID_SOCKET; }
+        secured=authenticatedChannel=directQr=false;
+        SecureZeroMemory(key,sizeof(key));
+        SecureZeroMemory(hmac,sizeof(hmac));
+    }
+    bool hello() {
+        Bytes body;
+        pb_u32(body,1,Protocol);
+        return send_enc(build_proto_frame(EMsg_ClientHello,{},body));
+    }
+
+    // No login data is sent until the transport has authenticated the peer.
+    // A local loopback fixture can stop after the transport handshake.
+    bool try_channels(const std::vector<CmEndpoint>& candidates, bool greet=false) {
         return TryCmEndpoints(candidates,[&](const CmEndpoint& endpoint) {
-            ++attempt;
-            s=connect_cm(endpoint,GetTickCount64()+4000);
-            if (s==INVALID_SOCKET) {
-                ghlog("CM connection failed at candidate "+std::to_string(attempt));
-                return false;
+            if (endpoint.websocket) {
+                ws=std::make_unique<CmWebSocket>();
+                ws->cancel=cancelled;
+                if (ws->open(endpoint)) {
+                    secured=authenticatedChannel=true;
+                    if (!greet || hello()) return true;
+                }
+                ghlog("CM secure WebSocket connection failed");
+            } else {
+                s=connect_cm(endpoint,GetTickCount64()+4000);
+                if (s!=INVALID_SOCKET && secure_cm(GetTickCount64()+6000) && (!greet || hello())) return true;
+                ghlog(s==INVALID_SOCKET ? "CM TCP connection failed" : "CM secure channel failed");
             }
-            if (secure_cm(GetTickCount64()+6000)) return true;
-            ghlog("CM channel handshake failed at candidate "+std::to_string(attempt));
-            closesocket(s);
-            s=INVALID_SOCKET;
+            close_channel();
             return false;
         },cancelled);
     }
 
-    bool connect_and_secure() {
-        if (secured && s!=INVALID_SOCKET) return true;
+    bool connect_and_secure(bool qr=false, unsigned round=0) {
+        if (secured) return s!=INVALID_SOCKET || (ws && ws->active());
         if (cancelled()) return false;
         WSADATA wsa{};
         if (WSAStartup(MAKEWORD(2,2),&wsa)!=0) return false;
         winsockStarted=true;
-        const bool ok=try_channels(ReadCmDirectory());
+        auto directory=ReadCmDirectory();
+        if (directory.empty() && !cancelled()) directory=ReadCmDirectory(true);
+        directoryUnavailable=directory.empty();
+        if (directoryUnavailable) ghlog("CM directory unavailable, trying Steam bootstrap servers");
+        auto routes=CmRoutes(directory,qr && round%2==0,round);
+        // Give the other transport a turn even when the first server accepts
+        // connections but fails during sign-in. Keep QR startup bounded.
+        if (qr && routes.size()>2) routes.resize(2);
+        const bool ok=try_channels(routes,true);
         if (!ok) { WSACleanup(); winsockStarted=false; }
+        directQr=ok && qr && ws!=nullptr;
         return ok;
     }
     void parse_licenses(const Bytes& body){
@@ -833,7 +880,12 @@ struct CmClient {
         }
         return ok;
     }
-    bool login_anon(){ Bytes body; pb_u32(body,1,65580); pb_u32(body,5,1561159470); if(!send_enc(build_proto_frame(EMsg_ClientLogon,header(),body)))return false; return await_logon(); }
+    bool login_anon(){
+        Bytes body, h=header();
+        pb_u32(h,2,0);
+        pb_u32(body,1,Protocol); pb_u32(body,3,0); pb_str(body,6,"english"); pb_u32(body,7,20);
+        return send_enc(build_proto_frame(EMsg_ClientLogon,h,body)) && await_logon();
+    }
     // Token logon. account_name (field 50) is REQUIRED for a full USER session — without it the
     // CM auths a degraded session and Player.* service calls return InvalidSteamID (JavaSteam
     // always sets accountName + accessToken). Also send client_os_type + machine fields.
@@ -841,7 +893,7 @@ struct CmClient {
         logonResult=0;
         rejectedCurrentLogin=false;
         steamid=sid; want_licenses=true; Bytes body;
-        pb_u32(body,1,65580);                       // protocol_version
+        pb_u32(body,1,Protocol);                       // protocol_version
         pb_u32(body,5,1561159470);                  // client_package_version
         pb_u32(body,7,20);                          // client_os_type (Windows)
         pb_bool(body,8,true);                        // should_remember_password
@@ -1005,10 +1057,7 @@ struct CmClient {
 struct CmConnectionCleanup {
     CmClient& client;
     void close() {
-        if (client.s != INVALID_SOCKET) {
-            closesocket(client.s);
-            client.s = INVALID_SOCKET;
-        }
+        client.close_channel();
         if (client.winsockStarted) {
             WSACleanup();
             client.winsockStarted = false;
@@ -1806,15 +1855,15 @@ inline int DownloadDepot(uint32_t app,uint32_t depot,uint64_t manifest,const std
     #define GHDL_CB(ph,pc,fd,ft,by) do{ if(cb) cb(ctx,ph,pc,fd,ft,by); }while(0)
     GHDL_CB("connecting",0,0,0,0);
     CmClient c;
+    CmConnectionCleanup connection{c};
     if(!c.connect_and_secure()){ GHDL_CB("error-connect",0,0,0,0); return -1; }
     GHDL_CB("logon",1,0,0,0);
     bool ok = (!token.empty()&&token_sid) ? c.login_token(token_sid,token) : c.login_anon();
-    if(!ok){ GHDL_CB("error-logon",0,0,0,0); closesocket(c.s); return -2; }
-    Bytes depotkey; if(!c.get_depot_key(app,depot,depotkey)||depotkey.size()!=32){ GHDL_CB("error-depotkey",0,0,0,0); closesocket(c.s); return -3; }
-    std::vector<std::string> servers; if(!c.get_content_servers(servers)){ GHDL_CB("error-servers",0,0,0,0); closesocket(c.s); return -4; }
+    if(!ok){ GHDL_CB("error-logon",0,0,0,0); return -2; }
+    Bytes depotkey; if(!c.get_depot_key(app,depot,depotkey)||depotkey.size()!=32){ GHDL_CB("error-depotkey",0,0,0,0); return -3; }
+    std::vector<std::string> servers; if(!c.get_content_servers(servers)){ GHDL_CB("error-servers",0,0,0,0); return -4; }
     #undef GHDL_CB
     int rc=DownloadManifestOn(c,depotkey,servers,app,depot,manifest,outdir,branch,cb,ctx);
-    closesocket(c.s); WSACleanup();
     return rc;
 }
 

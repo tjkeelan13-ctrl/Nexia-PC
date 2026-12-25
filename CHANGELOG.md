@@ -2,6 +2,9 @@
 
 ## Experimental integration builds
 
+- **Steam QR sign-in** opens after a reinstall, even when a saved account can be recovered. To request a fresh code without signing out, highlight **System → Updates → Steam**, press **Menu (☰)** and select the QR option. [Sign-in and recovery](docs/steam/sign-in.md#qr-sign-in)
+- **Steam connection recovery** tries a secure WebSocket on port 443 and an encrypted TCP connection. The sign-in screen now identifies which step failed. Live Steam sign-in still needs a Series X test.
+
 - **One MSIX for Xbox** includes the Visual C++ runtime needed by the OpenGL renderer. Leave Xbox Device Portal’s dependency list empty. Existing VCLibs installations can stay in place.
 - **Build verification** checks the graphics libraries for external runtime imports and tests rendering without a separately downloaded framework. Steam and game files still come from Valve on the console.
 

@@ -46,6 +46,86 @@ static bool TryLogon(const Cred& session, const ghdl::Bytes& response, uint32_t 
     return client.rejectedCurrentLogin;
 }
 
+// Feed synthetic service replies through the real job matcher and QR encoder.
+// Reuse the encrypted loopback peer for both message shapes. No Steam request
+// leaves the process and the QR contents are inert test strings.
+static void TestQrMessages(bool direct)
+{
+    using namespace ghdl;
+    SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int len = sizeof(addr);
+    assert(listener != INVALID_SOCKET && bind(listener, reinterpret_cast<sockaddr*>(&addr), len) == 0);
+    assert(listen(listener, 1) == 0 && getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
+    CmClient client;
+    CmConnectionCleanup cleanup{client};
+    client.s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    assert(client.s != INVALID_SOCKET && CmClient::socket_timeouts(client.s, 2500));
+    assert(connect(client.s, reinterpret_cast<sockaddr*>(&addr), len) == 0);
+    CmClient peer;
+    CmConnectionCleanup other{peer};
+    peer.s = accept(listener, nullptr, nullptr);
+    closesocket(listener);
+    assert(peer.s != INVALID_SOCKET && CmClient::socket_timeouts(peer.s, 2500));
+    peer.secured = peer.authenticatedChannel = client.secured = client.authenticatedChannel = true;
+    client.directQr = direct;
+    auto take = [&](uint32_t emsg) {
+        SteamMsg msg;
+        Bytes packet;
+        assert(peer.recv_dec(packet) && parse_frame(packet.data(), packet.size(), msg) && msg.emsg == emsg);
+        return msg;
+    };
+    assert(client.hello());
+    const auto hello = take(EMsg_ClientHello);
+    Bytes version;
+    pb_u32(version, 1, CmClient::Protocol);
+    assert(hello.body == version);
+    if (!direct) {
+        assert(peer.send_enc(build_proto_frame(EMsg_ClientLogOnResponse, {}, {8, 1})));
+        assert(client.login_anon());
+        assert(take(EMsg_ClientLogon).steamid == ANON_STEAMID);
+    }
+    auto reply = [&](unsigned job, const Bytes& body, int result = 1) {
+        Bytes h;
+        pb_fix64(h, 11, job);
+        pb_u32(h, 13, result);
+        assert(peer.send_enc(build_proto_frame(EMsg_ServiceMethodResponse, h, body)));
+    };
+    auto method = direct ? EMsg_ServiceMethodCallFromClientNonAuthed : EMsg_ServiceMethodCallFromClient;
+    CmClient::QrSession qs;
+    Bytes begin;
+    pb_u64(begin, 1, 42); pb_str(begin, 2, "fixture-one"); pb_bytes(begin, 3, {1,2});
+    reply(999, {}, 2); // an unrelated response must not supply our challenge
+    reply(1, begin);
+    assert(client.qr_begin("fixture", qs) == 1 && qs.client_id == 42 && qs.url == "fixture-one");
+    const auto sent = take(method);
+    assert(sent.jt == 1 && sent.jobname == "Authentication.BeginAuthSessionViaQR#1");
+    assert(sent.steamid == (direct ? 0 : ANON_STEAMID));
+    std::vector<uint8_t> pixels;
+    int size = 0;
+    assert(QrMatrix(qs.url, pixels, size) && size > 0 && pixels.size() == size_t(size * size));
+    const auto first = pixels;
+    Bytes rotation;
+    pb_u64(rotation, 1, 56); pb_str(rotation, 2, "fixture-two"); pb_bool(rotation, 5, true);
+    reply(2, rotation);
+    bool remote = false, rotated = false;
+    std::string token, account;
+    assert(client.qr_poll(qs, remote, rotated, token, account) == 1);
+    assert(remote && rotated && token.empty() && account.empty() && qs.client_id == 56);
+    assert(qs.request_id == (Bytes{1,2}) && QrMatrix(qs.url, pixels, size) && pixels != first);
+    assert(take(method).jobname == "Authentication.PollAuthSessionStatus#1");
+    reply(3, {}, 84);
+    assert(client.qr_poll(qs, remote, rotated, token, account) == 84);
+    Bytes expected;
+    pb_u64(expected, 1, 56); pb_bytes(expected, 2, {1,2});
+    assert(take(method).body == expected);
+    reply(4, {8, 7, 18, 1, 'x'}); // no request ID, not pollable
+    assert(client.qr_begin("fixture", qs) == -2);
+    take(method);
+}
+
 static bool Current(const Cred& expected)
 {
     Cred actual;
@@ -60,6 +140,8 @@ int wmain(int argc, wchar_t** argv)
     assert(argc == 2 && CreateDirectoryW(argv[1], nullptr));
     WSADATA wsa{};
     assert(WSAStartup(MAKEWORD(2,2), &wsa) == 0);
+    TestQrMessages(false);
+    TestQrMessages(true);
     GhHostApi host{};
     host.size = sizeof(host); host.abi = GH_ADDON_ABI; host.localState = argv[1];
     host.signInScreen = CancelQr;

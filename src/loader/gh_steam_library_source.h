@@ -1,5 +1,6 @@
 #pragma once
 #include "gh_addon_abi.h"
+#include "gh_console_signin_policy.h"
 #include "gh_nexia_config.h"
 #include <algorithm>
 #include <cstring>
@@ -155,6 +156,30 @@ inline bool CanRefreshLibrary(const GhAddonApi& api)
 {
     return IsLibraryProvider(api) && GH_ADDON_HAS(&api, beginLibrarySession) && GH_ADDON_HAS(&api, refreshLibrary);
 }
+
+inline bool CanKeepRecovered(const GhAddonApi& api)
+{
+    wchar_t account[128]{};
+    return GH_ADDON_HAS(&api, renewLibrarySession) && GH_ADDON_HAS(&api, account) && api.account(account, 128);
+}
+
+// A reinstalled app can still have an encrypted account backup. Give the
+// player a new code first. Only B (no approval and no error label) selects
+// the saved account. Recheck that it remains readable and has not been rejected.
+inline int StartLibrary(const GhAddonApi& api, ghconsolelogin::SignInRoute route,
+                        wchar_t* label, uint32_t cap, bool& keptRecovered)
+{
+    using ghconsolelogin::SignInRoute;
+    keptRecovered = false;
+    if (route == SignInRoute::ScanOrKeep && GH_ADDON_HAS(&api, renewLibrarySession)) {
+        const int result = api.renewLibrarySession(label, cap);
+        if (result) return result; // -1 also committed a replacement
+        if (!label || !cap || label[0] || !CanKeepRecovered(api)) return 0;
+        keptRecovered = true;
+    }
+    return api.beginLibrarySession(label, cap, route != SignInRoute::OpenLocal && !keptRecovered);
+}
+
 inline bool ShouldLoadBundled(const GhAddonApi* installedSteam)
 {
     return !installedSteam || !IsLibraryProvider(*installedSteam);

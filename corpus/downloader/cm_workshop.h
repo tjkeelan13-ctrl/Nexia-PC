@@ -278,10 +278,11 @@ inline int WorkshopSync(uint32_t app, uint64_t sid, const std::string& token, co
     WsSyncResult r;
     if (!sid || token.empty()) return -10;
     if (cb) cb(ctx, "connecting", 0, 0, 0, 0);
-    CmClient c; if (!c.connect_and_secure()) return -1;
-    if (!c.login_token(sid, token, account)){ if (c.s != INVALID_SOCKET) closesocket(c.s); return -2; }
+    CmClient c; CmConnectionCleanup connection{c};
+    if (!c.connect_and_secure()) return -1;
+    if (!c.login_token(sid, token, account)){ return -2; }
     std::vector<WsItem> subs;
-    if (!ws_subscribed(c, sid, app, subs)){ closesocket(c.s); return -3; }
+    if (!ws_subscribed(c, sid, app, subs)){ return -3; }
     r.subscribed = (int)subs.size();
     std::map<uint64_t, WsState> st = ws_state_read(statePath), next;
     std::set<uint64_t> want;
@@ -353,8 +354,8 @@ inline int WorkshopSync(uint32_t app, uint64_t sid, const std::string& token, co
         int rc;
         if (it.manifest){
             if (!haveKey){
-                if (!c.get_depot_key(app, app, key) || key.size() != 32){ ghlog("ws no workshop depot key app=" + std::to_string(app)); closesocket(c.s); return -4; }
-                if (!c.get_content_servers(servers)){ closesocket(c.s); return -5; }
+                if (!c.get_depot_key(app, app, key) || key.size() != 32){ ghlog("ws no workshop depot key app=" + std::to_string(app)); return -4; }
+                if (!c.get_content_servers(servers)){ return -5; }
                 haveKey = true;
             }
             WsItemProg wp{ cb, ctx, "workshop: " + it.title, idx - 1, (int)subs.size() };
@@ -363,8 +364,8 @@ inline int WorkshopSync(uint32_t app, uint64_t sid, const std::string& token, co
                 // The manifest code comes over the CM session, which a long CDN
                 // download leaves without heartbeats: log on again once and retry.
                 ghlog("ws relogon before id=" + std::to_string((unsigned long long)it.id));
-                closesocket(c.s); c = CmClient();
-                if (!c.connect_and_secure() || !c.login_token(sid, token, account)){ if (c.s != INVALID_SOCKET) closesocket(c.s); return -2; }
+                connection.close(); c = CmClient();
+                if (!c.connect_and_secure() || !c.login_token(sid, token, account)){ return -2; }
                 rc = DownloadManifestOn(c, key, servers, app, app, it.manifest, dir, "public", ws_item_prog, &wp);
             }
         } else {
@@ -395,7 +396,7 @@ inline int WorkshopSync(uint32_t app, uint64_t sid, const std::string& token, co
             ws_clear_folder(dir); if (RemoveDirectoryW(dir.c_str())) ++r.removed;
         }
     const bool saved=ws_state_write(statePath, next);
-    closesocket(c.s);
+    connection.close();
     if (!saved) return -4;
     if (cb) cb(ctx, r.cancelled ? "workshop: skipped" : r.failed ? "workshop: some items failed" : "workshop: up to date",
                100, r.installed, r.subscribed, 0);
@@ -410,20 +411,22 @@ inline int WorkshopSync(uint32_t app, uint64_t sid, const std::string& token, co
 inline int WorkshopQuery(uint32_t app, uint64_t sid, const std::string& token, const std::string& account,
                          uint32_t qtype, uint32_t page, const std::string& search, std::vector<WsItem>& out, uint32_t* total){
     if (!sid || token.empty()) return -10;
-    CmClient c; if (!c.connect_and_secure()) return -1;
-    if (!c.login_token(sid, token, account)){ if (c.s != INVALID_SOCKET) closesocket(c.s); return -2; }
+    CmClient c; CmConnectionCleanup connection{c};
+    if (!c.connect_and_secure()) return -1;
+    if (!c.login_token(sid, token, account)){ return -2; }
     bool ok = ws_query(c, app, qtype, page, 20, search, out, total);
-    closesocket(c.s);
+    connection.close();
     return ok ? 0 : -3;
 }
 
 inline int WorkshopSubscribe(uint32_t app, uint64_t sid, const std::string& token, const std::string& account,
                              uint64_t id, bool sub){
     if (!sid || token.empty()) return -10;
-    CmClient c; if (!c.connect_and_secure()) return -1;
-    if (!c.login_token(sid, token, account)){ if (c.s != INVALID_SOCKET) closesocket(c.s); return -2; }
+    CmClient c; CmConnectionCleanup connection{c};
+    if (!c.connect_and_secure()) return -1;
+    if (!c.login_token(sid, token, account)){ return -2; }
     int32_t er = ws_subscribe(c, app, id, sub);
-    closesocket(c.s);
+    connection.close();
     ghlog(std::string("ws ") + (sub ? "subscribe" : "unsubscribe") + " id=" + std::to_string((unsigned long long)id) + " er=" + std::to_string(er));
     return er == 1 ? 0 : -3;
 }

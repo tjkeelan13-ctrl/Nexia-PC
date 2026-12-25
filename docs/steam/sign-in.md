@@ -6,31 +6,38 @@ Where the code is: `QrSignIn` and `SignIn` in `corpus/addons/steam/steam_addon.c
 
 ## Connecting to a CM server
 
-`CmClient::connect_and_secure()`:
+The launcher uses the bundled Steam library client for sign-in, including when an older
+Steam runtime package is installed. `CmClient::connect_and_secure()` reads the public Steam
+server directory over verified HTTPS. It tries `GetCMListForConnect/v1` first and
+`GetCMList/v1` if the first list is unavailable. If neither list is usable, it tries the
+[public Steam bootstrap servers used by SteamKit](https://github.com/SteamRE/SteamKit/blob/master/SteamKit2/SteamKit2/Steam/Discovery/SmartCMServerList.cs).
 
-1. Fetches the server list from Steam's public Web API (`ISteamDirectory/GetCMList/v1/`).
-2. Tries up to four distinct connection servers advertised by Valve over verified HTTPS. Connection failures move on to the next candidate. Account sign-in begins once a server completes the secure connection. Messages are length-prefixed with a `VT01` magic.
-3. Completes the channel-encryption handshake. The client generates a session key, sends it
-   RSA-OAEP-encrypted to Steam's public key, and from then on every message is AES-256-CBC encrypted
-   with an HMAC-derived IV.
-
-Socket receives time out after 25 seconds. Request/response calls go through `um(method, body, resp,
-&eresult)`, which sends a unified service method, reads past unrelated messages (there are many right
-after logon), matches the reply by job id, and gives up after 30 seconds.
+QR sign-in first tries a secure WebSocket on port 443 and can switch to the encrypted TCP
+connection. Later attempts rotate servers and which transport goes first. The WebSocket
+uses WinHTTP certificate checks, accepts only Steam hosts, and refuses redirects. TCP
+uses Steam's channel-encryption handshake. Both send ClientHello before requesting a
+session. The library and downloads prefer TCP and can use the secure WebSocket if the
+TCP connection fails.
 
 Protobuf messages are encoded and decoded by a small hand-written codec in the same header; there is no
 generated code and no `.proto` dependency.
 
 ## QR sign-in
 
-On a fresh Nexia integration build, open the launcher while online. Scan the on-screen QR code with the
-Steam mobile app and approve the sign-in, or press **B** to skip. An in-place app update reuses the
-saved account when its sign-in is still valid. A previously installed Steam provider retains priority.
+After installing or reinstalling Nexia PC, scan the code with Steam Mobile and approve
+the sign-in. **B** skips sign-in. If the console recovered an existing account, the
+screen offers **B** to use that account instead. An in-place update keeps the working
+sign-in.
+
+To request another code, open **System → Updates**, highlight **Steam** and press
+**Menu (☰)**. Select **Sign in to Steam with QR code** or **Show new Steam QR code**.
+The option is available when downloads and game sign-in have finished. **Refresh Steam
+library** keeps the current account. You can cancel a replacement without signing out.
 
 There is no password entry anywhere in Greenhouse. The user approves the sign-in in the Steam mobile app.
 
-1. `login_anon()` logs the connection on anonymously.
-2. `qr_begin("Greenhouse Xbox")` calls `Authentication.BeginAuthSessionViaQR#1`. The reply holds a
+1. The secure WebSocket uses Steam’s pre-login authentication service. On TCP, `login_anon()` opens an anonymous session first.
+2. `qr_begin` calls `Authentication.BeginAuthSessionViaQR#1`. The reply holds a
    client id, a request id, a challenge URL and a poll interval.
 3. `QrMatrix` (qrcodegen) turns the challenge URL into a module matrix. The add-on passes it to the
    host's `signInScreen(title, modules, size, status, hint)`, and the launcher draws it. The add-on
@@ -48,7 +55,7 @@ the QR code. A client that keeps showing the first code will show one that no lo
 ### Limits
 
 - The add-on tries up to five sessions and stops after 600 seconds in total.
-- The status line under the code reports progress (waiting, scanned, approved, or an offline message).
+- The screen identifies whether the server list, connection, session, QR request or polling failed. Steam rate limits stop automatic retries. A connection failure does not count as a deliberate skip.
 
 ### QR codes and challenge URLs are credentials
 
@@ -64,7 +71,7 @@ captures and log lines containing a challenge URL as sensitive. Do not paste the
 - the owned-library rows and downloads;
 - a Steam session for the game. A game that checks ownership through Steam will refuse to run.
 
-If Steam cannot be reached the label ends in "· offline" and the cached library is used.
+When a saved account is available, a temporary network interruption keeps its matching cached library. A fresh sign-in needs a response from Steam before the launcher can draw a code.
 
 ## What is saved on the console
 
