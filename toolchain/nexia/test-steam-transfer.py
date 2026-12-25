@@ -59,6 +59,14 @@ def build_msvc(work, archive):
         f"/Fe:{rejection}",
     ], check=True, cwd=work)
     subprocess.run([rejection, work / "synthetic-signin"], check=True, cwd=work, timeout=30)
+    readiness = work / "qr-ready.exe"
+    subprocess.run([
+        "cl.exe", "/nologo", "/O1", "/EHsc", "/MT", "/utf-8", "/std:c++20", "/DGH_NEXIA_CONSOLE_THEME",
+        f"/I{ROOT / 'corpus/downloader'}", f"/I{vendor}", f"/I{zlib}", f"/I{qr}",
+        ROOT / "toolchain/test_steam_qr_ready.cpp", qr / "qrcodegen.c", *decoder_objects,
+        f"/Fe:{readiness}",
+    ], check=True, cwd=work)
+    subprocess.run([readiness], check=True, cwd=work, timeout=100)
     return exe
 
 
