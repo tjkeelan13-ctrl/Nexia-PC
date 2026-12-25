@@ -2,7 +2,7 @@ name: Nexia PC v0.1
 
 on:
   push:
-  pull_request:
+    branches: [nexia/steam-qr-msix-check]
   workflow_dispatch:
     inputs:
       version:
@@ -13,9 +13,9 @@ permissions:
   contents: read
 
 env:
-  MSIX_VERSION: ${{ inputs.version || (github.ref_name == 'nexia/v1-integration' && format('0.1.2.{0}', github.run_number)) || '0.1.0.0' }}
-  BUILD_TRACK: ${{ github.ref_name == 'nexia/v1-integration' && 'experimental' || 'baseline' }}
-  STAGE_PROFILE: ${{ github.ref_name == 'nexia/v1-integration' && 'steam-library' || 'baseline' }}
+  MSIX_VERSION: ${{ inputs.version || (github.ref_name == 'nexia/steam-qr-msix-check' && format('0.1.2.{0}', github.run_number)) || '0.1.0.0' }}
+  BUILD_TRACK: ${{ github.ref_name == 'nexia/steam-qr-msix-check' && 'experimental' || 'baseline' }}
+  STAGE_PROFILE: ${{ github.ref_name == 'nexia/steam-qr-msix-check' && 'steam-library' || 'baseline' }}
   PYTHONUTF8: '1'
 
 jobs:
@@ -37,7 +37,7 @@ jobs:
 
   stage-launcher:
     needs: host-tests
-    if: github.event_name != 'pull_request' && contains(fromJSON('["main","nexia/v0.1","nexia/v01-build","nexia/stable-baseline","nexia/v1-integration"]'), github.ref_name)
+    if: github.event_name != 'pull_request' && github.ref_name == 'nexia/steam-qr-msix-check'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -120,19 +120,6 @@ jobs:
             ${{ runner.temp }}/BUILD-TOOLS.txt
           retention-days: 1
           if-no-files-found: error
-      - name: Include corresponding source for Steam repository publishers
-        if: env.BUILD_TRACK == 'experimental'
-        run: |
-          output="$RUNNER_TEMP/nexia-build/steam-addon"
-          git archive --format=zip --output="$output/Nexia-PC-source.zip" "$GITHUB_SHA"
-          echo "$GITHUB_SHA" > "$output/BUILD-COMMIT.txt"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: env.BUILD_TRACK == 'experimental'
-        with:
-          name: Nexia-PC-Steam-addon-${{ env.MSIX_VERSION }}-publisher
-          path: ${{ runner.temp }}/nexia-build/steam-addon/
-          retention-days: 14
-          if-no-files-found: error
 
   sign-msix:
     needs: stage-launcher
@@ -207,27 +194,3 @@ jobs:
           path: artifact/
           retention-days: 14
           if-no-files-found: error
-
-  publish-release:
-    needs: sign-msix
-    if: github.ref == 'refs/heads/nexia/v1-integration' && github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: Nexia-PC-${{ env.MSIX_VERSION }}-x64-experimental-test
-          path: signed-release
-      - name: Publish the signed MSIX and changes on GitHub Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_COMMIT: ${{ github.sha }}
-        run: |
-          python3 toolchain/nexia/release-notes.py "$MSIX_VERSION" "$RELEASE_COMMIT" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$RUNNER_TEMP/release.md"
-          toolchain/nexia/publish-release.sh signed-release "$RUNNER_TEMP/release.md"
