@@ -40,6 +40,7 @@
 #include "cm_transfer_metrics.h"
 #include "cm_saved_login.h"
 #include "cm_install_marker.h"
+#include "cm_title_files.h"
 #include "zlib.h"
 
 #pragma comment(lib, "ws2_32.lib")
@@ -1127,30 +1128,27 @@ struct WinHttpCdnTransport {
             if (received && metrics) metrics->AddNetworkBytes(received);
             return received;
         };
-        if (bodyLimit != SIZE_MAX && !legacy) {
-            DWORD length = 0, size = sizeof(length);
-            if (WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
-                                    WINHTTP_HEADER_NAME_BY_INDEX, &length, &size, WINHTTP_NO_HEADER_INDEX)) {
-                return read_sized_chunk(length, bodyLimit, read);
-            }
-        }
+        DWORD length = 0, size = sizeof(length);
+        const bool hasLength = WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                                   WINHTTP_HEADER_NAME_BY_INDEX, &length, &size, WINHTTP_NO_HEADER_INDEX) != 0;
+        if (hasLength && bodyLimit != SIZE_MAX && !legacy)
+            return read_sized_chunk(length, bodyLimit, read);
 
-        // Unknown-length and legacy responses still stream through a scratch
-        // buffer. ReadData until EOF; QueryDataAvailable can report zero early.
+        // A nonempty result ends CDN retries. Never return a manifest prefix
+        // after a failed read or short EOF, even on a one-shot connection.
+        if (hasLength && length > bodyLimit) return {};
+        const size_t limit = hasLength ? length : bodyLimit;
         Bytes body;
         if (bodyLimit != SIZE_MAX) body.reserve(bodyLimit);
         uint8_t buffer[16384];
         for (;;) {
             const auto count = read(buffer, sizeof(buffer));
-            if (!count) return body;
-            if (count < 0) break;
-            if (static_cast<size_t>(count) > bodyLimit - body.size()) return {};
+            if (!count) break;
+            if (count < 0 || static_cast<size_t>(count) > limit - body.size()) return {};
             body.insert(body.end(), buffer, buffer + count);
         }
-        // Legacy callers validate what they received. The reusable path retries
-        // read errors immediately, including errors after a partial body.
-        if (legacy) return body;
-        return {};
+        if (hasLength && body.size() != length) return {};
+        return body;
     }
 };
 
@@ -1963,6 +1961,20 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
     connection.close();
     if (metadataFinished) metadataFinished();
     resolve_depot_overlays(work);
+    // A missing or denied base depot must never become a completed branch
+    // just because an earlier version left a working executable behind.
+    if (!ghtitlefiles::Complete(app, branch, [&](const ghtitlefiles::Entry& required) {
+        for (const auto& depot : work) {
+            if (depot.depot != required.depot) continue;
+            for (const auto& file : depot.files)
+                if (installable_file(file) && file.size && !file.chunks.empty() &&
+                    manifest_path_key(file.name) == required.path) return true;
+        }
+        return false;
+    })) {
+        report("error-incomplete-files",0,0,0,0);
+        return -8;
+    }
     InstallTotals plan;
     for (const auto& depot : work)
         for (const auto& file : depot.files)

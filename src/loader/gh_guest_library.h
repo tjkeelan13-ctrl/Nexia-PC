@@ -20,18 +20,21 @@ std::wstring Resolve(const std::wstring& name, const std::wstring& exeDir,
     // LoadLibrary appends .dll when a bare name omits the extension. Probe
     // with the same spelling before choosing which directory to give Windows.
     const auto file = bare && name.find(L'.') == std::wstring::npos ? name + L".dll" : name;
-    if (bare && !importerDir.empty()) {
+    if (bare && !importerDir.empty() && importerDir != exeDir) {
         auto sibling = std::wstring(importerDir) + file;
         if (isFile(sibling)) return sibling;
+    }
+    // The publisher ships both architectures in the same tree. A bare
+    // request must not pick a legacy root/bin copy ahead of the title's
+    // native directory. Explicit paths and importer-local dependencies win.
+    if (bare && !exeDir.empty() && !libraryDir.empty()) {
+        auto candidate = exeDir + std::wstring(libraryDir) + file;
+        if (isFile(candidate)) return candidate;
     }
     auto ordinary = exeDir + file;
     if (isFile(ordinary)) return ordinary;
     auto hint = getDllDir();
     if (!hint.empty() && isFile(hint + file)) return hint + file;
-    if (bare && !exeDir.empty() && !libraryDir.empty()) {
-        auto candidate = exeDir + std::wstring(libraryDir) + file;
-        if (isFile(candidate)) return candidate;
-    }
     return ordinary;
 }
 }

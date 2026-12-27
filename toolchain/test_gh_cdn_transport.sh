@@ -3,8 +3,11 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# Exercise the production reader against a scripted WinHTTP response on Linux.
+sed -n '/^    Bytes readBody(Handle request) const {$/,/^    }$/p' \
+  corpus/downloader/cm_downloader.h > "$work/cm_read_body.inc"
 g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-  -fno-sanitize-recover=all -I corpus/downloader \
+  -fno-sanitize-recover=all -I corpus/downloader -I "$work" \
   toolchain/test_gh_cdn_transport.cpp -o "$work/test"
 "$work/test"
 

@@ -17,6 +17,76 @@ inline std::wstring FilePathFromA(uint32_t address)
     return wide;
 }
 
+// The host process can be parked in a separate scratch directory. A CRT
+// _getcwd or _fullpath must resolve against the same guest directory as the
+// calls below, including when a graph is first created and later reopened.
+inline BOOL SetGuestDirectory(const wchar_t* path)
+{
+    if (!path || !*path) { SetLastError(ERROR_INVALID_NAME); return FALSE; }
+    // Bed_SetCurrentDirectoryW updates the virtual cwd even on failure.
+    // Check the requested directory first so a failed _chdir leaves it intact.
+    const DWORD need = Bed_GetFullPathNameW(path, 0, nullptr, nullptr);
+    if (!need) return FALSE;
+    std::wstring full(need, L'\0');
+    const DWORD size = Bed_GetFullPathNameW(path, need, full.data(), nullptr);
+    if (!size || size >= need) return FALSE;
+    const DWORD attrs = Bed_GetFileAttributesW(full.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return FALSE;
+    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) { SetLastError(ERROR_DIRECTORY); return FALSE; }
+    return Bed_SetCurrentDirectoryW(full.c_str());
+}
+
+inline void RegisterGuestCurrentDirectory(ThunkRegistry& R)
+{
+    GH_X86_BED(R, "kernel32.dll", "GetCurrentDirectoryA", 8,
+        [](Machine&, const uint32_t* a) -> uint64_t {
+            return Bed_GetCurrentDirectoryA(a[0], (LPSTR)(uintptr_t)a[1]);
+        });
+    GH_X86_BED(R, "kernel32.dll", "GetCurrentDirectoryW", 8,
+        [](Machine&, const uint32_t* a) -> uint64_t {
+            return Bed_GetCurrentDirectoryW(a[0], (LPWSTR)(uintptr_t)a[1]);
+        });
+    GH_X86_BED(R, "kernel32.dll", "SetCurrentDirectoryA", 4,
+        [](Machine&, const uint32_t* a) -> uint64_t {
+            const auto path = FilePathFromA(a[0]);
+            return !path.empty() && SetGuestDirectory(path.c_str());
+        });
+    GH_X86_BED(R, "kernel32.dll", "SetCurrentDirectoryW", 4,
+        [](Machine&, const uint32_t* a) -> uint64_t {
+            return SetGuestDirectory((LPCWSTR)(uintptr_t)a[0]);
+        });
+}
+
+template<bool InstallCwd, auto PutPtrOut>
+inline void RegisterDirectoryPathBeds(ThunkRegistry& R)
+{
+    if constexpr (InstallCwd) RegisterGuestCurrentDirectory(R);
+    // lpFilePart points into the guest buffer, but the host writes eight
+    // bytes to deliver it. Translate only after the buffer was filled.
+    static_assert(thunk_bytes_of(&::GetFullPathNameW) == 16, "GetFullPathNameW");
+    GH_X86_BED(R, "kernel32.dll", "GetFullPathNameW", 16,
+        [](Machine&, const uint32_t* a) -> uint64_t {
+            LPWSTR part = nullptr;
+            const auto resolve = InstallCwd ? Bed_GetFullPathNameW : ::GetFullPathNameW;
+            const DWORD n = resolve((LPCWSTR)(uintptr_t)a[0], a[1],
+                                    (LPWSTR)(uintptr_t)a[2], a[3] ? &part : nullptr);
+            if (a[3] && (!InstallCwd || (n && n < a[1])))
+                PutPtrOut(a[3], (uintptr_t)part, "GetFullPathNameW");
+            return n;
+        });
+    static_assert(thunk_bytes_of(&::GetFullPathNameA) == 16, "GetFullPathNameA");
+    GH_X86_BED(R, "kernel32.dll", "GetFullPathNameA", 16,
+        [](Machine&, const uint32_t* a) -> uint64_t {
+            LPSTR part = nullptr;
+            const auto resolve = InstallCwd ? Bed_GetFullPathNameA : ::GetFullPathNameA;
+            const DWORD n = resolve((LPCSTR)(uintptr_t)a[0], a[1],
+                                    (LPSTR)(uintptr_t)a[2], a[3] ? &part : nullptr);
+            if (a[3] && (!InstallCwd || (n && n < a[1])))
+                PutPtrOut(a[3], (uintptr_t)part, "GetFullPathNameA");
+            return n;
+        });
+}
+
 template<SECURITY_ATTRIBUTES* (*TranslateSA)(uint32_t)>
 inline void RegisterFileSearchBeds(ThunkRegistry& R)
 {

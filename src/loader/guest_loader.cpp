@@ -945,6 +945,7 @@ static std::wstring CanonToWin(const std::wstring& canon)
 static std::wstring g_installDir;   // set in RunGuest: package install root
 static std::wstring g_guestDir;     // set in RunGuest: the guest's own directory
 static std::wstring g_guestRootDir; // set in RunGuest: the install root when a title's "launch" sits below it, else empty
+static bool g_useInstallCwd = false;
 static std::wstring g_guestDataDir; // set in RunGuest: the Unity _Data folder
 static ghovl::Index g_modOvl;       // §53: the armed profile's game\ folder and mounts (GhModsBegin); off = none
 static std::wstring g_modOvlBase;    // the game's install folder g_modOvl's paths are relative to (trailing '\')
@@ -1017,6 +1018,8 @@ struct GhTitle {
     std::wstring installProbe;    // under kDevGames: proves the title is installed (may be empty)
     std::wstring launch;          // exe path relative to the install folder, when the picker's guess is wrong
     std::wstring libraryDir;      // native library directory relative to the exe, with trailing separator
+    bool installCwd = false;      // keep the CRT and virtual paths at the writable install
+    std::wstring afterIntroMap;   // optional one-shot campaign entry, from the signed package
     std::wstring seed;            // guest\seed\<seed>\ in the package (default: exe base)
     std::wstring args;            // appended to the guest command line
     // byConsole.<MODEL>.args: replaces `args` on that console model (ghcompat::ModelName
@@ -1108,6 +1111,21 @@ static std::wstring MapToReal(const wchar_t* guestPath)
 #ifdef GH_LAUNCHER
         if (auto state = GhMapSteamWorkingData(p); !state.empty()) return state;
 #endif
+        // Preserve the same base for opens, creates and directory enumeration.
+        // Resolve before the overlay checks, including files that do not exist yet.
+        if (g_useInstallCwd && IsRelativeGuestPath(p)) {
+            const auto canon = CanonVirtual(p.c_str());
+            auto full = CanonToWin(canon);
+            if (StartsWithNoCase(full, g_guestDir)) {
+                // Keep a pre-existing relative save reachable if the older
+                // launcher wrote it to the mirror and no live copy exists.
+                if (full.size() >= 4 && !_wcsicmp(full.c_str()+full.size()-4, L".sav") &&
+                    GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES &&
+                    GetFileAttributesW((g_vfsRoot + canon).c_str()) != INVALID_FILE_ATTRIBUTES)
+                    return g_vfsRoot + canon;
+                p = std::move(full);
+            }
+        }
         if (StartsWithNoCase(p, kLocalState))
             return p;                                        // already writable LocalState
         if (!g_installDir.empty() && StartsWithNoCase(p, g_installDir)){
@@ -40110,8 +40128,21 @@ static std::vector<std::wstring>* g_titleEarly = nullptr;   // title knobs read 
 static std::vector<const GhTitle*>* g_earlyFrom = nullptr;
 // §55. gh_launch_title.txt: the restarted host launches this game, and takes
 // early knobs from its title alone. Read once, with the titles; id "-" = none.
-struct GhLaunchMarker { bool have = false, steamRetry = false, vanilla = false; std::string id; std::wstring guest; uint32_t app = 0; };
+struct GhLaunchMarker { bool have = false, steamRetry = false, vanilla = false, afterIntro = false; std::string id; std::wstring guest; uint32_t app = 0; };
 static GhLaunchMarker g_launchMarker;
+static bool g_afterIntroOnce = false;
+static void GhReadLaunchOptions(GhLaunchMarker& m, const std::vector<std::string>& ln)
+{
+    m.afterIntro = false;
+    size_t count = ln.size();
+    if ((count == 4 || count == 5) && ln.back() == "after-intro") {
+        m.afterIntro = true;
+        --count;
+    }
+    m.steamRetry = count == 4 && (ln[3] == "steam-retry" || ln[3] == "steam-retry-vanilla");
+    m.vanilla = m.steamRetry && ln[3] == "steam-retry-vanilla";
+    if (count != 3 && !m.steamRetry) m.afterIntro = false;
+}
 
 static std::wstring GhUtf8ToW(const std::string& s)
 {
@@ -40222,6 +40253,19 @@ static bool GhTitleFromJson(const ghjson::Value& j, GhTitle& t, std::string& why
     if ((v = m->get("requireSteamAppId"))){
         if (!v->isBool() || !t.steamAppId){ why = "requireSteamAppId needs a boolean and a Steam app id"; return false; }
         t.requireSteamAppId = v->b;
+    }
+    if ((v = m->get("installCwd"))) {
+        if (!v->isBool() || !t.steamAppId || t.launch.empty() || t.launch != t.exe) {
+            why = "installCwd needs a Steam app and root executable"; return false;
+        }
+        t.installCwd = v->b;
+    }
+    if ((v = m->get("afterIntroMap"))) {
+        if (!v->isStr() || !t.steamAppId || t.launch.empty() || v->s.empty() || v->s.size()>32 ||
+            v->s.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos) {
+            why = "afterIntroMap needs a Steam app, executable and bare map name"; return false;
+        }
+        t.afterIntroMap = GhUtf8ToW(v->s);
     }
     // A named Steam branch can also supersede the one selected by an older
     // title package. Copy only the launch route when reading such an override.
@@ -40358,30 +40402,38 @@ static bool GhTitleFromJson(const ghjson::Value& j, GhTitle& t, std::string& why
 // installed override. Other branch choices and unrelated settings survive.
 static void GhTitleApplySteamRoute(const GhTitle& current, GhTitle& local)
 {
-    if (current.previousSteamBranch.empty() || current.steamAppId != local.steamAppId) return;
-    if (local.steamBranch == current.previousSteamBranch) {
+    if (current.previousSteamBranch.empty() || current.id != local.id || current.steamAppId != local.steamAppId) return;
+    // Early installed profiles omitted the branch (implicit public) or
+    // named public but kept the beta launcher and its per-console arguments.
+    const bool target = local.steamBranch == current.steamBranch ||
+        (local.steamBranch.empty() && current.steamBranch == "public");
+    if (!target && local.steamBranch != current.previousSteamBranch) return;
+    if (!target || local.launch != current.launch) {
         local.args = current.args;
+        local.argsByConsole = current.argsByConsole;
+        local.steamSkipDepots = current.steamSkipDepots;
         if (local.seed.empty()) local.seed = current.seed;
         local.exe = current.exe;
         local.launch = current.launch;
-        local.libraryDir = current.libraryDir;
-        local.steamBranch = current.steamBranch;
     }
-    if (local.steamBranch == current.steamBranch && local.launch == current.launch) {
-        local.previousSteamBranch = current.previousSteamBranch;
-        if (local.libraryDir.empty()) local.libraryDir = current.libraryDir;
-    }
+    local.steamBranch = current.steamBranch;
+    local.previousSteamBranch = current.previousSteamBranch;
+    local.libraryDir = current.libraryDir;
 }
 
-// Only the signed package introduces a graphics policy. A site or local override
-// can retain it when it still launches the same engine with the same options.
+// Only the signed package introduces graphics, install-cwd and chapter policies.
+// A matching override inherits them for the same engine and launch options.
 static void GhTitleUsePackagedGraphics(const GhTitle* package,GhTitle& local)
 {
+    local.installCwd = false;
+    local.afterIntroMap.clear();
     local.graphicsEngine.clear();
     local.automaticDisplayModels.clear();
     if (package && package->id==local.id && package->steamAppId==local.steamAppId &&
         !_wcsicmp(package->exe.c_str(),local.exe.c_str()) && package->launch==local.launch &&
         package->libraryDir==local.libraryDir && package->args==local.args && package->argsByConsole==local.argsByConsole) {
+        local.installCwd=package->installCwd;
+        local.afterIntroMap=package->afterIntroMap;
         local.graphicsEngine=package->graphicsEngine;
         local.automaticDisplayModels=package->automaticDisplayModels;
     }
@@ -40465,8 +40517,7 @@ static GhLaunchMarker GhLaunchMarkerRead()
     if (n > 0) MultiByteToWideChar(CP_UTF8, 0, ln[1].data(), (int)ln[1].size(), &m.guest[0], n);
     m.app = (uint32_t)strtoul(ln[2].c_str(), nullptr, 10);
     m.have = !m.guest.empty();
-    m.steamRetry = ln.size() == 4 && (ln[3] == "steam-retry" || ln[3] == "steam-retry-vanilla");
-    m.vanilla = m.steamRetry && ln[3] == "steam-retry-vanilla";
+    GhReadLaunchOptions(m, ln);
     return m;
 }
 
@@ -40763,6 +40814,8 @@ static bool GhLaunchMarkerWrite(const std::wstring& guest, uint32_t app, bool st
     if (n > 0) WideCharToMultiByte(CP_UTF8, 0, guest.data(), (int)guest.size(), &g[0], n, nullptr, nullptr);
     std::string body = (t ? t->id : std::string("-")) + "\r\n" + g + "\r\n" + std::to_string(app) + "\r\n";
     if (steamRetry) body += g_modsSkipOnce ? "steam-retry-vanilla\r\n" : "steam-retry\r\n";
+    if (g_afterIntroOnce && t && app && t->steamAppId == app && !t->afterIntroMap.empty())
+        body += "after-intro\r\n";
     if (g.empty() || body.size() >= 2048) return false;
     const auto path = GhLaunchMarkerPath(), pending = path + L".tmp";
     HANDLE f = CreateFileW(pending.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
@@ -40784,6 +40837,11 @@ static std::wstring GhLaunchMarkerConsume()
     Diag("TITLE relaunched for " + RegNarrow(g_launchMarker.guest) + " id=" + g_launchMarker.id +
          " -- early knobs from that title only");
     g_launcherSelectedApp = g_launchMarker.app;
+    if (g_launchMarker.afterIntro && g_launcherSelectedApp) {
+        const auto* t = GhTitleForGuest(g_launchMarker.guest);
+        g_afterIntroOnce = t && t->id == g_launchMarker.id && t->steamAppId == g_launcherSelectedApp &&
+                           !t->afterIntroMap.empty();
+    }
     return g_launchMarker.guest;
 }
 
@@ -54137,6 +54195,8 @@ static std::wstring GuestExtraArgs(const std::wstring& exePath)
             if (mode.w) args+=L" -w "+std::to_wstring(mode.w)+L" -h "+std::to_wstring(mode.h);
         }
 #endif
+        if (g_afterIntroOnce && app && t.steamAppId == app && !t.afterIntroMap.empty())
+            args += L" +map " + t.afterIntroMap;
         if (args.empty()) return L"";
         // The command line is exe + args as they stand: "-condebug" without its
         // leading space became "gmod.exe-condebug".
@@ -55007,6 +55067,8 @@ static void RunGuest()
             else Diag("VCWD guest dir not writable err=" + Hex(GetLastError()));
         }
         g_guestRootDir.clear();
+        g_useInstallCwd = writable && g_title && g_title->installCwd &&
+                          g_title->steamAppId == GhTitleAppFor(gp);
         if (writable){
             std::wstring cwd = g_guestDir;
             // A title whose "launch" sits below the install root runs, as under
@@ -55065,16 +55127,13 @@ static void RunGuest()
     GhInputOnGuestStart(g_launcherSelectedApp, g_guestDir.c_str(), guestName);
     g_guestInputReady.store(true);
 #endif
-    // Relative-save redirect. The REAL process cwd is the read-only WindowsApps
-    // launch drive (S:\...); we bed SetCurrentDirectoryW so the guest can never
-    // change the REAL cwd, and Mono resolves RELATIVE save paths (Easy Save 3's
-    // "LCGeneralSaveData", etc.) against the real cwd via Path.GetFullPath -- so
-    // they land on read-only S:\ and throw DirectoryNotFoundException, which aborts
-    // Lethal Company's ChooseLaunchOption before it can load MainMenu. Point the
-    // REAL cwd at a writable LocalState folder so those relative writes succeed and
-    // persist across boots. (Unity finds its _Data via GetModuleFileName, and bare
-    // asset names resolve via MapToReal read-through, so neither depends on cwd.)
-    {
+    // A native CRT bypasses the guest path hooks. Keep it alongside the
+    // managed game's assets and generated navigation graphs on writable media.
+    if (g_useInstallCwd && SetCurrentDirectoryW(g_vCwd.c_str())) {
+        Diag("CWD using writable install for native and virtual paths");
+    } else {
+        // Games such as Lethal Company use a writable scratch location for
+        // relative saves. Keep their drive-root mapping and save paths intact.
         std::wstring savedir = std::wstring(kLocalState) + L"gamedata\\";
         EnsureRealDir(savedir);
         // Lethal Company saves via Easy Save 3 to a DRIVE-ROOT path ("/LCGeneralSaveData"
@@ -55495,6 +55554,11 @@ static void ResetGuestForRelaunch()
     g_guestRunning = false;
     g_nexiaPadAssignmentOpen.store(false, std::memory_order_relaxed);
     g_launcherSelectedApp = 0;
+    g_afterIntroOnce = false;
+    if (g_useInstallCwd) {
+        SetCurrentDirectoryW(kLocalState);
+        g_useInstallCwd = false;
+    }
     InterlockedExchange(&g_vehLogged, 0);
 #ifdef GH_LAUNCHER
     if (g_guestImageBase) FlushGuestImageOnly();

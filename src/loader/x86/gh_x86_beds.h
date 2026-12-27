@@ -1163,28 +1163,9 @@ inline void RegisterPtrToPtrBeds(ThunkRegistry& R)
             return ok ? 1u : 0u;
         });
 
-    // lpFilePart points INTO the guest's own output buffer, so the address it
-    // receives is a guest address that fits -- but the host still writes eight
-    // bytes to deliver it.
-    static_assert(thunk_bytes_of(&::GetFullPathNameW) == 16, "GetFullPathNameW");
-    GH_X86_BED(R, "kernel32.dll", "GetFullPathNameW", 16,
-        [](Machine&, const uint32_t* a) -> uint64_t {
-            LPWSTR part = nullptr;
-            const DWORD n = GetFullPathNameW((LPCWSTR)(uintptr_t)a[0], a[1],
-                                             (LPWSTR)(uintptr_t)a[2], a[3] ? &part : nullptr);
-            if (a[3]) put_ptr_out(a[3], (uint64_t)(uintptr_t)part, "GetFullPathNameW");
-            return n;
-        });
-
-    static_assert(thunk_bytes_of(&::GetFullPathNameA) == 16, "GetFullPathNameA");
-    GH_X86_BED(R, "kernel32.dll", "GetFullPathNameA", 16,
-        [](Machine&, const uint32_t* a) -> uint64_t {
-            LPSTR part = nullptr;
-            const DWORD n = GetFullPathNameA((LPCSTR)(uintptr_t)a[0], a[1],
-                                             (LPSTR)(uintptr_t)a[2], a[3] ? &part : nullptr);
-            if (a[3]) put_ptr_out(a[3], (uint64_t)(uintptr_t)part, "GetFullPathNameA");
-            return n;
-        });
+    // Retain the existing process-cwd forwards for profiles that use scratch saves.
+    if (g_useInstallCwd) RegisterDirectoryPathBeds<true, put_ptr_out>(R);
+    else RegisterDirectoryPathBeds<false, put_ptr_out>(R);
 
     static_assert(thunk_bytes_of(&::OpenProcessToken) == 12, "OpenProcessToken");
     GH_X86_BED(R, "advapi32.dll", "OpenProcessToken", 12,

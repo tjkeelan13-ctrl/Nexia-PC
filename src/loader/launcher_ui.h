@@ -118,6 +118,7 @@ static bool LuiDiagnosticsAvailable() noexcept
 #include "gh_download_progress.h"
 #include "gh_background_download.h"
 #include "../../corpus/downloader/cm_install_marker.h"
+#include "../../corpus/downloader/cm_title_files.h"
 #include "gh_download_speeds.h"
 #include "gh_game_return.h"
 #include "gh_steam_library_source.h"
@@ -1011,7 +1012,7 @@ static void LuiTitleState(const LauncherItem& it, GhUiBadge& chip, std::wstring&
         verb = L"Install";
     } else if (!it.updateBranch.empty()) {
         chip.label.set(L"Branch update"); chip.role = GH_ROLE_WARN; chip.filled = false;
-        verb = L"Install " + it.updateBranch;
+        verb = L"Verify " + it.updateBranch;
     } else if (it.incomplete) {
         chip.label.set(L"Part copied");   chip.role = GH_ROLE_WARN;     chip.filled = false;
         verb = L"Resume";
@@ -1081,7 +1082,7 @@ static GhUiModalVM LuiTitleModel(const LauncherItem& it)
         mv.note.setElided((it.display + L" " + it.blocked +
                            L".  Install it from Updates, then try again.").c_str());
     else if (!it.updateBranch.empty())
-        mv.note.setElided((L"Switch to Steam’s " + it.updateBranch + L" build. Matching files are reused.").c_str());
+        mv.note.setElided((L"Check Steam’s " + it.updateBranch + L" build and repair missing files. Matching files are reused.").c_str());
     else if (!compatLine.empty())
         mv.note.setElided(compatLine.c_str());
     else if (it.kind == LauncherItem::kAcquire)
@@ -1716,6 +1717,18 @@ static bool LuiGuestOnDisk(std::wstring guest)
 // --- installed: D:\DevelopmentFiles\gh_games (Dev scratch) then leftover
 // <LocalState>\game. One row per steam_appid.txt. Guest is an absolute path so
 // RunGuest uses the USB/ABSOLUTE branch.
+static bool LuiAmd64Image(const std::wstring& path)
+{
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    uint8_t header[4096];
+    DWORD count = 0;
+    const bool read = ReadFile(file, header, sizeof header, &count, nullptr) != FALSE;
+    CloseHandle(file);
+    return read && ghtitlefiles::Amd64(header, count);
+}
+
 static const GhTitle* LuiSteamInstallTitle(uint32_t app)
 {
     if (app) for (const auto& title : GhTitles())
@@ -1723,16 +1736,28 @@ static const GhTitle* LuiSteamInstallTitle(uint32_t app)
     return nullptr;
 }
 
+static bool LuiBranchFilesReady(const std::wstring& folder, const GhTitle& title)
+{
+    return LuiFileSize(folder + title.launch) >= 64 &&
+        ghtitlefiles::Complete(title.steamAppId, title.steamBranch, [&](const ghtitlefiles::Entry& file) {
+            const auto path = folder + GhUtf8ToW(file.path);
+            return file.amd64 ? LuiAmd64Image(path) : LuiFileSize(path) > 0;
+        });
+}
+
 static std::string LuiSteamBranchRecord(const GhTitle& title)
 {
-    return "app=" + std::to_string(title.steamAppId) + "\nbranch=" + title.steamBranch + "\n";
+    // Older stamps only established that a file named like the executable
+    // was present. Verify that tree once against both current manifests.
+    return "app=" + std::to_string(title.steamAppId) + "\nbranch=" + title.steamBranch + "\nlayout=2\n";
 }
 
 static bool LuiSteamBranchMatches(const std::wstring& folder, const GhTitle& title)
 {
     std::vector<uint8_t> record;
     return ghrepo::ReadFileAll(folder + L"nexia_steam_branch.txt", record, 128) &&
-           std::string(record.begin(), record.end()) == LuiSteamBranchRecord(title);
+           std::string(record.begin(), record.end()) == LuiSteamBranchRecord(title) &&
+           LuiBranchFilesReady(folder, title);
 }
 
 static void LuiSrcInstalledScan(std::vector<LauncherItem>& out, const std::wstring& gameDir, const wchar_t* tag)
@@ -2287,11 +2312,12 @@ static bool LuiAcquireGame(const GhAddonApi& api, GhAddonRow& row, int mode)
     // A fresh download needs no verification pass. On every older managed
     // tree, compare shipped files to the selected branch's Steam manifests.
     const bool migrate = !LuiSteamBranchMatches(dir, *title) &&
-        (row.kind == GH_ROW_LAUNCH || ghdl::read_install_marker(dir, row.app) != ghdl::InstallState::Missing);
+        (row.kind == GH_ROW_LAUNCH || LuiFileSize(dir + title->launch) ||
+         ghdl::read_install_marker(dir, row.app) != ghdl::InstallState::Missing);
     if (!api.acquire(&row, migrate ? GH_ACQ_VERIFY : mode)) return false;
     if (ghdl::read_install_marker(dir, row.app) != ghdl::InstallState::Complete ||
-        LuiFileSize(dir + title->launch) < 64) {
-        Diag("STEAM branch verification missing completion marker or expected executable");
+        !LuiBranchFilesReady(dir, *title)) {
+        Diag("STEAM branch verification missing completion marker, content or native files");
         return false;
     }
     return ghrepo::WriteFileAtomic(dir + L"nexia_steam_branch.txt", LuiSteamBranchRecord(*title));
@@ -4145,7 +4171,7 @@ static const GhTitle* LuiWorkshopTitle(const LauncherItem& it)
 
 enum class LuiMenuAction {
     None, Install, Refresh, Repair, Account, RenewSteam, Remove, SignOut, FastDownloads,
-    Mods, Workshop, Pin, PinLoadouts, Subscription, Mount, Verify, Uninstall, Updates, Settings, FromPc
+    Mods, Workshop, Pin, PinLoadouts, Subscription, Mount, Verify, Uninstall, Updates, Settings, FromPc, AfterIntro
 };
 struct LuiActionRow { LuiMenuAction action; const wchar_t* label; };
 
@@ -11320,6 +11346,12 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
 #endif
                     if (LuiWorkshopTitle(current)) actions.push_back({LuiMenuAction::Workshop,L"Workshop"});
                     if (LuiModsOffered(current)) actions.push_back({LuiMenuAction::Mods,L"Mods"});
+                    if (current.kind == LauncherItem::kLaunch && !current.incomplete && current.blocked.empty() &&
+                        current.source && !strcmp(current.source, "installed")) {
+                        const auto* profile = LuiSteamInstallTitle(current.app);
+                        if (profile && !profile->afterIntroMap.empty())
+                            actions.push_back({LuiMenuAction::AfterIntro, L"Start after tram (new game)"});
+                    }
                     if (LuiCanVerify(current)) actions.push_back({LuiMenuAction::Verify,L"Verify files"});
                     if (LuiCanUninstall(current)) actions.push_back({LuiMenuAction::Uninstall,L"Uninstall"});
                     titleAction = LuiChooseAction(L"Game options", std::move(actions));
@@ -11424,7 +11456,9 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
             transition();
             continue;
         }
-        if (titleAction != LuiMenuAction::None) continue;
+        // A chapter start goes through the same install, Steam, Workshop,
+        // backup and relaunch gates as Play. Arm it only at final selection.
+        if (titleAction != LuiMenuAction::None && titleAction != LuiMenuAction::AfterIntro) continue;
         if (!LuiDashboardEnabled() && (pressed & XINPUT_GAMEPAD_START) && !titleOpen && !g_pickOskOpen) {
             auto tool = LuiChooseAction(L"Library tools", {{LuiMenuAction::Updates,L"Updates"},
                 {LuiMenuAction::Settings,L"Settings"}, {LuiMenuAction::FromPc,L"From a PC"}});
@@ -11520,6 +11554,7 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                 notice(L"Could not apply the Workshop launch settings. Check available storage and retry.");
                 continue;
             }
+            g_afterIntroOnce = titleAction == LuiMenuAction::AfterIntro;
             g_launcherSelectedApp = it.app;
             g_launcherSelectedName = it.display;
 #ifdef GH_PACKAGED_STEAM_LIBRARY

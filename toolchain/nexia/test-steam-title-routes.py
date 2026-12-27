@@ -16,6 +16,7 @@ def section(source, start, end):
 
 harness = r"""
 #include "gh_json.h"
+#include "../../corpus/downloader/cm_title_files.h"
 #include "gh_guest_library.h"
 #include "gh_console_tuning_policy.h"
 #include <cwctype>
@@ -35,6 +36,7 @@ static uint64_t version = UINT64_MAX;
 static uint64_t GhOwnPackageVersion() { return version; }
 """
 harness += section(loader, "struct GhTitleKnob {", "static const GhTitle* g_title")
+harness += section(loader, "struct GhLaunchMarker {", "static std::wstring GhUtf8ToW(")
 harness += section(loader, "static bool GhParseVersion(", "// Our own package version")
 harness += section(loader, "static bool GhSafeName(", "static void GhTitlesLoadDir(")
 harness += "static std::vector<GhTitle> titles; static const auto& GhTitles() { return titles; }\n"
@@ -55,7 +57,7 @@ static InstallState read_install_marker(const std::wstring&, unsigned) { return 
 }
 namespace ghrepo {
 bool ReadFileAll(const std::wstring& path, std::vector<uint8_t>& out, size_t max) {
-    if (path==L"gh_graphics_220.txt") {
+    if (path==L"gh_graphics_220.txt" || path==L"gh_graphics_70.txt" || path==L"gh_graphics_10.txt") {
         out.assign(graphicsRecord.begin(),graphicsRecord.end()); return out.size()>0 && out.size()<=max;
     }
     assert(path == stamp); out.assign(saved.begin(),saved.end()); return !saved.empty() && out.size() <= max;
@@ -65,7 +67,9 @@ bool WriteFileAtomic(const std::wstring& path, const std::string& data) {
 }
 }
 static std::wstring LuiInstallDir(unsigned, const std::wstring&) { return L"game"; }
-static unsigned LuiFileSize(const std::wstring& path) { assert(path == L"game\\gmod_win64.exe"); return size; }
+static std::wstring badFile;
+static unsigned LuiFileSize(const std::wstring& path) { return path==badFile ? 0 : size; }
+static bool LuiAmd64Image(const std::wstring& path) { return path!=badFile && size>=64; }
 static void Diag(const char*) {}
 """
 harness += r"""
@@ -108,8 +112,11 @@ static void CheckLibraries(const GhTitle& title) {
     assert(call(resolve(L"engine")) == 1);
     assert(call(resolve(L"menu.dll",L"game\\garrysmod\\bin\\win64\\")) == 2);
     assert(resolve(L"menu.dll") == L"game\\menu.dll"); // no previous importer's directory leaks
-    assert(resolve(L"order.dll") == L"game\\order.dll");
-    assert(resolve(L"hint.dll") == L"game\\hint\\hint.dll");
+    assert(resolve(L"order.dll") == L"game\\bin\\win64\\order.dll");
+    assert(resolve(L"order.dll", L"game\\") == L"game\\bin\\win64\\order.dll");
+    assert(resolve(L"hint.dll") == L"game\\bin\\win64\\hint.dll");
+    assert(resolve(L"hint.dll", L"game\\hint\\") == L"game\\hint\\hint.dll");
+    assert(ghlibpath::Resolve(L"order.dll", L"game\\", {}, {}, hint, exists) == L"game\\order.dll");
     assert(resolve(L"bin\\engine.dll",L"game\\bin\\win64\\") == L"game\\bin\\engine.dll");
     assert(resolve(L"X:\\elsewhere\\engine.dll") == L"X:\\elsewhere\\engine.dll");
     assert(ghlibpath::Resolve(L"engine.dll", L"game\\", {}, {}, hint, exists) == L"game\\engine.dll");
@@ -154,7 +161,62 @@ int main(int argc, char** argv) {
     g_modArgs=L" -h 600"; assert(GuestExtraArgs(L"hl2.exe")==stock); g_modArgs.clear();
     g_customRun=true; g_customArgs=L" -w 800"; assert(GuestExtraArgs(L"hl2.exe")==g_customArgs); g_customRun=false;
     graphicsRecord="bad"; assert(GuestExtraArgs(L"hl2.exe")==stock);
+    // A new campaign after the tram must survive the two restart paths
+    // without becoming an option for another title that uses hl.exe.
+    selectedApp=70;
+    const auto* hl = LuiSteamInstallTitle(70);
+    assert(hl && hl->installCwd && hl->afterIntroMap==L"c1a0");
+    auto initial=GuestExtraArgs(L"hl.exe");
+    assert(initial.find(L"+map")==std::wstring::npos);
+    for (const auto& reason : {"", "steam-retry", "steam-retry-vanilla"}) {
+        GhLaunchMarker marker;
+        std::vector<std::string> fields{"hl","hl.exe","70"};
+        if (*reason) fields.push_back(reason);
+        fields.push_back("after-intro");
+        GhReadLaunchOptions(marker,fields);
+        assert(marker.afterIntro && marker.steamRetry==bool(*reason));
+        assert(marker.vanilla==(std::string(reason)=="steam-retry-vanilla"));
+        g_afterIntroOnce=marker.afterIntro;
+        assert(GuestExtraArgs(L"hl.exe")==initial+L" +map c1a0");
+    }
+    GhLaunchMarker normal;
+    GhReadLaunchOptions(normal, {"hl","hl.exe","70","steam-retry"});
+    assert(normal.steamRetry && !normal.afterIntro);
+    GhReadLaunchOptions(normal, {"hl","hl.exe","70","unknown","after-intro"});
+    assert(!normal.afterIntro && !normal.steamRetry);
+    selectedApp=10;
+    assert(GuestExtraArgs(L"hl.exe").find(L"+map")==std::wstring::npos);
+    selectedApp=0;
+    assert(GuestExtraArgs(L"hl.exe").find(L"+map")==std::wstring::npos);
+    selectedApp=70;
+    g_customRun=true; assert(GuestExtraArgs(L"hl.exe")==g_customArgs); g_customRun=false;
+    model="ONE"; assert(GuestExtraArgs(L"hl.exe").ends_with(L"-w 1280 -h 720 +map c1a0"));
+    model="SERIES_X"; g_afterIntroOnce=false;
+    assert(GuestExtraArgs(L"hl.exe")==initial);
+    GhTitle profile=*hl; profile.afterIntroMap=L"other"; profile.installCwd=false;
+    GhTitleUsePackagedGraphics(hl,profile);
+    assert(profile.afterIntroMap==L"c1a0" && profile.installCwd);
+    GhTitleUsePackagedGraphics(nullptr,profile); assert(profile.afterIntroMap.empty() && !profile.installCwd);
+    for (auto name : {"../map", "a +quit", "a;b", ""}) {
+        ghjson::Value parsed; std::string why,notes;
+        std::string doc=R"({"schema":"greenhouse.title/1","id":"demo","match":{"exe":"demo.exe","launch":"demo.exe","steamAppId":70,"afterIntroMap":")";
+        doc+=name; doc+="\"}}";
+        assert(ghjson::Parse(doc,parsed,why));
+        GhTitle invalid; assert(!GhTitleFromJson(parsed,invalid,why,notes));
+    }
+    selectedApp=4000;
     const GhTitle& title = *LuiSteamInstallTitle(4000);
+    assert(title.installCwd && title.afterIntroMap.empty());
+    // Test the image probe without loading any game content.
+    uint8_t pe[256]{'M','Z'}; pe[60]=80; pe[80]='P'; pe[81]='E';
+    pe[84]=0x64; pe[85]=0x86; pe[104]=0x0b; pe[105]=0x02;
+    assert(ghtitlefiles::Amd64(pe,sizeof pe));
+    assert(!ghtitlefiles::Amd64(pe,105));
+    pe[84]=0x4c; pe[85]=0x01; assert(!ghtitlefiles::Amd64(pe,sizeof pe));
+    pe[63]=0xff; assert(!ghtitlefiles::Amd64(pe,sizeof pe));
+    for (unsigned denied : {4001U,4002U})
+        assert(!ghtitlefiles::Complete(4000,"public",[&](auto file) { return file.depot!=denied; }));
+    assert(ghtitlefiles::Complete(70,"public",[](auto) { return false; }));
     assert(title.steamBranch == "public" && title.launch == L"gmod_win64.exe");
     assert(title.libraryDir == L"bin\\win64\\");
     CheckLibraries(title);
@@ -179,6 +241,18 @@ int main(int argc, char** argv) {
     GhTitle local = title;
     local.libraryDir.clear(); local.steamBranch = "x86-64"; local.previousSteamBranch.clear();
     local.launch = L"bin\\win64\\gmod.exe"; local.exe = L"gmod.exe"; local.input = "custom";
+    for (auto branch : {"", "public", "x86-64"}) {
+        auto stale=local;
+        stale.steamBranch=branch;
+        stale.argsByConsole={{"SERIES_X",L"old"}};
+        stale.steamSkipDepots={4002};
+        GhTitleApplySteamRoute(title,stale);
+        GhTitleUsePackagedGraphics(&title,stale);
+        assert(stale.steamBranch=="public" && stale.launch==title.launch && stale.input=="custom");
+        assert(stale.installCwd && stale.argsByConsole.empty() && stale.steamSkipDepots.empty());
+    }
+    auto same=title; same.libraryDir=L"bin\\"; same.steamBranch.clear();
+    GhTitleApplySteamRoute(title,same); assert(same.libraryDir==title.libraryDir && same.steamBranch=="public");
     auto other = local; other.steamBranch = "another-branch";
     GhTitleApplySteamRoute(title,other); assert(other.exe == L"gmod.exe");
     GhTitleApplySteamRoute(title,local);
@@ -200,6 +274,18 @@ int main(int argc, char** argv) {
     assert(!LuiAcquireGame(api,row,GH_ACQ_NEW) && saved.empty());
     writeOK=true;
     assert(LuiAcquireGame(api,row,GH_ACQ_NEW) && LuiSteamBranchMatches(L"game\\",title));
+    assert(LuiAcquireGame(api,row,GH_ACQ_NEW) && calledWith==GH_ACQ_NEW);
+    for (const auto& file : ghtitlefiles::Files) {
+        if (file.app!=4000) continue;
+        badFile=std::wstring(L"game\\")+GhUtf8ToW(file.path);
+        assert(!LuiSteamBranchMatches(L"game\\",title));
+        assert(!LuiAcquireGame(api,row,GH_ACQ_NEW) && calledWith==GH_ACQ_VERIFY);
+        badFile.clear();
+    }
+    saved="app=4000\nbranch=public\n"; // old marker does not validate both depots
+    assert(!LuiSteamBranchMatches(L"game\\",title));
+    assert(LuiAcquireGame(api,row,GH_ACQ_NEW) && calledWith==GH_ACQ_VERIFY);
+    assert(LuiSteamBranchMatches(L"game\\",title));
     saved="app=70\nbranch=public\n"; assert(!LuiSteamBranchMatches(L"game\\",title));
     row.app=70; assert(LuiAcquireGame(api,row,GH_ACQ_NEW) && calledWith==GH_ACQ_NEW);
 }
@@ -221,4 +307,4 @@ with TemporaryDirectory() as directory:
         candidate.touch()
     subprocess.run([test, *(ROOT / "corpus/titles" / (name + ".ghtitle.json")
                             for name in ("cstrike", "hl", "garrysmod", "hl2", "portal"))], cwd=work, check=True)
-print("Steam title lookup, native library directories, superseded launch routes and interrupted branch updates passed")
+print("Steam launch routes, mixed architectures, branch repair and one-shot campaign starts passed")

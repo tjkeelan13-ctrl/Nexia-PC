@@ -9,6 +9,11 @@ The experimental Steam build keeps a row of up to five recent games on Home. Pre
 
 Press **Y** on Home to see pinned shortcuts. Press **Y** again to edit up to 25 pins. A game pin opens the full game page. Pin an individual game or its Workshop loadouts from **Game options**, or press **X** on a recent game. Pins also support direct shortcuts to tools, settings and updates. Shortcuts are local to this installation. Unavailable pins stay hidden on Home and can be removed in the editor. A shortcut never grants access to a game.
 
+## Game recovery
+
+- **Garry’s Mod** uses the public Windows x64 build. With Steam signed in, select **Verify public** on an older installation. Nexia checks the existing files against Steam, repairs mismatches and checks the engine, launcher, client, server and base content. Press **Play** when verification finishes.
+- **Half-Life** offers a one-time campaign start. Open the installed game in Library, move right to **Game options**, press **A**, then select **Start after tram (new game)**. The game starts Anomalous Materials fresh and may update its autosaves. The next **Play** starts normally. Use **Load Game** for an earlier manual save.
+
 ## Console tools
 
 Go to **System → Console tools**. With the controller, use **A** to select, **B** to go back and the D-pad or left stick to move.

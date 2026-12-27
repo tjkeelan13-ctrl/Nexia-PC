@@ -2,6 +2,11 @@
 
 ## Experimental integration builds
 
+- **Garry’s Mod** repairs old launch settings and prioritizes the public build’s 64-bit engine. Select **Verify public** once for an existing install. Nexia checks the game content and Windows files, reuses matching files and leaves Workshop subscriptions alone.
+- **Steam downloads** retry a manifest if the connection drops after only part of it arrives.
+- **Half-Life** now uses the game directory consistently for navigation files. If the guard still stalls, open **Library → Half-Life → Game options → Start after tram (new game)** to begin Anomalous Materials. This starts a fresh chapter for one launch. Normal Play and Load Game remain available.
+- Guard movement and Garry’s Mod gameplay still need a Series X retest.
+
 - **Steam QR sign-in** opens after a reinstall, even when a saved account can be recovered. To request a fresh code without signing out, highlight **System → Updates → Steam**, press **Menu (☰)** and select the QR option. [Sign-in and recovery](docs/steam/sign-in.md#qr-sign-in)
 - **Steam connection recovery** tries a secure WebSocket on port 443 and an encrypted TCP connection. The sign-in screen now identifies which step failed. Live Steam sign-in still needs a Series X test.
 

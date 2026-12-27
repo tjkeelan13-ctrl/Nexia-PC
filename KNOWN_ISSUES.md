@@ -24,7 +24,7 @@ beyond the title screen, so gameplay and frame rate remain untested.
 
 ### NXP-GMOD-LOAD-001 — Exit during public-build loading
 
-Open. The December 4 report on 0.1.2.36 records a frame, one or more calls to an unresolved API, and guest exit status 1. It contains no exception, API name or add-on count. The next candidate fixes lookup of the public build’s engine and nested module dependencies. Reaching a playable map on Xbox is the acceptance check. [Three-title retest](COMPATIBILITY.md#december-4-series-x-retest-on-01236)
+Open. The December 4 report on 0.1.2.36 records a frame, one or more calls to an unresolved API, and guest exit status 1. It contains no exception, API name or add-on count. The current candidate prioritizes the native engine over legacy root and search-path DLLs, starts in the writable game directory and verifies the Windows and content depots. Older managed installs show **Verify public** once. Reaching a playable map on Xbox is the acceptance check. [Three-title retest](COMPATIBILITY.md#december-4-series-x-retest-on-01236)
 
 ### NXP-GMOD-NET-001 — Find Multiplayer Game
 
@@ -264,7 +264,9 @@ The player reported that in-game Quit could either crash Half-Life or leave it f
 
 **Open. Campaign progression blocked, player movement and camera still responsive.** A prior upstream run crossed two opening map transitions. Its notes end before confirming that the guard opens the door. Valve's published game code uses map-specific navigation graphs and coordinates scripted movement and animation before firing a sequence's targets. Those are investigation targets. The reports received so far do not identify the exact entity or trigger in the retail map. [Original x86 run](docs/writeups/x86-native.md) · [Valve navigation code](https://github.com/ValveSoftware/halflife/blob/b1b5cf5892918535619b2937bb927e46cb097ba1/dlls/nodes.cpp) · [Valve scripted sequence code](https://github.com/ValveSoftware/halflife/blob/b1b5cf5892918535619b2937bb927e46cb097ba1/dlls/scripted.cpp)
 
-Source inspection found that several 32-bit directory calls could miss the game directory that Nexia uses for file opens. The fix routes graph-directory creation, file attributes and enumeration through the same guest filesystem. A synthetic mapped-directory test covers these calls. Whether this accounts for the guard on Series X is still open.
+Source inspection found that several 32-bit directory calls could miss the game directory that Nexia uses for file opens. The fix routes graph-directory creation, file attributes and enumeration through the same guest filesystem. A synthetic mapped-directory test covers these calls. The next change also uses the writable install for new relative files, the native working directory and x86 full-path calls. Whether this accounts for the guard on Series X is still open.
+
+To keep playing, open **Library → Half-Life → Game options → Start after tram (new game)**. This requests a fresh start on `c1a0` for one launch, leaving normal Play available. The game can update autosave slots. Test the guard separately using an earlier save.
 
 If the guard stops while movement still works, open **Menu + View** while still on the tram, press **Y**, then **A** to send the sequence report. The last recognized map read, matching graph-file lookup and recent game-frame activity give the next investigation a specific checkpoint. A missing graph can also be rebuilt during normal play.
 

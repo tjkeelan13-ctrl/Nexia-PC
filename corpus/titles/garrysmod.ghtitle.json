@@ -6,6 +6,7 @@
     "exe": "gmod_win64.exe",
     "launch": "gmod_win64.exe",
     "libraryDir": "bin/win64",
+    "installCwd": true,
     "steamAppId": 4000,
     "steamBranch": "public",
     "workshop": true,

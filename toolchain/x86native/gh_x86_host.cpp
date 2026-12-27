@@ -47,7 +47,13 @@ static HRESULT WINAPI Bed_D3D11CreateDeviceAndSwapChain(IDXGIAdapter*, D3D_DRIVE
 static std::wstring GhResolveGuestFilePath(const wchar_t* path) { return path ? path : L""; }
 
 // The standalone host imports these from the outer launcher, including its VFS.
+static constexpr bool g_useInstallCwd = false;
 static const auto Bed_CreateDirectoryW = CreateDirectoryW;
+static const auto Bed_GetCurrentDirectoryA = GetCurrentDirectoryA;
+static const auto Bed_GetCurrentDirectoryW = GetCurrentDirectoryW;
+static const auto Bed_SetCurrentDirectoryW = SetCurrentDirectoryW;
+static const auto Bed_GetFullPathNameA = GetFullPathNameA;
+static const auto Bed_GetFullPathNameW = GetFullPathNameW;
 static const auto Bed_GetFileAttributesW = GetFileAttributesW;
 static const auto Bed_GetFileAttributesExW = GetFileAttributesExW;
 static const auto Bed_FindFirstFileA = FindFirstFileA;

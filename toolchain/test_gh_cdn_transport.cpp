@@ -1,6 +1,7 @@
 #include "cm_cdn_transport.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <cstdint>
@@ -9,6 +10,59 @@
 #include <vector>
 
 using Bytes = std::vector<uint8_t>;
+using ghdl::read_sized_chunk;
+
+struct ManifestReader {
+    using DWORD = uint32_t;
+    struct Response {
+        Bytes payload;
+        DWORD declared;
+        bool failAfterData;
+        bool sent = false;
+    };
+    using Handle = Response*;
+    static constexpr DWORD WINHTTP_QUERY_CONTENT_LENGTH = 5, WINHTTP_QUERY_FLAG_NUMBER = 8;
+    static constexpr auto WINHTTP_HEADER_NAME_BY_INDEX = nullptr, WINHTTP_NO_HEADER_INDEX = nullptr;
+    static bool WinHttpQueryHeaders(Handle h, DWORD query, void*, DWORD* length, DWORD* size, void*) {
+        assert(query == (WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER) && *size == sizeof(DWORD));
+        if (!h->declared) return false;
+        *length = h->declared;
+        return true;
+    }
+    static bool WinHttpReadData(Handle h, uint8_t* dest, DWORD capacity, DWORD* received) {
+        if (h->sent) { *received = 0; return !h->failAfterData; }
+        assert(h->payload.size() <= capacity);
+        std::memcpy(dest, h->payload.data(), h->payload.size());
+        *received = static_cast<DWORD>(h->payload.size());
+        h->sent = true;
+        return true;
+    }
+    struct Metrics { void AddNetworkBytes(DWORD) {} };
+    Metrics* metrics = nullptr;
+    const std::atomic<bool>* stop = nullptr;
+    bool legacy = true;
+    size_t bodyLimit = SIZE_MAX;
+#include "cm_read_body.inc"
+};
+
+static void exerciseManifestRetry() {
+    ManifestReader reader;
+    std::vector<std::string> attempts;
+    auto fetch = [&](const std::string& host) {
+        attempts.push_back(host);
+        // First transfer fails mid-read, second ends early, third is complete.
+        ManifestReader::Response response{{1}, 2, false};
+        if (attempts.size() == 1) { response.declared = 0; response.failAfterData = true; }
+        if (host == "B") response.payload = {2, 3};
+        return reader.readBody(&response);
+    };
+    const auto body = ghdl::cdn_get_with_retry({"A", "B"}, fetch, [] { return false; });
+    assert((attempts == std::vector<std::string>{"A", "A", "B"}));
+    assert(body == Bytes({2, 3}));
+    ManifestReader::Response streamed{{4, 5}, 0, false}, overlong{{6, 7}, 1, false};
+    assert(reader.readBody(&streamed) == streamed.payload);
+    assert(reader.readBody(&overlong).empty());
+}
 
 struct MockTransport {
     using Handle = int;
@@ -206,6 +260,7 @@ static void exerciseRetryPolicy() {
 }
 
 int main() {
+    exerciseManifestRetry();
     exerciseSizedChunk();
     exerciseTransfers();
     exerciseHostSwitch();

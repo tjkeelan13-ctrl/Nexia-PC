@@ -364,6 +364,32 @@ static DWORD Bed_GetFileAttributesW(const wchar_t* path) {
 static BOOL Bed_GetFileAttributesExW(const wchar_t* path, GET_FILEEX_INFO_LEVELS level, void* data) {
     return GetFileAttributesExW(FixtureFile(path).c_str(), level, data);
 }
+static std::wstring fixtureCwd = L"Q:\\fixture";
+static BOOL Bed_SetCurrentDirectoryW(const wchar_t* path) {
+    fixtureCwd = path;
+    return TRUE;
+}
+template<class Char>
+static DWORD FixtureDirectory(DWORD count, Char* dst) {
+    if (count <= fixtureCwd.size()) return static_cast<DWORD>(fixtureCwd.size() + 1);
+    for (size_t i = 0; i <= fixtureCwd.size(); ++i) dst[i] = static_cast<Char>(fixtureCwd[i]);
+    return static_cast<DWORD>(fixtureCwd.size());
+}
+static DWORD Bed_GetCurrentDirectoryW(DWORD count, LPWSTR dst) { return FixtureDirectory(count, dst); }
+static DWORD Bed_GetCurrentDirectoryA(DWORD count, LPSTR dst) { return FixtureDirectory(count, dst); }
+static DWORD Bed_GetFullPathNameW(LPCWSTR path, DWORD count, LPWSTR dst, LPWSTR* part) {
+    const auto full = std::filesystem::path(fixtureCwd) / path;
+    return GetFullPathNameW(full.c_str(), count, dst, part);
+}
+static DWORD Bed_GetFullPathNameA(LPCSTR path, DWORD count, LPSTR dst, LPSTR* part) {
+    const auto full = std::filesystem::path(fixtureCwd) / path;
+    return GetFullPathNameA(full.string().c_str(), count, dst, part);
+}
+static bool WriteGuestPointer(uint32_t slot, uint64_t pointer, const char*) {
+    assert(slot && pointer <= UINT32_MAX);
+    *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(slot)) = static_cast<uint32_t>(pointer);
+    return true;
+}
 static HANDLE GhModOvlFind(const wchar_t* pattern, FINDEX_INFO_LEVELS level, WIN32_FIND_DATAW* first) {
     if (std::wcscmp(pattern, L"Q:\\fixture\\merged\\*.node")) return nullptr;
     std::vector<WIN32_FIND_DATAW> rows;
@@ -392,6 +418,12 @@ static void CheckGuestDirectorySearch(ghx86::Machine& machine)
         assert(MultiByteToWideChar(CP_ACP, 0, page, -1, reinterpret_cast<wchar_t*>(page + 512), 256));
     };
     ghx86::RegisterFileSearchBeds<NoAttributes>(machine.registry);
+    ghx86::RegisterDirectoryPathBeds<true, WriteGuestPointer>(machine.registry);
+    ghx86::ThunkRegistry scratch;
+    ghx86::RegisterDirectoryPathBeds<false, WriteGuestPointer>(scratch);
+    assert(!scratch.find("kernel32.dll", "GetCurrentDirectoryA"));
+    assert(!scratch.find("kernel32.dll", "SetCurrentDirectoryW"));
+    assert(scratch.find("kernel32.dll", "GetFullPathNameA"));
     auto call = [&](const char* name, std::initializer_list<uint32_t> args) {
         const auto* api = machine.registry.find("kernel32.dll", name);
         assert(api && api->stack_bytes == args.size() * 4);
@@ -404,6 +436,35 @@ static void CheckGuestDirectorySearch(ghx86::Machine& machine)
     std::ofstream(fixtureRoot / L"graphs/a.node") << "one";
     std::ofstream(fixtureRoot / L"graphs/b.node") << "two";
     std::ofstream(fixtureRoot / L"overlay/c.node") << "three";
+    const auto hostCwd = fs::current_path();
+    for (bool wide : {false, true}) {
+        const auto set = wide ? "SetCurrentDirectoryW" : "SetCurrentDirectoryA";
+        const auto get = wide ? "GetCurrentDirectoryW" : "GetCurrentDirectoryA";
+        const auto full = wide ? "GetFullPathNameW" : "GetFullPathNameA";
+        const auto input = wide ? addr + 512 : addr;
+        const auto output = addr + 1024;
+        path("graphs");
+        assert(call(set, {input}) && fixtureCwd == L"Q:\\fixture\\graphs");
+        path("missing");
+        assert(!call(set, {input}) && fixtureCwd == L"Q:\\fixture\\graphs");
+        assert(call(get, {0, 0}) == fixtureCwd.size() + 1);
+        assert(call(get, {256, output}) == fixtureCwd.size());
+        if (wide) assert(!wcscmp((wchar_t*)(page + 1024), L"Q:\\fixture\\graphs"));
+        else assert(!strcmp(page + 1024, "Q:\\fixture\\graphs"));
+        std::strcpy(page, "a.node");
+        std::wcscpy((wchar_t*)(page + 512), L"a.node");
+        auto* part = reinterpret_cast<uint32_t*>(page + 2048);
+        part[0] = part[1] = 0x5a5a5a5a;
+        const auto chars = static_cast<uint32_t>(fixtureCwd.size() + 1 + strlen("a.node"));
+        assert(call(full, {input, 1, output, addr + 2048}) == chars + 1 && part[0] == 0x5a5a5a5a);
+        assert(call(full, {input, 256, output, addr + 2048}) == chars);
+        assert(part[0] == output + (fixtureCwd.size() + 1) * (wide ? sizeof(wchar_t) : 1));
+        assert(part[1] == 0x5a5a5a5a);
+        assert(call(wide ? "GetFileAttributesW" : "GetFileAttributesA", {output}) != INVALID_FILE_ATTRIBUTES);
+        path("overlay");
+        assert(call(set, {input}) && fixtureCwd == L"Q:\\fixture\\overlay");
+    }
+    assert(fs::current_path() == hostCwd);
     path("graphs\\a.node");
     const auto attributes = call("GetFileAttributesA", {addr});
     assert(attributes != INVALID_FILE_ATTRIBUTES && attributes == call("GetFileAttributesW", {addr + 512}));

@@ -5,6 +5,8 @@
   "match": {
     "exe": "hl.exe",
     "launch": "hl.exe",
+    "installCwd": true,
+    "afterIntroMap": "c1a0",
     "steamAppId": 70
   },
   "requires": {
