@@ -16,7 +16,7 @@ enum class TraceEvent : uint8_t {
     WindowClassRegistered, WindowHandleReturned, X86CrtAbort,
     X86CrtAssert, X86CrtTerminate, X86CrtParameter, X86CrtPurecall, X86CrtLength, X86CrtThread,
     X86AssertGameUi, X86AssertVgui, X86AssertInput, X86AssertEngine, X86AssertFiles,
-    GlDeviceContext, GlPixelFormat, GlCurrent, GlSwap
+    GlDeviceContext, GlPixelFormat, GlCurrent, GlSwap, GlSecondDc, GlSecondFormat, GlSecondCurrent
 };
 
 inline constexpr auto TraceNames = std::to_array<std::string_view>({
@@ -26,9 +26,10 @@ inline constexpr auto TraceNames = std::to_array<std::string_view>({
     "window_class_registered", "window_handle_returned", "x86_crt_abort",
     "x86_crt_assert", "x86_crt_terminate", "x86_crt_parameter", "x86_crt_purecall", "x86_crt_length", "x86_crt_thread",
     "x86_assert_gameui", "x86_assert_vgui", "x86_assert_input", "x86_assert_engine", "x86_assert_files",
-    "gl_device_context", "gl_pixel_format", "gl_current", "gl_swap"
+    "gl_device_context", "gl_pixel_format", "gl_current", "gl_swap",
+    "gl_second_dc", "gl_second_format", "gl_second_current"
 });
-static_assert(TraceNames.size() == static_cast<size_t>(TraceEvent::GlSwap) + 1);
+static_assert(TraceNames.size() == static_cast<size_t>(TraceEvent::GlSecondCurrent) + 1);
 
 inline constexpr TraceEvent CrtMarker(std::string_view symbol)
 {
@@ -158,6 +159,7 @@ public:
         trace = {};
         insideEntry = false;
         armWindowOnEntry = captureGuestWindow;
+        secondDc = 0;
         pendingWindowEvents = {};
         ++generation;
         if (!generation) ++generation;
@@ -186,7 +188,18 @@ public:
                 2 + size_t(event) - size_t(TraceEvent::GlDeviceContext) :
                 size_t(event) - size_t(TraceEvent::WindowClassRegistered);
             auto& pending = pendingWindowEvents[slot];
-            if (!pending) return;
+            if (!pending) {
+                // One extra DC acquisition after the probe context is current
+                // and before the first swap. Never record handles or GL strings.
+                if (!pendingWindowEvents[5] || pendingWindowEvents[4]) return;
+                if (event == TraceEvent::GlDeviceContext && !secondDc) {
+                    secondDc = 1; event = TraceEvent::GlSecondDc;
+                } else if (event == TraceEvent::GlPixelFormat && secondDc == 1) {
+                    secondDc = 2; event = TraceEvent::GlSecondFormat;
+                } else if (event == TraceEvent::GlCurrent && (secondDc == 1 || secondDc == 2)) {
+                    secondDc = 3; event = TraceEvent::GlSecondCurrent;
+                } else return;
+            }
             pending = false;
         } else if (event == TraceEvent::GuestException || event == TraceEvent::GuestExit ||
                    event == TraceEvent::EntryReturned) {
@@ -217,6 +230,7 @@ private:
     std::mutex mutex;
     uint64_t generation = 0;
     bool armWindowOnEntry = false, insideEntry = false;
+    unsigned secondDc = 0;
     std::array<bool, 6> pendingWindowEvents{};
     Trace trace;
 };

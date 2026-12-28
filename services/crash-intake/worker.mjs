@@ -56,7 +56,8 @@ const crtFailures = new Set(['x86_crt_abort', 'x86_crt_assert', 'x86_crt_termina
   'x86_crt_parameter', 'x86_crt_purecall', 'x86_crt_length', 'x86_crt_thread',
   'x86_assert_gameui', 'x86_assert_vgui', 'x86_assert_input', 'x86_assert_engine', 'x86_assert_files']);
 const windowEvents = new Set(['window_class_registered', 'window_handle_returned',
-  'gl_device_context', 'gl_pixel_format', 'gl_current', 'gl_swap']);
+  'gl_device_context', 'gl_pixel_format', 'gl_current', 'gl_swap',
+  'gl_second_dc', 'gl_second_format', 'gl_second_current']);
 
 function validEvents(events, report) {
   if (!Array.isArray(events) || !events.length || events.length > 16) return false;
@@ -151,35 +152,68 @@ const insertReport = `INSERT INTO reports (received_at,package_version,title,out
   SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM reports) < 2048
   ON CONFLICT(receipt) DO NOTHING`;
 
+// Keep gameplay bounded even if a session runs for days. A new failure may
+// reclaim a gameplay slot at capacity. Retries must never evict a row.
+const trimGameplay = `DELETE FROM reports WHERE id = (
+    SELECT id FROM reports WHERE outcome = 'gameplay' ORDER BY received_at, id LIMIT 1
+  ) AND NOT EXISTS (SELECT 1 FROM reports WHERE receipt = ?)
+    AND ((SELECT count(*) FROM reports) >= 2048
+      OR (? = 1 AND (SELECT count(*) FROM reports WHERE outcome = 'gameplay') >= 1000))`;
+
 function validReceiptId(id) {
   return typeof id === 'string' && id.length === 36 &&
     /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id);
 }
+
+function validSequenceFields(r) {
+  return ['unseen','other','c0a0','c0a0a','c0a0b','c0a0c','c0a0d','c0a0e','c1a0'].includes(r.mapRead) &&
+    ['unseen','missing','opened'].includes(r.graphRead) &&
+    ['unseen','recent','older'].includes(r.presentation) &&
+    (!['unseen','other'].includes(r.mapRead) || r.graphRead === 'unseen');
+}
+
+const gameplayCounters = {elapsedSec:259200, spanMs:259200000, frames:2147483647,
+  maxGapMs:259200000, gapMs:259200000};
+const gameplayMetrics = [...Object.keys(gameplayCounters), 'mapRead','graphRead','presentation','pad','stage'];
+const gameplayFields = ['schema','packageVersion','title','reason', ...gameplayMetrics];
+function validGameplay(r) {
+  return Object.keys(r).length === gameplayFields.length && gameplayFields.every(k => Object.hasOwn(r, k)) &&
+    validVersion(r.packageVersion) && titles.has(r.title) &&
+    ['sample','startup_wait','frame_gap','recovery','map','end'].includes(r.reason) &&
+    Object.entries(gameplayCounters).every(([k, limit]) => Number.isInteger(r[k]) && r[k] >= 0 && r[k] <= limit) &&
+    validSequenceFields(r) && (r.title === 'half-life' || (r.mapRead === 'unseen' && r.graphRead === 'unseen')) &&
+    ['connected','absent','unknown'].includes(r.pad) && ['launch','window','context','swap','present'].includes(r.stage);
+}
+
 async function storeReport(db, now, r, id) {
   // A player can report a sequence that stopped while Half-Life is still running.
   // Keep these observations in the private inbox without generating a crash outcome.
   if (r?.schema === 'nexia.half-life-sequence/1') {
     const keys = ['schema', 'packageVersion', 'mapRead', 'graphRead', 'presentation'];
     if (!validReceiptId(id) || Object.keys(r).length !== keys.length || !keys.every(k => Object.hasOwn(r, k)) ||
-        !validVersion(r.packageVersion) ||
-        !['unseen','other','c0a0','c0a0a','c0a0b','c0a0c','c0a0d','c0a0e','c1a0'].includes(r.mapRead) ||
-        !['unseen','missing','opened'].includes(r.graphRead) ||
-        !['unseen','recent','older'].includes(r.presentation) ||
-        (['unseen','other'].includes(r.mapRead) && r.graphRead !== 'unseen')) return response(400);
+        !validVersion(r.packageVersion) || !validSequenceFields(r)) return response(400);
     r = {packageVersion:r.packageVersion, title:'half-life', outcome:'reported_stall', phase:'guest_execution',
       architecture:'unknown', reason:'player_reported_stall', exitCode:null, exceptionCode:null, missingApi:false,
       events:['map_read_' + r.mapRead, 'graph_read_' + r.graphRead, 'presentation_' + r.presentation]};
+  } else if (r?.schema === 'nexia.gameplay/1') {
+    if (!validReceiptId(id) || !validGameplay(r)) return response(400);
+    // Hash a canonical order so a retry can serialize the same keys in a different order.
+    r = {packageVersion:r.packageVersion, title:r.title, outcome:'gameplay',
+      phase:r.presentation === 'unseen' ? 'guest_execution' : 'frame_presented',
+      architecture:'unknown', reason:r.reason, exitCode:null, exceptionCode:null, missingApi:false,
+      events:Object.fromEntries(gameplayMetrics.map(k => [k, r[k]]))};
   } else if (!validReport(r) || (id !== null && !validReceiptId(id))) return response(400);
   const values = fields.slice(1).map(k => r[k]);
   const events = r.events ? JSON.stringify(r.events) : null;
   const hash = id === null ? null : await sha256(JSON.stringify([...values, events]));
   const statements = [
     db.prepare(pruneSql).bind(now - retentionSeconds),
+    db.prepare(trimGameplay).bind(id, Number(r.outcome === 'gameplay')),
     db.prepare(insertReport).bind(now, r.packageVersion, r.title, r.outcome, r.phase, r.architecture,
       r.reason, r.exitCode, r.exceptionCode, Number(r.missingApi), id, hash, events)
   ];
   if (id !== null) statements.push(db.prepare('SELECT content_hash FROM reports WHERE receipt = ?').bind(id));
-  const [, inserted, found] = await db.batch(statements);
+  const [, , inserted, found] = await db.batch(statements);
   if (inserted.meta.changes === 1) return response(201, id);
   const previous = found?.results?.[0];
   if (!previous) return response(429);

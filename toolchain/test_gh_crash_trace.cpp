@@ -112,6 +112,15 @@ int main()
         t.Add(step);
         assert(DecodeTrace(EncodeTrace(t), decoded) && t == decoded);
     }
+    const auto handoff = log.Begin(true);
+    for (auto step : { E::EntryCalled, E::GlDeviceContext, E::GlPixelFormat, E::GlCurrent, E::GlCurrent,
+                       E::GlDeviceContext, E::GlDeviceContext, E::GlPixelFormat, E::GlCurrent,
+                       E::GlSwap, E::GlDeviceContext, E::GlPixelFormat, E::GlCurrent, E::GuestException })
+        log.Record(handoff, step);
+    const auto two = log.Snapshot(handoff);
+    assert(two.Size() == 9 && DecodeTrace(EncodeTrace(two),decoded) && two==decoded);
+    assert(WithTrace(original,two).find(
+        R"("gl_second_dc","gl_second_format","gl_second_current","gl_swap","guest_exception")") != std::string::npos);
     const auto beforeWindow = log.Begin(true);
     log.Record(beforeWindow, E::EntryCalled);
     log.Record(beforeWindow, E::GuestException);

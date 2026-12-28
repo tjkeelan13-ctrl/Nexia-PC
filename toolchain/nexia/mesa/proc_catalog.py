@@ -3,9 +3,17 @@ import argparse
 from pathlib import Path
 import re
 
+CORE = Path(__file__).resolve().parents[3] / "corpus/shims/opengl32_11.def"
+
 
 def generate(header, output):
-    entries = []
+    # glext.h starts after the Windows 1.1 API. Some engines resolve the
+    # initial version/extension queries via WGL too. Accept exactly the same
+    # names that are already forwarded to Mesa by the packaged proxy.
+    core = re.findall(r"^\s*(gl\w+)=osmesa\.\1\s*$", CORE.read_text(encoding="ascii"), re.M)
+    if len(set(core)) != 336 or not {"glGetString", "glGetIntegerv", "glClear"}.issubset(core):
+        raise ValueError("Unexpected proxy OpenGL 1.1 export list")
+    entries = [(fn, 11, "") for fn in core]
     feature = None
     for line in header.read_text(encoding="utf-8").splitlines():
         start = re.fullmatch(r"#ifndef (GL_\w+)", line)

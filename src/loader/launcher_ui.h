@@ -5484,6 +5484,8 @@ static void LuiSendLatestCrash() noexcept
     } catch (...) {}
 }
 
+#include "gh_gameplay_io.h"
+
 static bool LuiSaveCrashConsent(bool enable) noexcept
 {
     if (!enable) {
@@ -5500,7 +5502,8 @@ static bool LuiSaveCrashConsent(bool enable) noexcept
             const auto old = std::wstring(kLocalState) + kLuiCrashLegacyFile;
             const bool removed = DeleteFileW(old.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND || ghrepo::WriteFileAtomic(old, {});
             const bool saved = ghrepo::WriteFileAtomic(path, "off\n");
-            return saved && queued && removed && disarmed;
+            const bool cleared = ghgame::Sender().Revoke();
+            return saved && queued && removed && disarmed && cleared;
         }
         const uint64_t consent = LuiCrashCollectionClock();
         if (!disarmed || !consent || !ghrepo::WriteFileAtomic(path, "nexia.crash-sharing/1\n" + std::to_string(consent) + '\n'))

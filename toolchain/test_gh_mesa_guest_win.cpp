@@ -93,7 +93,8 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "GL provider load failed (%lu)\n", GetLastError());
             return 1;
         }
-        assert(!guest.acquire(nullptr) && !get("glCreateShader"));
+        assert(!guest.acquire(nullptr) && !get("glCreateShader") && !get("glGetString") &&
+               !get("wglGetExtensionsStringEXT"));
         auto dc = guest.acquire(window);
         assert(dc && dc != previous && !guest.owns(previous));
         auto& surface = guest.surface;
@@ -101,10 +102,27 @@ int main(int argc, char** argv)
         assert(!Bed_SwapBuffers(dc) && !create(dc) && declined());
         assert(Bed_ChoosePixelFormat(dc, &pfd) == 1 && Bed_DescribePixelFormat(dc, 1, sizeof pfd, &pfd) == 1);
         assert(!Bed_SetPixelFormat(dc, 2, &pfd) && Bed_SetPixelFormat(dc, 1, &pfd) && !Bed_SetPixelFormat(dc, 1, &pfd) && Bed_GetPixelFormat(dc) == 1);
-        assert(surface.release(window, dc) && guest.acquire(window) == dc);
+        // Exercise both ways of moving from the WGL probe to the game.
+        // In session two the helper window keeps its own DC until teardown.
+        auto probe = create(dc);
+        assert(probe && bind(dc, probe));
+        auto arb = (const char*(WINAPI*)(HDC))get("wglGetExtensionsStringARB");
+        auto ext = (const char*(WINAPI*)())get("wglGetExtensionsStringEXT");
+        assert(arb && ext && arb(dc) && ext() && !strcmp(arb(dc), ext()) && !arb(nullptr));
+        assert(strstr(ext(), "WGL_ARB_extensions_string") && strstr(ext(), "WGL_EXT_extensions_string"));
+        assert(!get("wglNexiaInvalidExtension") && !get("wglCreateContextAttribsARB"));
+        assert(bind(nullptr, nullptr) && destroy(probe) && !ext() && !arb(dc));
+        if (session == 1) assert(surface.release(window, dc));
+        assert(guest.acquire(window) == dc);
         assert(Bed_SetPixelFormat(dc, 1, &pfd) && !Bed_SetPixelFormat(dc, 1, &pfd));
         auto context = create(dc);
-        assert(context && bind(dc, context) && notifications == session);
+        assert(context && bind(dc, context) && notifications == session*2);
+        const auto stringFor = (const unsigned char*(WINAPI*)(unsigned))get("glGetString");
+        const auto integerFor = (void(WINAPI*)(unsigned, int*))get("glGetIntegerv");
+        assert(stringFor && integerFor && stringFor(0x1f02)); // GL_VERSION
+        int maxTexture = 0;
+        integerFor(0x0d33, &maxTexture); // GL_MAX_TEXTURE_SIZE
+        assert(maxTexture > 0 && get("glClear") && !get("glGetStringUnknown"));
         assert(get("glCreateShader") && !get("glNexiaInvalidExtension"));
         const auto color = (void(WINAPI*)(float,float,float,float))GetProcAddress(dll, "glClearColor");
         const auto clear = (void(WINAPI*)(unsigned))GetProcAddress(dll, "glClear");
@@ -116,7 +134,9 @@ int main(int argc, char** argv)
         g_guestSessionLive = true;
         assert(Bed_SwapBuffers(dc) && frames == session && swaps == session && !declined());
         assert(bind(nullptr, nullptr) && destroy(context) && !Bed_SwapBuffers(dc));
-        assert(surface.release(window, dc) && guest.stop() && !guest.enabled());
+        assert(surface.release(window, dc));
+        if (session == 2) assert(surface.release(window, dc));
+        assert(!surface.release(window, dc) && guest.stop() && !guest.enabled());
         assert(!create(dc) && declined() && !guest.acquire(window));
         previous = dc;
     }

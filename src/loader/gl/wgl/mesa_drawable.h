@@ -17,8 +17,8 @@ class MesaDrawable {
     std::mutex mutex;
     HWND window = nullptr;
     HDC dc = nullptr;
-    unsigned width = 0, height = 0, leases = 0;
-    bool selected = false, freshLease = false;
+    unsigned width = 0, height = 0, leases = 0, freshLeases = 0;
+    bool selected = false;
     NexiaGlPresent present = nullptr;
     void* target = nullptr;
     DrawableApi api{};
@@ -39,7 +39,11 @@ public:
     HDC acquire(HWND owner) {
         std::lock_guard<std::mutex> lock(mutex);
         if (!window || owner != window || leases == (std::numeric_limits<unsigned>::max)()) return nullptr;
-        if (!leases) freshLease = true;
+        // A probe window with CS_OWNDC may keep its DC for its entire lifetime.
+        // Both that helper and the real game window map to one synthetic HWND.
+        // Give each new acquisition one chance to select the immutable format
+        // even when the probe has not called ReleaseDC. Never replace the buffer.
+        ++freshLeases;
         ++leases;
         return dc;
     }
@@ -48,6 +52,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         if (owner != window || !owns(token)) return 0;
         --leases;
+        if (freshLeases) --freshLeases;
         return 1;
     }
 
@@ -91,17 +96,11 @@ public:
 
     BOOL set(HDC token, int index) {
         std::lock_guard<std::mutex> lock(mutex);
-        if (!owns(token) || index != 1) return FALSE;
-        // A temporary WGL probe can release its DC and then create the actual
-        // game window. Both windows use the launcher's one HWND. Acknowledge
-        // the same immutable format on a new lease without registering twice.
-        if (selected) {
-            if (!freshLease) return FALSE;
-            freshLease = false;
-            return TRUE;
-        }
-        if (!api.registerDc(dc, width, height, present, target)) return FALSE;
-        freshLease = false;
+        if (!owns(token) || index != 1 || !freshLeases) return FALSE;
+        // Acknowledge the same format once on a new lease. A second selection
+        // without a new GetDC is still an error.
+        if (!selected && !api.registerDc(dc, width, height, present, target)) return FALSE;
+        --freshLeases;
         selected = true;
         return TRUE;
     }

@@ -124,6 +124,20 @@ bool hasExtension(const char* list, const char* name) {
     }
     return false;
 }
+
+// WGL loaders query the platform extension string as soon as the probe
+// context is current. GL_EXTENSIONS is a different namespace. Do not claim
+// accelerated pixel formats, context profiles or swap control we cannot offer.
+constexpr char wglExtensions[] = "WGL_ARB_extensions_string WGL_EXT_extensions_string";
+const char* NEXIA_GL_CALL extensionsEXT() {
+    return binding.context ? wglExtensions : nullptr;
+}
+const char* NEXIA_GL_CALL extensionsARB(void* dc) {
+    if (!binding.context || !dc) return nullptr;
+    Guard guard;
+    auto ctx = contexts.find(binding.context);
+    return ctx && ctx->boundDC == dc ? wglExtensions : nullptr;
+}
 } // namespace
 
 extern "C" int NEXIA_GL_CALL NexiaGlRegisterDrawable(void* dc, uint32_t w, uint32_t h,
@@ -228,6 +242,8 @@ extern "C" int NEXIA_GL_CALL NexiaWglDeleteContext(void* id) {
 
 extern "C" OSMESAproc NEXIA_GL_CALL NexiaWglGetProcAddress(const char* name) {
     if (!binding.context || !name || !*name) return nullptr;
+    if (!strcmp(name, "wglGetExtensionsStringEXT")) return reinterpret_cast<OSMESAproc>(extensionsEXT);
+    if (!strcmp(name, "wglGetExtensionsStringARB")) return reinterpret_cast<OSMESAproc>(extensionsARB);
     Guard guard;
     const size_t count = sizeof(catalog)/sizeof(catalog[0]);
     size_t lo = 0, hi = count;

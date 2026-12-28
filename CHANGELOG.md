@@ -2,6 +2,10 @@
 
 ## Experimental integration builds
 
+- **Geometry Dash** can now select a pixel format while its startup window still holds a graphics context. The OpenGL provider also handles core function and WGL extension queries. The game still needs a Series X startup test.
+- **Automatic diagnostics** record gameplay, startup delays, frame gaps, recovery and controller connection state. The private inbox keeps summaries for up to three days. Your existing sharing choice carries forward. [Settings and report contents](docs/launcher/crash-report.md#automatic-gameplay-reports)
+- **Half-Life** now reports intro map and navigation file changes automatically while sharing is on, even if the game keeps rendering. The guard at the tram door is still under investigation.
+
 - **Garry’s Mod → Play** opens a controller menu in Nexia. Start Sandbox on Construct or Flatgrass, open the server browser or options, or try the original main menu. The choices without add-ons apply to one launch and keep your subscriptions.
 - **Garry’s Mod menu** now checks the scripts and browser files behind the missing buttons. Nexia connects the renderer callbacks for both Windows and Nexia library loading. A healthy 0.1.2.107 installation keeps its verification record.
 - **Idle controller** fixes a wait that could leave the Garry’s Mod window stuck when input stopped. During play Nexia keeps the display active and releases held controls if controller readings stall. Menu rendering, direct map launch and idle recovery still need a Series X retest.

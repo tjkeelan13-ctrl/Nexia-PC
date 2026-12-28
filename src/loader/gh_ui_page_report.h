@@ -148,15 +148,15 @@ inline void Report(const ghcollect::DeliveryView& view, ghreportui::Action selec
 inline void Sharing(int selected, bool sharing, const wchar_t* capture, const wchar_t* captureAction, bool canArm, bool failed)
 {
     const auto f = Chrome(L"sharing settings");
-    auto in = Summary(f, selected ? L"Capture next launch" : L"Automatic crash reports",
+    auto in = Summary(f, selected ? L"Capture next launch" : L"Automatic diagnostics",
         failed ? L"Could not save that change." : selected ? capture : sharing ? L"Sharing is on" : L"Sharing is off",
         failed ? ghreportui::Mark::Warning : ghreportui::Mark::Envelope);
     Copy(selected
         ? L"Share checkpoints and any failure summary for one game launch. If Nexia closes, the inbox keeps its last stage for three days. A checkpoint alone does not confirm a crash."
 #ifdef GH_NEXIA_MEMORY_EXPERIMENT_SHARING
-        : L"Share game launch checkpoints, failure summaries and synthetic memory test results. The private Nexia inbox keeps them for three days.",
+        : L"Share launches, crashes, frames, controller connection, Half-Life map checks and memory tests. Private inbox records expire after three days.",
 #else
-        : L"Share a launch checkpoint while a game runs and a summary if it fails. Completed games close their checkpoint. Private records expire after three days. Raw logs stay here.",
+        : L"Share launches, crashes, frame timing, controller connection and Half-Life map checks. Private records expire after three days. Raw logs stay here.",
 #endif
         Type::Detail, in, ghmetro::Color(GH_ROLE_TEXT_DIM_ON_BG));
     Tile(Button(f, 0, 2), sharing ? L"Disable auto reports" : L"Enable auto reports",
@@ -187,7 +187,7 @@ inline void GhUiPageReportSharing(int selected, bool sharing, const wchar_t* cap
     vm.fill = [](void* context, int row, GhUiRow& item) {
         const auto& s = *static_cast<const Settings*>(context);
         if (row == 0) {
-            item.title.set(L"Automatic crash reports");
+            item.title.set(L"Automatic diagnostics");
             item.right.set(s.sharing ? L"On" : L"Off");
         } else {
             item.title.set(L"Capture next launch");
@@ -198,11 +198,11 @@ inline void GhUiPageReportSharing(int selected, bool sharing, const wchar_t* cap
     if (failed) vm.chrome.status.set(L"Could not save that change.");
     if (selected == 0) {
 #ifdef GH_NEXIA_MEMORY_EXPERIMENT_SHARING
-        vm.detail.set(L"Share launch checkpoints, failure summaries and synthetic memory test results with the private Nexia PC inbox for three days.");
+        vm.detail.set(L"Share launches, crashes, gameplay and memory test summaries privately for up to three days.");
 #else
-        vm.detail.set(L"Share launch checkpoints and failure summaries with the private Nexia PC inbox. Records expire after three days.");
+        vm.detail.set(L"Share launches, crashes and gameplay summaries privately for up to three days.");
 #endif
-        vm.detail2.set(L"Shares the build, known title, error codes and available loader events. Raw logs stay on the console.");
+        vm.detail2.set(L"Includes frame timing, pad connection and Half-Life map checks. Raw logs stay on the console.");
     } else {
         vm.detail.set(L"Share checkpoints and any failure summary during one launch. The inbox keeps the latest stage for three days.");
         vm.detail2.set(L"If Nexia closes, the last checkpoint may help locate the failure. A checkpoint alone does not confirm a crash.");

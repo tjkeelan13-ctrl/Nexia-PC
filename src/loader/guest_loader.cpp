@@ -71,7 +71,8 @@
 #include "gh_diagnostics.h"
 #include "gh_session_outcome.h"
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-#include "gh_live_sequence.h"
+#include "gh_gameplay.h"
+static ghgame::Signals g_gameSignals;
 static ghsequence::Observer g_liveSequence;
 #endif
 #include "gh_crash_trace.h"
@@ -7964,6 +7965,9 @@ static HRESULT GfxPresent(UINT sync)
         g_gfx.scQueue->Wait(g_gfx.scFence.get(), g_gfx.scFenceV);
     }
     hr = g_gfx.swap->Present(sync, 0);
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    if (hr == S_OK) g_gameSignals.Present(GetTickCount64());
+#endif
     if (SUCCEEDED(hr))
         InterlockedExchange64(&g_presentDoneTick, (LONG64)GetTickCount64());   // #291b
 #ifdef GH_NEXIA_QUICK_GUIDE
@@ -35745,6 +35749,12 @@ static std::mutex                      g_wndClassMutex;
 static void GhRecordWindowMilestone(ghcollect::TraceEvent event) noexcept
 {
 #if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+    if (g_gameSignals.enabled.load(std::memory_order_relaxed)) {
+        using E = ghcollect::TraceEvent;
+        if (event == E::WindowHandleReturned) g_gameSignals.Advance(ghgame::Stage::Window);
+        if (event == E::GlCurrent) g_gameSignals.Advance(ghgame::Stage::Context);
+        if (event == E::GlSwap) g_gameSignals.Advance(ghgame::Stage::Swap);
+    }
     g_crashTrace.Record(g_crashTraceWorker, event);
 #else
     (void)event;
@@ -56209,6 +56219,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
         LuiDiagnosticsStart();
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
         LuiCrashCollectionStart();
+        ghgame::Sender().Restore();
 #ifdef GH_NEXIA_MEMORY_EXPERIMENT_SHARING
         ghmemreport::LoadSaved();
 #endif
@@ -56239,21 +56250,36 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
         try {
             CoreApplication::Suspending([](winrt::Windows::Foundation::IInspectable const&,
                                            winrt::Windows::ApplicationModel::SuspendingEventArgs const&){
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+                g_gameSignals.Pause(1,true);
+#endif
                 Diag("PLM Suspending at " + std::to_string(GhUpMs()) + "ms");
             });
             CoreApplication::Resuming([](winrt::Windows::Foundation::IInspectable const&,
                                          winrt::Windows::Foundation::IInspectable const&){
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+                g_gameSignals.Pause(1,false);
+#endif
                 Diag("PLM Resuming at " + std::to_string(GhUpMs()) + "ms");
             });
             CoreApplication::EnteredBackground([](winrt::Windows::Foundation::IInspectable const&,
                      winrt::Windows::ApplicationModel::EnteredBackgroundEventArgs const&){
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+                g_gameSignals.Pause(2,true);
+#endif
                 Diag("PLM EnteredBackground at " + std::to_string(GhUpMs()) + "ms");
             });
             CoreApplication::LeavingBackground([](winrt::Windows::Foundation::IInspectable const&,
                      winrt::Windows::ApplicationModel::LeavingBackgroundEventArgs const&){
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+                g_gameSignals.Pause(2,false);
+#endif
                 Diag("PLM LeavingBackground at " + std::to_string(GhUpMs()) + "ms");
             });
             window.VisibilityChanged([](CoreWindow const&, VisibilityChangedEventArgs const& e){
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+                g_gameSignals.Pause(4,!e.Visible());
+#endif
                 Diag(std::string("PLM VisibilityChanged visible=") + (e.Visible() ? "1" : "0") +
                      " at " + std::to_string(GhUpMs()) + "ms");
             });
@@ -56497,6 +56523,8 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             const ULONGLONG sessionStart = GetTickCount64();
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
             LuiStartSequenceObservation(g_launcherSelectedApp, sessionStart);
+            ghgame::Monitor gameplay;
+            gameplay.Start(g_launcherSelectedApp,sessionStart);
 #endif
             const auto* activeTitle = GhTitleForGuest(picked);
             const bool idlePump = activeTitle && activeTitle->idlePump &&
@@ -56565,6 +56593,9 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 { UiStep _s("PollSyntheticPad"); PollSyntheticPad(); }
                 { UiStep _s("OverlayPollChord"); OverlayPollChord(); }
                 { UiStep _s("OverlayTick");      OverlayTick();      }
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+                g_gameSignals.Pause(8,g_overlayOpen);
+#endif
                 if (g_guestUserQuit && quitDeadline.Ready(true, GetTickCount64(),
                         g_sessionFailureReady.load(std::memory_order_acquire), g_luiTransfer.Active())) {
                     quitWithoutGuestExit = !g_guestDone.load();
@@ -56578,6 +56609,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             }
             if (idlePump) LuiKeepAwake(false);
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            gameplay.Finish();
             g_liveSequence.Begin(false);
 #endif
             // The worker publishes its outcome before setting g_guestDone.

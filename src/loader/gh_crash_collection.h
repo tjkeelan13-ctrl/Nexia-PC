@@ -1,4 +1,4 @@
-// Automatic sharing sends only the typed session outcome to the compiled HTTPS
+// Automatic sharing sends only typed reports to the compiled HTTPS
 // endpoint. Diagnostic ZIP exports remain local.
 #pragma once
 

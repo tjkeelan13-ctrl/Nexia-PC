@@ -107,7 +107,8 @@ test('public ingestion, private reads, bounded schema, capacity and 72-hour expi
         {events:['window_handle_returned','window_handle_returned']}, {events:[{windowClass:'private'}]}]) {
       assert.equal(validReport({...gdWindow,...invalid}),false);
     }
-    for (const event of ['gl_device_context','gl_pixel_format','gl_current','gl_swap']) {
+    for (const event of ['gl_device_context','gl_pixel_format','gl_current','gl_swap',
+        'gl_second_dc','gl_second_format','gl_second_current']) {
       const sample = {...gdWindow,events:['entry_called', event, 'guest_exception']};
       assert.equal(validReport(sample), true);
       for (const override of [{title:'other'},{architecture:'x86_native'},{phase:'starting'},
@@ -339,4 +340,83 @@ test('one manually reported live sequence keeps only fixed observations and ackn
     assert.deepEqual(run([['SELECT outcome,reason,events FROM reports',[]]])[0].rows,
       [['reported_stall','player_reported_stall','["map_read_c0a0e","graph_read_missing","presentation_recent"]']]);
   } finally { rmSync(dir, {recursive:true,force:true}); }
+});
+
+test('gameplay observes startup, frame gaps and map reads with bounded, private fields', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'nexia-gameplay-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const {DB,run} = openTestDatabase(dir);
+  const rows = (sql, args = []) => run([[sql,args]])[0].rows;
+  const id = '75000000-0000-4000-8000-000000000001';
+  const metrics = {elapsedSec:63,spanMs:30000,frames:900,maxGapMs:120,gapMs:8,
+    mapRead:'c0a0e',graphRead:'opened',presentation:'recent',pad:'connected',stage:'present'};
+  const sample = {schema:'nexia.gameplay/1',packageVersion:'0.1.2.109',title:'half-life',reason:'map',...metrics};
+  const send = (body, receipt = id) => {
+    const headers = {'Content-Type':'application/json'};
+    if (receipt) headers['X-Nexia-Report-ID'] = receipt;
+    return worker.fetch(new Request('https://example.invalid/v1/crashes',
+      {method:'POST',headers,body:JSON.stringify(body)}), {DB});
+  };
+
+  for (const invalid of ['', 'unexpected', id.replace('-4000-', '-1000-')])
+    assert.equal((await send(sample, invalid)).status, 400);
+  for (const key of Object.keys(sample))
+    assert.equal((await send({...sample,[key]:undefined})).status, 400, key);
+  for (const invalid of [{raw:'text'}, {path:'path'}, {events:[]}, {schema:'nexia.gameplay/2'},
+      {packageVersion:'0.1.2'}, {reason:'crash'}, {pad:'device'}, {stage:'unknown'},
+      {graphRead:'other'}, {mapRead:'name'}, {mapRead:'other'}, {presentation:'current'},
+      {title:'custom'}, {title:'garrys-mod'}, {title:'geometry-dash',graphRead:'unseen'}])
+    assert.equal((await send({...sample,...invalid})).status, 400);
+  const limits = {elapsedSec:259200,spanMs:259200000,frames:2147483647,maxGapMs:259200000,gapMs:259200000};
+  for (const [key,limit] of Object.entries(limits))
+    for (const value of [-1, 0.1, '1', null, false, limit+1])
+      assert.equal((await send({...sample,[key]:value})).status, 400, key);
+  const first = await send(sample);
+  assert.equal(first.status, 201);
+  assert.equal(first.headers.get('X-Nexia-Receipt'), id);
+  const again = await send(Object.fromEntries(Object.entries(sample).reverse()));
+  assert.equal(again.status, 200);
+  assert.equal(again.headers.get('X-Nexia-Receipt'), id);
+  assert.equal((await send({...sample,graphRead:'missing'})).status, 409);
+  assert.deepEqual(rows('SELECT outcome,phase,architecture,reason,events FROM reports'),
+    [['gameplay','frame_presented','unknown','map',JSON.stringify(metrics)]]);
+  const startup = {...sample,title:'geometry-dash',reason:'startup_wait',mapRead:'unseen',graphRead:'unseen',
+    presentation:'unseen',frames:0,pad:'unknown',stage:'context'};
+  assert.equal((await send(startup, crypto.randomUUID())).status, 201);
+  assert.deepEqual(rows('SELECT phase,reason FROM reports WHERE title=?',['geometry-dash']),
+    [['guest_execution','startup_wait']]);
+  for (const overrides of [{title:'garrys-mod',reason:'frame_gap',presentation:'older',pad:'absent',stage:'swap'},
+      {title:'other',reason:'recovery',stage:'window'}, {reason:'sample',stage:'launch'},
+      {reason:'end',...limits}])
+    assert.equal((await send({...startup,...overrides}, crypto.randomUUID())).status, 201);
+
+  // Make the first sample the oldest of 1,000 gameplay rows. An older crash must survive.
+  const now = Math.floor(Date.now()/1000);
+  rows('UPDATE reports SET received_at=? WHERE receipt=?',[now-60,id]);
+  const seed = (n, outcome, received) => rows(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?)
+    INSERT INTO reports (received_at,package_version,title,outcome,phase,architecture,reason,missing_api)
+    SELECT ?,'0.0.0.0','other',?,'guest_execution','unknown','none',0 FROM n`, [n,received,outcome]);
+  seed(994,'gameplay',now);
+  seed(1,'crash',now-120);
+  const counts = () => rows("SELECT COUNT(*), SUM(outcome='gameplay') FROM reports")[0];
+  assert.deepEqual(counts(), [1001,1000]);
+  assert.equal((await send(sample)).status, 200);
+  assert.equal((await send({...sample,reason:'end'})).status, 409);
+  assert.deepEqual(counts(), [1001,1000]);
+  assert.equal((await send(sample, crypto.randomUUID())).status, 201);
+  assert.deepEqual(counts(), [1001,1000]);
+  assert.deepEqual(rows('SELECT receipt FROM reports WHERE receipt=?',[id]), []);
+  seed(1047,'crash',now);
+  assert.deepEqual(counts(), [2048,1000]);
+  const fault = {schema:'nexia.session-outcome/1',packageVersion:'0.1.2.109',title:'geometry-dash',
+    outcome:'crash',phase:'guest_execution',architecture:'x64',reason:'read_game_engine',
+    exitCode:null,exceptionCode:0xc0000005,missingApi:false};
+  assert.equal((await send(fault)).status, 201);
+  assert.equal((await send(fault)).status, 200);
+  assert.equal((await send(sample)).status, 409);
+  assert.equal((await send(sample, crypto.randomUUID())).status, 201);
+  assert.deepEqual(counts(), [2048,999]);
+  rows("UPDATE reports SET received_at=? WHERE outcome='gameplay'",[now-72*3600]);
+  assert.equal((await worker.fetch(new Request('https://example.invalid/v1/expire', {method:'POST'}), {DB})).status, 204);
+  assert.deepEqual(counts(), [1049,0]);
 });

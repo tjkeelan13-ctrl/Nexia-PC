@@ -276,7 +276,9 @@ Source inspection found that several 32-bit directory calls could miss the game 
 
 To keep playing, open **Library → Half-Life → Game options → Start after tram (new game)**. This requests a fresh start on `c1a0` for one launch, leaving normal Play available. The game can update autosave slots. Test the guard separately using an earlier save.
 
-If the guard stops while movement still works, open **Menu + View** while still on the tram, press **Y**, then **A** to send the sequence report. The last recognized map read, matching graph-file lookup and recent game-frame activity give the next investigation a specific checkpoint. A missing graph can also be rebuilt during normal play.
+The navigation change in 0.1.2.107 did not resolve the reported stall. With [automatic diagnostics](docs/launcher/crash-report.md#automatic-gameplay-reports) on, leave the game running at the stuck door for at least 15 seconds. Check the inbox for map and graph changes and subsequent samples. These observations do not establish the guard’s position or whether a trigger fired.
+
+To add a manual report if the guard stops while movement still works, open **Menu + View** while still on the tram, press **Y**, then **A** to send the sequence report. The last recognized map read, matching graph-file lookup and recent game-frame activity give the next investigation a specific checkpoint. A missing graph can also be rebuilt during normal play.
 
 The console acceptance check is to load a save from before arrival, let the tram reach the platform, and observe the guard opening the door and the player walking through into the next section. A successful map load, a working camera, or a later crash alone cannot establish that result. [Player observation](COMPATIBILITY.md#half-life-tram-arrival-on-xbox-series-x)
 
@@ -301,6 +303,8 @@ A player also reported that after reinstalling the runtime, Geometry Dash stayed
 **December 4 follow-up.** The 0.1.2.36 engine read fault occurred after a window handle was returned. The next build enables the window creation messages and per-window pointer storage used by GLFW 3.1 for Geometry Dash. A source-built client now recovers its pointer on first focus. The package’s default OpenGL library still declines context creation. The previous report never recorded that call. Startup and the first rendered game frame remain open. [Retest record](COMPATIBILITY.md#december-4-series-x-retest-on-01236)
 
 **Open · Launch blocker.** Geometry Dash closed at startup on Series X. An opt-in 0.1.2.11 report identified an x64 access violation during guest execution (`0xC0000005`). The launcher had not recorded a presented frame. No missing API indicator or exit code was present. The report alone cannot identify the faulting component.
+
+A 0.1.2.105 report recorded a read fault in the game engine after the first current GL context and before any observed swap. The packaged GL test now covers a helper retaining its device context while the game selects its pixel format. It also checks the platform extension strings and core query functions. A new failure can identify a second device context acquisition, format selection and context binding before the first swap. These checks cannot establish the precise instruction or confirm startup on hardware.
 
 The 0.1.2.21 signed package maps the latest reported launcher fault to `CrashObserverVehInner`. Investigate whether the observer can preserve the original exception when its own diagnostic reads fail. The original startup failure and the reason the whole app closed remain open. [Versioned findings](COMPATIBILITY.md#geometry-dash-launch-report)
 
