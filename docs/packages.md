@@ -216,6 +216,8 @@ It is data, not code. The parser is `GhTitleFromJson`; the shipped examples are 
 | `match.libraryDir` | Optional native DLL directory relative to the executable. The x64 loader checks it for bare library names after the executable and SetDllDirectory locations. |
 | `match.steamBranch`, `match.steamSkipDepots`, `match.workshop` | Download options for the Steam add-on |
 | `match.previousSteamBranch` | Superseded branch. Existing managed installs must verify the selected branch before launch. An older installed title config using the superseded branch inherits the new launch entry and arguments. |
+| `playMenu` | Up to 12 packaged launch choices with unique keys, labels, arguments and optional `pauseWorkshop`. The restart record stores a key. A matching installed profile inherits the package’s choices. |
+| `match.idlePump` | Keep the main guest window responsive during idle input, track stalled controller samples and request an active display for the game session. |
 | `match.installCwd` | On a writable root launch, align the native working directory and virtual file paths with the install. Applies to the matching packaged Steam profile. |
 | `match.afterIntroMap` | Optional one-time campaign start from Game options. The packaged map name uses 1–32 lowercase ASCII letters, digits or underscores. |
 | `match.requireSteamAppId` | Match this profile only when the launcher knows its Steam app ID. Use for games sharing a base game executable. |

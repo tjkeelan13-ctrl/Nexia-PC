@@ -2,6 +2,10 @@
 
 ## Experimental integration builds
 
+- **Garry’s Mod → Play** opens a controller menu in Nexia. Start Sandbox on Construct or Flatgrass, open the server browser or options, or try the original main menu. The choices without add-ons apply to one launch and keep your subscriptions.
+- **Garry’s Mod menu** now checks the scripts and browser files behind the missing buttons. Nexia connects the renderer callbacks for both Windows and Nexia library loading. A healthy 0.1.2.107 installation keeps its verification record.
+- **Idle controller** fixes a wait that could leave the Garry’s Mod window stuck when input stopped. During play Nexia keeps the display active and releases held controls if controller readings stall. Menu rendering, direct map launch and idle recovery still need a Series X retest.
+
 - **Garry’s Mod** repairs old launch settings and prioritizes the public build’s 64-bit engine. Select **Verify public** once for an existing install. Nexia checks the game content and Windows files, reuses matching files and leaves Workshop subscriptions alone.
 - **Steam downloads** retry a manifest if the connection drops after only part of it arrives.
 - **Half-Life** now uses the game directory consistently for navigation files. If the guard still stalls, open **Library → Half-Life → Game options → Start after tram (new game)** to begin Anomalous Materials. This starts a fresh chapter for one launch. Normal Play and Load Game remain available.

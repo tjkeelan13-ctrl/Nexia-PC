@@ -1967,7 +1967,7 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
         for (const auto& depot : work) {
             if (depot.depot != required.depot) continue;
             for (const auto& file : depot.files)
-                if (installable_file(file) && file.size && !file.chunks.empty() &&
+                if (installable_file(file) && file.size >= required.minBytes && !file.chunks.empty() &&
                     manifest_path_key(file.name) == required.path) return true;
         }
         return false;

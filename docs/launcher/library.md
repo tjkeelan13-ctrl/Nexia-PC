@@ -9,6 +9,16 @@ The experimental Steam build keeps a row of up to five recent games on Home. Pre
 
 Press **Y** on Home to see pinned shortcuts. Press **Y** again to edit up to 25 pins. A game pin opens the full game page. Pin an individual game or its Workshop loadouts from **Game options**, or press **X** on a recent game. Pins also support direct shortcuts to tools, settings and updates. Shortcuts are local to this installation. Unavailable pins stay hidden on Home and can be removed in the editor. A shortcut never grants access to a game.
 
+## Garry’s Mod launch menu
+
+Select **Garry’s Mod → Play** to open a controller menu in Nexia. Move with the D-pad or left stick, confirm with **A**, or press **B** to go back.
+
+- **Sandbox · Construct** and **Sandbox · Flatgrass** start a single-player map directly. The game controls which Workshop items it mounts at startup.
+- **Server browser** and **Options** request the game’s native dialogs. **Original main menu** opens its HTML interface.
+- **Construct without add-ons**, **Flatgrass without add-ons** and **Main menu without add-ons** temporarily skip Workshop sync and disable game add-ons. The next regular launch uses the saved loadout.
+
+If the title offers **Verify public**, let the repair finish before pressing Play. Menu scripts, browser components and both map files are now part of the installation check.
+
 ## Game recovery
 
 - **Garry’s Mod** uses the public Windows x64 build. With Steam signed in, select **Verify public** on an older installation. Nexia checks the existing files against Steam, repairs mismatches and checks the engine, launcher, client, server and base content. Press **Play** when verification finishes.

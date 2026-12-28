@@ -25,6 +25,20 @@ private:
     uint64_t failedAt = 0, delayMs = 0;
 };
 
+// Time the provider, not the last button or stick change. Healthy samples
+// extend the lease even when every control stays at rest for hours.
+class PadSampleClock {
+    uint64_t sampled = 0;
+    bool fresh = false;
+public:
+    void Published(uint64_t now) { sampled = now; fresh = true; }
+    bool Expire(uint64_t now) {
+        if (!fresh || now < sampled || now - sampled < 2000) return false;
+        fresh = false;
+        return true;
+    }
+};
+
 enum class PadPollResult { Connected, Empty, Unavailable };
 
 template<class State, class Enumerate, class Read>

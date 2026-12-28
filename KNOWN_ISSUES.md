@@ -22,6 +22,14 @@ beyond the title screen, so gameplay and frame rate remain untested.
 
 **December 3 follow-up.** The original P0 describes baseline test #002. On a later Nexia PC build, one Series X player entered gameplay with zero add-ons and rebound controls in the game's Keyboard tab using the controller. Track bumper directions and aiming sensitivity separately from the original title-screen blocker. Add-on-enabled gameplay and independent reproduction remain open. [Hardware follow-up](COMPATIBILITY.md#series-x-follow-up-with-workshop-add-ons-disabled)
 
+### Garry’s Mod menu labels and idle controller
+
+The Series X photos show the background and unexpanded branch and version labels with the main buttons missing. This is consistent with the HTML menu failing to initialize. Check **Play → Original main menu** for actual buttons and version text. Compare **Main menu without add-ons** during a separate launch. The specific failure on the console is still unconfirmed.
+
+The launcher now routes delayed and static Chromium callbacks through the same code for both library loaders. It also verifies critical menu dependencies. The controller menu can start Construct or Flatgrass even if the in-game page still has missing controls. These choices leave the game files and saved Workshop loadout intact.
+
+The idle freeze is a separate player report. The opted-in main window can wake after an input-free interval and controller polling can release a stale reading. On a Series X, leave the pad untouched on a moving map, resume movement, then separately power-cycle the controller. Confirm world animation continues, aim resumes and Menu + View still opens the guide.
+
 ### NXP-GMOD-LOAD-001 — Exit during public-build loading
 
 Open. The December 4 report on 0.1.2.36 records a frame, one or more calls to an unresolved API, and guest exit status 1. It contains no exception, API name or add-on count. The current candidate prioritizes the native engine over legacy root and search-path DLLs, starts in the writable game directory and verifies the Windows and content depots. Older managed installs show **Verify public** once. Reaching a playable map on Xbox is the acceptance check. [Three-title retest](COMPATIBILITY.md#december-4-series-x-retest-on-01236)

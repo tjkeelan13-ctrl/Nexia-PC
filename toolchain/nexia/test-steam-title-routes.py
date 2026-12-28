@@ -57,7 +57,7 @@ static InstallState read_install_marker(const std::wstring&, unsigned) { return 
 }
 namespace ghrepo {
 bool ReadFileAll(const std::wstring& path, std::vector<uint8_t>& out, size_t max) {
-    if (path==L"gh_graphics_220.txt" || path==L"gh_graphics_70.txt" || path==L"gh_graphics_10.txt") {
+    if (path==L"gh_graphics_220.txt" || path==L"gh_graphics_70.txt" || path==L"gh_graphics_10.txt" || path==L"gh_graphics_4000.txt") {
         out.assign(graphicsRecord.begin(),graphicsRecord.end()); return out.size()>0 && out.size()<=max;
     }
     assert(path == stamp); out.assign(saved.begin(),saved.end()); return !saved.empty() && out.size() <= max;
@@ -68,8 +68,13 @@ bool WriteFileAtomic(const std::wstring& path, const std::string& data) {
 }
 static std::wstring LuiInstallDir(unsigned, const std::wstring&) { return L"game"; }
 static std::wstring badFile;
-static unsigned LuiFileSize(const std::wstring& path) { return path==badFile ? 0 : size; }
-static bool LuiAmd64Image(const std::wstring& path) { return path!=badFile && size>=64; }
+static constexpr unsigned completeSize = 256u << 20;
+static unsigned badSize = 0;
+static bool wrongMachine = false;
+static unsigned LuiFileSize(const std::wstring& path) { return path==badFile ? badSize : size; }
+static bool LuiAmd64Image(const std::wstring& path) {
+    return LuiFileSize(path)>=64 && !(path==badFile && wrongMachine);
+}
 static void Diag(const char*) {}
 """
 harness += r"""
@@ -207,6 +212,47 @@ int main(int argc, char** argv) {
     selectedApp=4000;
     const GhTitle& title = *LuiSteamInstallTitle(4000);
     assert(title.installCwd && title.afterIntroMap.empty());
+    assert(title.idlePump && !hl->idlePump && hl->playMenu.empty());
+    assert(title.playMenu.size()==8);
+    const auto ordinary=GuestExtraArgs(title.launch);
+    assert(ordinary.find(L"+map")==std::wstring::npos);
+    for (const auto& choice : title.playMenu) {
+        for (const auto& reason : {"", "steam-retry", "steam-retry-vanilla"}) {
+            std::vector<std::string> fields{title.id,"gmod_win64.exe","4000"};
+            if (*reason) fields.push_back(reason);
+            fields.push_back("play="+choice.key);
+            GhLaunchMarker marker;
+            GhReadLaunchOptions(marker,fields);
+            assert(marker.choice==choice.key && !marker.afterIntro);
+            assert(marker.steamRetry==bool(*reason));
+            assert(marker.vanilla==(std::string(reason)=="steam-retry-vanilla"));
+            g_playChoiceOnce=marker.choice;
+            assert(GhMatchChoice(&title,selectedApp,marker.choice)==&choice);
+            assert(!GhMatchChoice(hl,70,marker.choice) && !GhMatchChoice(&title,0,marker.choice));
+            auto args=GuestExtraArgs(title.launch);
+            assert(args==ordinary+(choice.args.empty()?std::wstring():L" "+choice.args));
+            assert(choice.pauseWorkshop==choice.key.starts_with("clean-"));
+            assert(choice.pauseWorkshop==(args.find(L"-noaddons -noworkshop")!=std::wstring::npos));
+            if (choice.key.ends_with("construct")) assert(args.ends_with(L"+gamemode sandbox +maxplayers 1 +map gm_construct"));
+            if (choice.key.ends_with("flatgrass")) assert(args.ends_with(L"+gamemode sandbox +maxplayers 1 +map gm_flatgrass"));
+            if (choice.key=="servers") assert(args.ends_with(L"+gamemenucommand OpenServerBrowser"));
+            if (choice.key=="options") assert(args.ends_with(L"+gamemenucommand OpenOptionsDialog"));
+            if (choice.key=="menu") assert(args==ordinary);
+        }
+    }
+    selectedApp=70; assert(GuestExtraArgs(L"hl.exe")==initial);
+    selectedApp=4000; g_playChoiceOnce="construct +quit";
+    assert(GuestExtraArgs(title.launch)==ordinary);
+    g_playChoiceOnce.clear();
+    GhReadLaunchOptions(normal,{"garrysmod","gmod_win64.exe","4000","bad","play=construct"});
+    assert(normal.choice.empty());
+    GhTitle override=title;
+    override.playMenu[0].args=L"+quit";
+    GhTitleUsePackagedGraphics(&title,override);
+    assert(override.playMenu.front().args==title.playMenu.front().args);
+    GhTitleUsePackagedGraphics(nullptr,override);
+    assert(override.playMenu.empty() && !override.idlePump);
+    assert(GuestExtraArgs(title.launch)==ordinary);
     // Test the image probe without loading any game content.
     uint8_t pe[256]{'M','Z'}; pe[60]=80; pe[80]='P'; pe[81]='E';
     pe[84]=0x64; pe[85]=0x86; pe[104]=0x0b; pe[105]=0x02;
@@ -264,24 +310,52 @@ int main(int argc, char** argv) {
     GhAddonRow row{4000,GH_ROW_LAUNCH};
     ghdl::marker = ghdl::InstallState::Complete;
     // An existing legacy marker/executable cannot stamp a failed or interrupted update.
-    size = 256;
+    size = completeSize;
     assert(!LuiAcquireGame(api,row,GH_ACQ_NEW) && calledWith==GH_ACQ_VERIFY && saved.empty());
     transferOK=true; ghdl::marker=ghdl::InstallState::Incomplete;
     assert(!LuiAcquireGame(api,row,GH_ACQ_NEW) && saved.empty());
     ghdl::marker=ghdl::InstallState::Complete; size=0;
     assert(!LuiAcquireGame(api,row,GH_ACQ_NEW) && saved.empty());
-    size=256; writeOK=false;
+    size=completeSize; writeOK=false;
     assert(!LuiAcquireGame(api,row,GH_ACQ_NEW) && saved.empty());
     writeOK=true;
     assert(LuiAcquireGame(api,row,GH_ACQ_NEW) && LuiSteamBranchMatches(L"game\\",title));
     assert(LuiAcquireGame(api,row,GH_ACQ_NEW) && calledWith==GH_ACQ_NEW);
+    // The previous release's complete marker stays valid on a healthy tree.
+    assert(saved=="app=4000\nbranch=public\nlayout=2\n");
+    bool angular=false, controller=false, chromium=false;
     for (const auto& file : ghtitlefiles::Files) {
         if (file.app!=4000) continue;
+        const std::string_view relative=file.path;
+        assert(relative.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ/")==relative.npos);
+        assert(file.minBytes>0);
+        if (relative=="garrysmod\\html\\js\\thirdparty\\angular.js")
+            angular=file.depot==4001 && !file.amd64 && file.minBytes>1;
+        if (relative=="garrysmod\\html\\js\\menu\\control.menu.js")
+            controller=file.depot==4001 && !file.amd64 && file.minBytes>1;
+        if (relative=="bin\\win64\\libcef.dll")
+            chromium=file.depot==4002 && file.amd64 && file.minBytes>64;
         badFile=std::wstring(L"game\\")+GhUtf8ToW(file.path);
+        badSize=0;
         assert(!LuiSteamBranchMatches(L"game\\",title));
         assert(!LuiAcquireGame(api,row,GH_ACQ_NEW) && calledWith==GH_ACQ_VERIFY);
+        if (file.minBytes>1) {
+            badSize=file.minBytes-1;
+            assert(!LuiSteamBranchMatches(L"game\\",title));
+            assert(!LuiAcquireGame(api,row,GH_ACQ_NEW) && calledWith==GH_ACQ_VERIFY);
+            badSize=file.minBytes;
+            assert(LuiSteamBranchMatches(L"game\\",title));
+        }
+        if (file.amd64) {
+            badSize=completeSize;
+            wrongMachine=true;
+            assert(!LuiSteamBranchMatches(L"game\\",title));
+            wrongMachine=false;
+        }
         badFile.clear();
+        assert(LuiSteamBranchMatches(L"game\\",title));
     }
+    assert(angular && controller && chromium);
     saved="app=4000\nbranch=public\n"; // old marker does not validate both depots
     assert(!LuiSteamBranchMatches(L"game\\",title));
     assert(LuiAcquireGame(api,row,GH_ACQ_NEW) && calledWith==GH_ACQ_VERIFY);
@@ -307,4 +381,4 @@ with TemporaryDirectory() as directory:
         candidate.touch()
     subprocess.run([test, *(ROOT / "corpus/titles" / (name + ".ghtitle.json")
                             for name in ("cstrike", "hl", "garrysmod", "hl2", "portal"))], cwd=work, check=True)
-print("Steam launch routes, mixed architectures, branch repair and one-shot campaign starts passed")
+print("Steam routes, menu integrity, Sandbox, Workshop modes and campaign starts passed")

@@ -38,6 +38,19 @@ static void TestNavigationCapture()
 
 int main()
 {
+    PadSampleClock clock;
+    assert(!clock.Expire(10000));
+    for (uint64_t t=0; t<3600000; t+=16) {
+        clock.Published(t);  // one hour with no change to any stick or button
+        assert(!clock.Expire(t+16));
+    }
+    clock.Published(3600000);
+    assert(!clock.Expire(3601999));
+    assert(clock.Expire(3602000));
+    assert(!clock.Expire(3695000)); // still blocked, release only once
+    clock.Published(3695016);
+    assert(!clock.Expire(3695032));
+    assert(clock.Expire(3697016));
     TestNavigationCapture();
     PadPollBackoff retry;
     uint64_t now = std::numeric_limits<uint64_t>::max() - 100;

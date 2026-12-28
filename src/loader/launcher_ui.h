@@ -1741,7 +1741,7 @@ static bool LuiBranchFilesReady(const std::wstring& folder, const GhTitle& title
     return LuiFileSize(folder + title.launch) >= 64 &&
         ghtitlefiles::Complete(title.steamAppId, title.steamBranch, [&](const ghtitlefiles::Entry& file) {
             const auto path = folder + GhUtf8ToW(file.path);
-            return file.amd64 ? LuiAmd64Image(path) : LuiFileSize(path) > 0;
+            return LuiFileSize(path) >= file.minBytes && (!file.amd64 || LuiAmd64Image(path));
         });
 }
 
@@ -2426,7 +2426,7 @@ static const GhAddonApi& LuiWorkshopApi(const LuiAddon& source)
 #endif
     return source.api;
 }
-static bool LuiWorkshopSync(const LauncherItem& it)
+static bool LuiWorkshopSync(const LauncherItem& it, bool pauseOnce = false)
 {
     if (!it.app) return true;
     bool want = false;
@@ -2434,6 +2434,7 @@ static bool LuiWorkshopSync(const LauncherItem& it)
     if (!want) return true;
     ghws::Policy policy;
     if (!LuiReadWorkshopPolicy(it.app,policy)) return false;
+    if (pauseOnce) policy.paused = true; // local snapshot, never save over the user's loadout
     const auto stem = std::wstring(kLocalState) + L"gh_workshop_";
     const auto suffix = std::to_wstring(it.app) + L".txt";
     const auto active = stem + L"active_" + suffix;
@@ -4175,9 +4176,9 @@ enum class LuiMenuAction {
 };
 struct LuiActionRow { LuiMenuAction action; const wchar_t* label; };
 
-static LuiMenuAction LuiChooseAction(const wchar_t* title, std::vector<LuiActionRow> choices)
+static int LuiChooseRow(const wchar_t* title, std::vector<LuiActionRow>& choices)
 {
-    if (choices.empty()) return LuiMenuAction::None;
+    if (choices.empty()) return -1;
     ghinput::MenuController nav;
     GhUiListVM vm;
     vm.chrome.title.setElided(title);
@@ -4190,13 +4191,19 @@ static LuiMenuAction LuiChooseAction(const wchar_t* title, std::vector<LuiAction
     };
     for (;;) {
         const WORD pressed = LuiMenuPressed(nav);
-        if (pressed & XINPUT_GAMEPAD_B) return LuiMenuAction::None;
-        if (pressed & XINPUT_GAMEPAD_A) return choices[vm.sel].action;
+        if (pressed & XINPUT_GAMEPAD_B) return -1;
+        if (pressed & XINPUT_GAMEPAD_A) return static_cast<int>(vm.sel);
         if ((pressed & XINPUT_GAMEPAD_DPAD_UP) && vm.sel > 0) --vm.sel;
         if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) && vm.sel + 1 < vm.count) ++vm.sel;
         g_lui.dc->BeginDraw(); GhUiPageList(vm); g_lui.dc->EndDraw();
         LuiPresent(); Sleep(16);
     }
+}
+
+static LuiMenuAction LuiChooseAction(const wchar_t* title, std::vector<LuiActionRow> choices)
+{
+    const int index = LuiChooseRow(title, choices);
+    return index < 0 ? LuiMenuAction::None : choices[index].action;
 }
 
 #include "gh_workshop_loadout_page.h"
@@ -11550,10 +11557,25 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                     continue;
                 }
             }
-            if (!LuiWorkshopSync(it)) {
+            // This picker lives in Nexia, so selecting a map never depends on
+            // a working HTML menu inside the guest. B cancels before any sync.
+            const GhPlayChoice* launchChoice = nullptr;
+            if (const auto* title = LuiModsTitle(it); title && it.app == title->steamAppId &&
+                !title->playMenu.empty() && !strcmp(it.source, "installed")) {
+                std::vector<LuiActionRow> choices;
+                for (const auto& choice : title->playMenu)
+                    choices.push_back({LuiMenuAction::None, choice.label.c_str()});
+                const int index = LuiChooseRow(it.display.c_str(), choices);
+                transition();
+                if (index < 0) continue;
+                if (g_webLibDirty.load() || LuiGuestTransferApp(it)) { rebuild(); continue; }
+                launchChoice = &title->playMenu[index];
+            }
+            if (!LuiWorkshopSync(it, launchChoice && launchChoice->pauseWorkshop)) {
                 notice(L"Could not apply the Workshop launch settings. Check available storage and retry.");
                 continue;
             }
+            g_playChoiceOnce = launchChoice ? launchChoice->key : std::string{};
             g_afterIntroOnce = titleAction == LuiMenuAction::AfterIntro;
             g_launcherSelectedApp = it.app;
             g_launcherSelectedName = it.display;

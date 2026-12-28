@@ -1011,7 +1011,18 @@ static std::wstring g_lastGameDir;  // last launched game dir (survives ResetGue
 #include "gh_console_tuning_policy.h"
 
 struct GhTitleKnob { std::wstring file; unsigned value; bool early; };
+struct GhPlayChoice {
+    std::string key;
+    std::wstring label, args;
+    bool pauseWorkshop = false;
+};
 struct GhTitle {
+    bool idlePump = false;
+    std::vector<GhPlayChoice> playMenu;
+    const GhPlayChoice* Choice(std::string_view key) const {
+        for (const auto& item : playMenu) if (item.key == key) return &item;
+        return nullptr;
+    }
     std::string id, name;         // schema id ("ghostoftsushima") and display name
     std::string from;             // the file it was loaded from, for the log
     std::wstring exe;             // guest exe basename
@@ -4192,6 +4203,15 @@ static void* GhSciCreateInterface(const char* ver, int* rc)
 }
 
 static const char* GhImportOrdinalName(const char* dll, unsigned ord);   // §60, defined with the import resolver
+// GMod delay-loads the renderer. A native library and a self-mapped one
+// both need the same CEF callbacks. Ignore ordinals and unrelated modules.
+static FARPROC GhCefDelayExport(HMODULE mod, LPCSTR name, FARPROC real)
+{
+    if (!real || !mod || !name || !HIWORD(name) || strncmp(name, "cef_", 4)) return real;
+    if (mod != GhSelfMapByName("libcef.dll") && mod != GetModuleHandleW(L"libcef.dll")) return real;
+    return (FARPROC)GhCefWrapExport(name, (void*)real);
+}
+
 static FARPROC WINAPI Bed_GetProcAddress(HMODULE mod, LPCSTR name)
 {
     if (name && HIWORD(name) && !g_modClrDir.empty() && 0 == strcmp(name, "il2cpp_init")){
@@ -4374,7 +4394,7 @@ static FARPROC WINAPI Bed_GetProcAddress(HMODULE mod, LPCSTR name)
         }
     }
     // #146: a module we mapped ourselves is invisible to the real loader.
-    if (FARPROC f = GhSelfMapExport(mod, name)) return HIWORD(name) ? (FARPROC)GhCefWrapExport(name, (void*)f) : f;
+    if (FARPROC f = GhSelfMapExport(mod, name)) return GhCefDelayExport(mod, name, f);
     if (FARPROC f = GhGuestMainExport(mod, name)) return f;
 #ifdef GH_LAUNCHER
     if (mod && mod == g_dsAlias){   // "dsound.dll": XAudio2's own names first, then the beds
@@ -4383,7 +4403,7 @@ static FARPROC WINAPI Bed_GetProcAddress(HMODULE mod, LPCSTR name)
                                      HIWORD(name) ? 0u : (unsigned)LOWORD(name));
     }
 #endif
-    return GetProcAddress(mod, name);
+    return GhCefDelayExport(mod, name, GetProcAddress(mod, name));
 }
 
 // ---------------------------------------------------------------------------
@@ -35750,6 +35770,7 @@ static void GhClassRegister(const wchar_t* name, WNDPROC proc, int extra, const 
 static constexpr uint32_t g_injectMsgs[] = { WM_ACTIVATEAPP, WM_ACTIVATE, WM_SETFOCUS, WM_NCACTIVATE };
 static ghinjected::ActivationBurst<std::size(g_injectMsgs)> g_activationBurst;
 static std::atomic<bool> g_nexiaFilteredPump{false};
+static std::atomic<bool> g_guestIdlePump{false};
 static GhWndClass GhFindWndClass(const std::wstring& name)
 {
     std::lock_guard<std::mutex> lock(g_wndClassMutex);
@@ -36562,6 +36583,33 @@ static BOOL   WINAPI Bed_PostMessageA(HWND h, UINT msg, WPARAM wp, LPARAM lp){
     if (ghwnd2::Post(h, msg, wp, lp)) return TRUE;
     return PostMessageA(h, msg, wp, lp);
 }
+// Controller input is delivered to the synthetic window, not USER32's
+// thread queue. When sticks go neutral, no more events arrive. Let the
+// opted-in owner return to its frame loop after one quiet frame. Chromium
+// has separate message windows, timers and wake events in gh_cefwin.h.
+static bool GhIdleMainPump(HWND h)
+{
+    return g_guestIdlePump.load(std::memory_order_relaxed) && (!h || h == kFakeHwnd) &&
+           !t_cefWin && g_guestWndTid == GetCurrentThreadId() && g_guestWndProc;
+}
+
+// A null output is a wait, not a dequeue. Preserve the caller's filter
+// and never synthesize a key, click, focus change or controller reading.
+static DWORD GhIdleMessageWait(LPMSG out, HWND h, UINT mn, UINT mx, DWORD ms, BOOL alertable)
+{
+    MSG pending{};
+    const auto start = GetTickCount64();
+    const DWORD budget = ms < 16 ? ms : 16;
+    for (;;) {
+        if (FillInjectedMsg(out ? out : &pending, h, mn, mx, out ? PM_REMOVE : PM_NOREMOVE))
+            return WAIT_OBJECT_0;
+        const auto elapsed = GetTickCount64() - start;
+        if (elapsed >= budget) return WAIT_TIMEOUT;
+        const DWORD left = budget - (DWORD)elapsed;
+        if (SleepEx(left < 2 ? left : 2, alertable) == WAIT_IO_COMPLETION) return WAIT_IO_COMPLETION;
+    }
+}
+
 // #199 bit 1. This was `if(m) m->message = WM_QUIT; return 0;` -- a stub that
 // told every caller the app was closing and never once looked at the queue the
 // CoreWindow handlers fill. Nothing else drains that queue either: the guest has
@@ -36572,6 +36620,15 @@ static BOOL   WINAPI Bed_PostMessageA(HWND h, UINT msg, WPARAM wp, LPARAM lp){
 // guest thread that turns out to need to do something else.
 static BOOL   WINAPI Bed_GetMessageW(LPMSG m, HWND h, UINT mn, UINT mx){
     RECON_COUNT("GetMessageW");
+    if (m && GhIdleMainPump(h)) {
+        if (GhIdleMessageWait(m, h, mn, mx, INFINITE, FALSE) == WAIT_OBJECT_0)
+            return m->message != WM_QUIT;
+        *m = MSG{};
+        m->hwnd = kFakeHwnd;
+        m->message = WM_NULL;
+        m->time = GetTickCount();
+        return TRUE;
+    }
     if (!(GhRawInput() & 1)){ if(m) m->message = WM_QUIT; return 0; }
     if (!m) return 0;
     for (int i = 0; i < 50; ++i){                 // ~100 ms
@@ -36586,6 +36643,24 @@ static BOOL   WINAPI Bed_GetMessageW(LPMSG m, HWND h, UINT mn, UINT mx){
     m->hwnd = kFakeHwnd; m->message = WM_NULL; m->wParam = 0; m->lParam = 0;
     m->time = 0; m->pt = { 0, 0 };
     return TRUE;
+}
+static BOOL WINAPI Bed_GetMessageA(LPMSG m, HWND h, UINT mn, UINT mx)
+{
+    if (GhIdleMainPump(h) && !GhCefWinCaller(_ReturnAddress()))
+        return Bed_GetMessageW(m, h, mn, mx);
+    using Fn = BOOL (WINAPI*)(LPMSG, HWND, UINT, UINT);
+    static Fn real = (Fn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetMessageA");
+    return real ? real(m, h, mn, mx) : FALSE;
+}
+static BOOL WINAPI Bed_WaitMessage()
+{
+    if (GhIdleMainPump(nullptr)) {
+        GhIdleMessageWait(nullptr, nullptr, 0, 0, INFINITE, FALSE);
+        return TRUE;
+    }
+    using Fn = BOOL (WINAPI*)();
+    static Fn real = (Fn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "WaitMessage");
+    return real ? real() : FALSE;
 }
 static BOOL   WINAPI Bed_TranslateMessage(const MSG*){ return FALSE; }
 // Route dispatch to the captured guest WndProc so the synthetic activation
@@ -36670,6 +36745,10 @@ static bool GhMsgPendingForThisThread(){
     return FillInjectedMsg(&t, nullptr, 0, 0, PM_NOREMOVE);
 }
 static DWORD GhMsgWait(DWORD n, const HANDLE* hs, BOOL all, DWORD timeout, BOOL alertable){
+    // The handle-free main pump used to spin on a phantom signaled queue.
+    // A real handle set still uses the unmodified wait path below.
+    if (!n && GhIdleMainPump(nullptr))
+        return GhIdleMessageWait(nullptr, nullptr, 0, 0, timeout, alertable);
     if (!n || !hs) return WAIT_OBJECT_0 + n;            // pre-§60 behaviour, every title so far
     {
         static volatile LONG c = 0;
@@ -38651,6 +38730,7 @@ static WORD GhWgiButtonsToXi(uint32_t bb)
 }
 
 #include "gh_pad_poll.h"
+static ghinput::PadSampleClock g_padSampleClock; // under g_padMutex
 
 #if defined(GH_NEXIA_CONSOLE_THEME) && defined(GH_PACKAGED_STEAM_LIBRARY)
 #include "gh_console_notice.h"
@@ -38737,6 +38817,7 @@ static void GhPadPollWgi([[maybe_unused]] bool background = false)
         std::lock_guard<std::mutex> lk(g_padMutex);
         g_padState = g;
         g_padConnected = connected;
+        g_padSampleClock.Published(GetTickCount64());
 #ifdef GH_LAUNCHER
         g_calibrationPad={g.sThumbLX,g.sThumbLY,g.sThumbRX,g.sThumbRY,GetTickCount64(),connected};
 #endif
@@ -38848,6 +38929,21 @@ static void PollGamepadOnUi()
     constexpr bool roster = false;
 #endif
     if (onUi && !roster){ GhPadPollWgi(); return; }    // legacy rollback only
+    if (g_guestIdlePump.load(std::memory_order_relaxed)) {
+        // A stalled read on power-off must not leave the last movement or
+        // button held. Let the normal disconnect path release the mappings.
+        bool expired = false;
+        {
+            std::lock_guard<std::mutex> lock(g_padMutex);
+            if (g_padConnected && !g_synSticky && g_padSampleClock.Expire(GetTickCount64())) {
+                g_padState = {};
+                g_padConnected = false;
+                ++g_padPacket;
+                expired = true;
+            }
+        }
+        if (expired) Diag("INPUT controller sample stalled, released pending controls");
+    }
     if (g_padPollStarted.exchange(true)) return;
     // Started also serializes the retry clock across launcher/guest callers.
     static ghinput::PadPollBackoff startupRetry;
@@ -40128,20 +40224,31 @@ static std::vector<std::wstring>* g_titleEarly = nullptr;   // title knobs read 
 static std::vector<const GhTitle*>* g_earlyFrom = nullptr;
 // §55. gh_launch_title.txt: the restarted host launches this game, and takes
 // early knobs from its title alone. Read once, with the titles; id "-" = none.
-struct GhLaunchMarker { bool have = false, steamRetry = false, vanilla = false, afterIntro = false; std::string id; std::wstring guest; uint32_t app = 0; };
+struct GhLaunchMarker { bool have = false, steamRetry = false, vanilla = false, afterIntro = false; std::string id, choice; std::wstring guest; uint32_t app = 0; };
 static GhLaunchMarker g_launchMarker;
 static bool g_afterIntroOnce = false;
+// Markers carry an option key only. Resolve its arguments from the signed
+// title profile on each side of a Steam or early-settings process restart.
+static std::string g_playChoiceOnce;
+static const GhPlayChoice* GhMatchChoice(const GhTitle* t, uint32_t app, const std::string& key)
+{
+    return t && app && t->steamAppId == app && !key.empty() ? t->Choice(key) : nullptr;
+}
 static void GhReadLaunchOptions(GhLaunchMarker& m, const std::vector<std::string>& ln)
 {
     m.afterIntro = false;
+    m.choice.clear();
     size_t count = ln.size();
-    if ((count == 4 || count == 5) && ln.back() == "after-intro") {
-        m.afterIntro = true;
-        --count;
+    if (count == 4 || count == 5) {
+        if (ln.back() == "after-intro") { m.afterIntro = true; --count; }
+        else if (ln.back().starts_with("play=") && ln.back().size() > 5 && ln.back().size() <= 69) {
+            m.choice = ln.back().substr(5);
+            --count;
+        }
     }
     m.steamRetry = count == 4 && (ln[3] == "steam-retry" || ln[3] == "steam-retry-vanilla");
     m.vanilla = m.steamRetry && ln[3] == "steam-retry-vanilla";
-    if (count != 3 && !m.steamRetry) m.afterIntro = false;
+    if (count != 3 && !m.steamRetry) { m.afterIntro = false; m.choice.clear(); }
 }
 
 static std::wstring GhUtf8ToW(const std::string& s)
@@ -40267,6 +40374,34 @@ static bool GhTitleFromJson(const ghjson::Value& j, GhTitle& t, std::string& why
         }
         t.afterIntroMap = GhUtf8ToW(v->s);
     }
+    if ((v = m->get("idlePump"))) {
+        if (!v->isBool() || !t.steamAppId || t.launch.empty()) {
+            why = "idlePump needs a Steam app and launch entry"; return false;
+        }
+        t.idlePump = v->b;
+    }
+    if ((v = j.get("playMenu"))) {
+        if (!v->isArr() || v->arr.empty() || v->arr.size() > 12 || !t.steamAppId || t.launch.empty() ||
+            !t.afterIntroMap.empty()) {
+            why = "playMenu needs a Steam launch entry and 1-12 choices"; return false;
+        }
+        for (const auto& item : v->arr) {
+            if (!item.isObj()) { why = "invalid playMenu entry"; return false; }
+            const auto* key = item.get("key");
+            const auto* label = item.get("label");
+            const auto* args = item.get("args");
+            const auto* pause = item.get("pauseWorkshop");
+            if (!key || !key->isStr() || !GhSafeName(key->s, false) || t.Choice(key->s) ||
+                !label || !label->isStr() || label->s.empty() || label->s.size() > 80 ||
+                label->s.find_first_of("\r\n") != std::string::npos ||
+                !args || !args->isStr() || args->s.size() > 192 ||
+                args->s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_ +-") != std::string::npos ||
+                (pause && !pause->isBool())) {
+                why = "invalid or repeated playMenu choice"; return false;
+            }
+            t.playMenu.push_back({key->s, GhUtf8ToW(label->s), GhUtf8ToW(args->s), pause && pause->b});
+        }
+    }
     // A named Steam branch can also supersede the one selected by an older
     // title package. Copy only the launch route when reading such an override.
     for (const char* field : {"steamBranch", "previousSteamBranch"}){
@@ -40389,7 +40524,7 @@ static bool GhTitleFromJson(const ghjson::Value& j, GhTitle& t, std::string& why
     }
 
     static const char* kKnown[] = { "schema", "id", "name", "match", "requires", "early", "knobs",
-                                    "psoDeny", "args", "byConsole", "seed", "input", "graphics" };
+                                    "psoDeny", "args", "byConsole", "seed", "input", "graphics", "playMenu" };
     for (const auto& kv : j.obj){
         bool known = false;
         for (const char* k : kKnown) if (kv.first == k){ known = true; break; }
@@ -40425,6 +40560,8 @@ static void GhTitleApplySteamRoute(const GhTitle& current, GhTitle& local)
 // A matching override inherits them for the same engine and launch options.
 static void GhTitleUsePackagedGraphics(const GhTitle* package,GhTitle& local)
 {
+    local.idlePump = false;
+    local.playMenu.clear();
     local.installCwd = false;
     local.afterIntroMap.clear();
     local.graphicsEngine.clear();
@@ -40433,6 +40570,10 @@ static void GhTitleUsePackagedGraphics(const GhTitle* package,GhTitle& local)
         !_wcsicmp(package->exe.c_str(),local.exe.c_str()) && package->launch==local.launch &&
         package->libraryDir==local.libraryDir && package->args==local.args && package->argsByConsole==local.argsByConsole) {
         local.installCwd=package->installCwd;
+        if (local.steamBranch == package->steamBranch) {
+            local.idlePump=package->idlePump;
+            local.playMenu=package->playMenu;
+        }
         local.afterIntroMap=package->afterIntroMap;
         local.graphicsEngine=package->graphicsEngine;
         local.automaticDisplayModels=package->automaticDisplayModels;
@@ -40816,6 +40957,8 @@ static bool GhLaunchMarkerWrite(const std::wstring& guest, uint32_t app, bool st
     if (steamRetry) body += g_modsSkipOnce ? "steam-retry-vanilla\r\n" : "steam-retry\r\n";
     if (g_afterIntroOnce && t && app && t->steamAppId == app && !t->afterIntroMap.empty())
         body += "after-intro\r\n";
+    else if (const auto* choice = GhMatchChoice(t, app, g_playChoiceOnce))
+        body += "play=" + choice->key + "\r\n";
     if (g.empty() || body.size() >= 2048) return false;
     const auto path = GhLaunchMarkerPath(), pending = path + L".tmp";
     HANDLE f = CreateFileW(pending.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
@@ -40841,6 +40984,11 @@ static std::wstring GhLaunchMarkerConsume()
         const auto* t = GhTitleForGuest(g_launchMarker.guest);
         g_afterIntroOnce = t && t->id == g_launchMarker.id && t->steamAppId == g_launcherSelectedApp &&
                            !t->afterIntroMap.empty();
+    }
+    if (!g_launchMarker.choice.empty() && g_launcherSelectedApp) {
+        const auto* t = GhTitleForGuest(g_launchMarker.guest);
+        if (t && t->id == g_launchMarker.id && GhMatchChoice(t, g_launcherSelectedApp, g_launchMarker.choice))
+            g_playChoiceOnce = g_launchMarker.choice;
     }
     return g_launchMarker.guest;
 }
@@ -47063,6 +47211,8 @@ static const std::unordered_map<std::string, void*>& ShimTable()
         {"PeekMessageW",       (void*)&Bed_PeekMessageW},
         {"PeekMessageA",       (void*)&Bed_PeekMessageA},
         {"GetMessageW",        (void*)&Bed_GetMessageW},
+        {"GetMessageA",        (void*)&Bed_GetMessageA},
+        {"WaitMessage",        (void*)&Bed_WaitMessage},
         {"TranslateMessage",   (void*)&Bed_TranslateMessage},
         {"DispatchMessageW",   (void*)&Bed_DispatchMessageW},
         {"DispatchMessageA",   (void*)&Bed_DispatchMessageA},
@@ -47517,6 +47667,8 @@ static int PatchModuleForGuest(HMODULE h, const char* tag)
         {"PeekMessageW",       (void*)&Bed_PeekMessageW},
         {"PeekMessageA",       (void*)&Bed_PeekMessageA},
         {"GetMessageW",        (void*)&Bed_GetMessageW},
+        {"GetMessageA",        (void*)&Bed_GetMessageA},
+        {"WaitMessage",        (void*)&Bed_WaitMessage},
         {"TranslateMessage",   (void*)&Bed_TranslateMessage},
         {"DispatchMessageW",   (void*)&Bed_DispatchMessageW},
         {"DispatchMessageA",   (void*)&Bed_DispatchMessageA},
@@ -48793,6 +48945,13 @@ struct Str16 { const wchar_t* str; size_t length; void* dtor; };   // cef_string
 static Initialize g_realInit = nullptr;
 static CmdHook g_appHook = nullptr;
 
+// CEF's C tables carry their byte size in the first field. A shorter
+// table cannot safely supply a callback from the version we support.
+static bool HasBytes(const void* table, size_t end)
+{
+    return table && *(const size_t*)table >= end;
+}
+
 // The renderer half of GMod's CEF lives in gmod.exe: WinMain sees `--type=` and
 // runs a ChromiumApp whose render-process handler builds the page's `lua` and
 // `gmod` objects. Single-process never starts that child, so the renderer thread
@@ -48804,21 +48963,31 @@ using GetHandler = void* (*)(void* self);
 using ExecuteProcess = int (*)(const void* args, void* app, void* sandbox);
 using ChildMain = int (*)(void* instance);
 static ExecuteProcess g_realExec = nullptr;
-static bool g_capturing = false;
+// Only the synchronous child entry can supply a candidate. A failed
+// retry must not pick up a previous browser's app or another thread's.
+static thread_local bool g_capturing = false;
+static thread_local void* g_candidate = nullptr;
+static void* g_browserApp = nullptr;
 static void* g_childApp = nullptr;
 static GetHandler g_childGetHandler = nullptr;
 
 static int Exec(const void* args, void* app, void* sandbox)
 {
     if (!g_capturing) return g_realExec ? g_realExec(args, app, sandbox) : -1;
-    if (app){
-        (*(void (**)(void*))((uint8_t*)app + 8))(app);   // cef_base_ref_counted_t add_ref
-        g_childApp = app;
+    if (!g_candidate && HasBytes(app, 72 + sizeof(GetHandler)) && *(GetHandler*)((uint8_t*)app + 72)){
+        auto addRef = *(void (**)(void*))((uint8_t*)app + 8);
+        if (addRef && *(int (**)(void*))((uint8_t*)app + 16)){
+            addRef(app);
+            g_candidate = app;
+        }
     }
     return -1;
 }
 
-static void* LentRenderHandler(void*) { return g_childGetHandler(g_childApp); }
+static void* LentRenderHandler(void* self)
+{
+    return self == g_browserApp && g_childApp && g_childGetHandler ? g_childGetHandler(g_childApp) : nullptr;
+}
 
 // WinMain's `strstr(cmdline, "--type=")` is a lea of that string, the strstr
 // call, then the child entry's call; the second E8 after the lea is the entry.
@@ -48852,10 +49021,16 @@ static int RunChildMain(ChildMain f, void* instance, DWORD* code)
 
 static void LendRenderHandler(void* app)
 {
+    if (!HasBytes(app, 72 + sizeof(GetHandler))){
+        Diag("CEF render handler: short app table");
+        return;
+    }
     auto slot = (GetHandler*)((uint8_t*)app + 72);
+    if (*slot == &LentRenderHandler && app == g_browserApp) return;
     if (*slot){
         if (void* h = (*slot)(app)){
-            (*(int (**)(void*))((uint8_t*)h + 16))(h);   // release
+            if (HasBytes(h, 16 + sizeof(void*)))
+                if (auto release = *(int (**)(void*))((uint8_t*)h + 16)) release(h);
             Diag("CEF app has its own render-process handler");
             return;
         }
@@ -48863,25 +49038,30 @@ static void LendRenderHandler(void* app)
     ChildMain child = FindChildMain();
     if (!child){ Diag("CEF render handler: no `--type=` child entry in the guest exe"); return; }
     DWORD code = 0;
+    g_candidate = nullptr;
     g_capturing = true;
     const int r = RunChildMain(child, g_guestImageBase, &code);
     g_capturing = false;
-    if (!g_childApp || !*(GetHandler*)((uint8_t*)g_childApp + 72)){
-        Diag("CEF render handler: child entry +" + Hex((uintptr_t)child - (uintptr_t)g_guestImageBase) +
-             " returned " + std::to_string(r) + " code=" + Hex(code) + " app=" + Hex((uintptr_t)g_childApp));
+    void* captured = g_candidate;
+    g_candidate = nullptr;
+    if (!captured || code || captured == app || *(GetHandler*)((uint8_t*)captured + 72) == &LentRenderHandler){
+        if (captured) (*(int (**)(void*))((uint8_t*)captured + 16))(captured);
+        Diag("CEF render handler: unavailable, child result=" + std::to_string(r) + " code=" + Hex(code));
         return;
     }
-    g_childGetHandler = *(GetHandler*)((uint8_t*)g_childApp + 72);
+    g_childApp = captured;
+    g_childGetHandler = *(GetHandler*)((uint8_t*)captured + 72);
+    g_browserApp = app;
     *slot = &LentRenderHandler;
-    Diag("CEF render handler lent from guest child entry +" +
-         Hex((uintptr_t)child - (uintptr_t)g_guestImageBase) + " app=" + Hex((uintptr_t)g_childApp));
+    Diag("CEF render handler lent from guest child entry");
 }
 
 static void OnBeforeCommandLine(void* self, const void* processType, void* cmdLine)
 {
     if (g_appHook) g_appHook(self, processType, cmdLine);
-    if (!cmdLine) return;
+    if (!HasBytes(cmdLine, 152 + sizeof(AppendSwitch))) return;
     auto append = *(AppendSwitch*)((uint8_t*)cmdLine + 152);
+    if (!append) return;
     for (const wchar_t* s : { L"single-process", L"no-sandbox" }){
         Str16 name{ s, wcslen(s), nullptr };
         append(cmdLine, &name);
@@ -48892,14 +49072,13 @@ static void OnBeforeCommandLine(void* self, const void* processType, void* cmdLi
 static int Init(const void* args, const void* settings, void* app, void* sandbox)
 {
     Diag("CEF cef_initialize settings.size=" + std::to_string(settings ? *(const size_t*)settings : 0) +
-         " args_disabled=" + std::to_string(settings ? *(const int*)((const uint8_t*)settings + 104) : -1) +
-         " app=" + Hex((uintptr_t)app));
-    if (app){
+         " args_disabled=" + std::to_string(HasBytes(settings, 104 + sizeof(int)) ? *(const int*)((const uint8_t*)settings + 104) : -1));
+    if (HasBytes(app, 40 + sizeof(CmdHook))){
         auto slot = (CmdHook*)((uint8_t*)app + 40);
         if (*slot != &OnBeforeCommandLine){ g_appHook = *slot; *slot = &OnBeforeCommandLine; }
         if (GhCfgNum(L"gh_cef_render.txt", "GH_CEF_RENDER", 1)) LendRenderHandler(app);
     }
-    return g_realInit(args, settings, app, sandbox);
+    return g_realInit ? g_realInit(args, settings, app, sandbox) : 0;
 }
 }
 
@@ -48908,7 +49087,8 @@ static int Init(const void* args, const void* settings, void* app, void* sandbox
 // through the latter). The names are libcef's alone.
 static void* GhCefWrapExport(const char* fn, void* real)
 {
-    if (!real || fn[0] != 'c' || 0 != strncmp(fn, "cef_", 4)) return real;
+    if (!real || !fn || fn[0] != 'c' || 0 != strncmp(fn, "cef_", 4)) return real;
+    if (real == (void*)&ghcef::Init || real == (void*)&ghcef::Exec) return real;
     if (0 == strcmp(fn, "cef_initialize")){
         ghcef::g_realInit = (ghcef::Initialize)real;
         return (void*)&ghcef::Init;
@@ -48964,16 +49144,15 @@ static void* ResolveImport(const char* dll, const char* fn, std::wstring_view im
     if (!m) return DsoundImport(dll, fn);   // a real one wins wherever it exists
     // A module WE mapped is not in the loader's list, so GetProcAddress cannot
     // see it: html_chromium bound every libcef export to a stub (GMod, §57).
-    if (GhSelfMapIs(m)){
-        void* real = (void*)GhSelfMapExport(m, fn);
-        const bool cef = real && 0 == _stricmp(GhDllBaseName(dll).c_str(), "libcef.dll");
-        if (cef) real = GhCefWrapExport(fn, real);
-        if (cef && GhCfgNum(L"gh_cef_calllog.txt", "GH_CEF_CALLLOG", 1))
+    const bool mapped = GhSelfMapIs(m);
+    if (!mapped) PinGuestModule(m, dll);
+    void* real = mapped ? (void*)GhSelfMapExport(m, fn) : (void*)GetProcAddress(m, fn);
+    if (real && GhWantsCefWin(GhDllBaseName(dll))){
+        real = GhCefWrapExport(fn, real);
+        if (mapped && GhCfgNum(L"gh_cef_calllog.txt", "GH_CEF_CALLLOG", 1))
             return MakeCallLogThunk(dll, fn, real);
-        return real;
     }
-    PinGuestModule(m, dll);
-    return (void*)GetProcAddress(m, fn);
+    return real;
 }
 
 // ---------------------------------------------------------------------------
@@ -54197,6 +54376,8 @@ static std::wstring GuestExtraArgs(const std::wstring& exePath)
 #endif
         if (g_afterIntroOnce && app && t.steamAppId == app && !t.afterIntroMap.empty())
             args += L" +map " + t.afterIntroMap;
+        if (const auto* choice = GhMatchChoice(tp, app, g_playChoiceOnce); choice && !choice->args.empty())
+            args += L" " + choice->args;
         if (args.empty()) return L"";
         // The command line is exe + args as they stand: "-condebug" without its
         // leading space became "gmod.exe-condebug".
@@ -55555,6 +55736,8 @@ static void ResetGuestForRelaunch()
     g_nexiaPadAssignmentOpen.store(false, std::memory_order_relaxed);
     g_launcherSelectedApp = 0;
     g_afterIntroOnce = false;
+    g_playChoiceOnce.clear();
+    g_guestIdlePump.store(false, std::memory_order_relaxed);
     if (g_useInstallCwd) {
         SetCurrentDirectoryW(kLocalState);
         g_useInstallCwd = false;
@@ -56315,6 +56498,13 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
             LuiStartSequenceObservation(g_launcherSelectedApp, sessionStart);
 #endif
+            const auto* activeTitle = GhTitleForGuest(picked);
+            const bool idlePump = activeTitle && activeTitle->idlePump &&
+                activeTitle->steamAppId == g_launcherSelectedApp && !g_customRun;
+            g_guestIdlePump.store(idlePump, std::memory_order_relaxed);
+            // The display request is independent of controller input. Do not
+            // synthesize stick motion, button presses or an always-on user setting.
+            if (idlePump) LuiKeepAwake(true);
             GhStartGuestWorker();
             // #165. Time every step of the pump. A step that never blocks never
             // prints, so this is silent on a healthy run and names the culprit on
@@ -56386,6 +56576,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 (void)&PollPointerOnUi;
                 Sleep(g_inputFastAim ? 8 : 20);
             }
+            if (idlePump) LuiKeepAwake(false);
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
             g_liveSequence.Begin(false);
 #endif

@@ -12,6 +12,9 @@ struct Entry {
     uint32_t depot;
     const char* path;
     bool amd64;
+    // A generous lower bound catches stubs and interrupted writes. Steam
+    // manifest verification remains authoritative for full file integrity.
+    uint32_t minBytes = 1;
 };
 inline constexpr Entry Files[] = {
 #include "../titles/steam-route-files.inc"
