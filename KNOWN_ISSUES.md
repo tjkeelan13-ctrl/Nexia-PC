@@ -199,3 +199,16 @@ behavior and settings stability are reliable, and it must fall back cleanly to
 - Compare 60 FPS and 120 FPS configurations using the same scene and settings.
 - Confirm that the higher target does not introduce crashes, input instability, or
   uneven pacing.
+
+## Follow-up observations through test release 0.1.2.109
+
+Package and host results below are not Series X gameplay passes. The original Greenhouse baselines and the v0.1 reproducible build milestone remain unchanged.
+
+| Area | Evidence and current status | Next acceptance check |
+| --- | --- | --- |
+| Half-Life tram intro | On Series X Developer Mode, the tester reported that the guard did not open the door at the end of the intro, and that the navigation change did not resolve it in the build tested. This is distinct from the Keyboard settings crash. The .109 package adds passive map and navigation observations; opening a graph file is not proof of NPC progress. | Confirm that the guard opens the door during normal play and that play continues. The optional post-tram chapter start is a workaround, not a pass. |
+| Garry’s Mod input and idle stall | The original title-screen controller blocker remains open for its recorded baseline. Later packages target the public-branch launch path; a later Series X report also describes a freeze while the controller was idle. The report does not establish a physical disconnect or a cause. | Verify the public build reaches and plays Sandbox. Distinguish a neutral connected pad, an empty roster, provider error/backoff and an expired sample in host tests. Check responsiveness separately from continued presentation. |
+| Steam QR | The .107–.109 test packages include reinstall and connection-recovery changes. A Windows test obtained a live QR challenge; this is not verification of sign-in on Series X. | Confirm QR generation and completed sign-in on Series X without another uninstall. |
+| Geometry Dash startup | Earlier Series X reports show startup crashes. .109 addresses a reproducible OpenGL initialization problem in host tests; the original hardware fault is not attributed or confirmed fixed. | Confirm title startup on Series X and distinguish graphics initialization from the first rendered game screen. |
+
+The [0.1.2.109 test release](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/v0.1.2.109) honors the existing diagnostics sharing choice. Prefer passive observations over requested repeats. Missing telemetry is not proof of a failed upload or successful launch.
