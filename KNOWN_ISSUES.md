@@ -212,3 +212,9 @@ Package and host results below are not Series X gameplay passes. The original Gr
 | Geometry Dash startup | Earlier Series X reports show startup crashes. .109 addresses a reproducible OpenGL initialization problem in host tests; the original hardware fault is not attributed or confirmed fixed. | Confirm title startup on Series X and distinguish graphics initialization from the first rendered game screen. |
 
 The [0.1.2.109 test release](https://github.com/tjkeelan13-ctrl/Nexia-PC/releases/tag/v0.1.2.109) honors the existing diagnostics sharing choice. Prefer passive observations over requested repeats. Missing telemetry is not proof of a failed upload or successful launch.
+
+### Garry’s Mod passive telemetry follow-up
+
+Automatic reports from the .109 Xbox test package show that the x64 game reached presentation. A later group of launch-failure reports recorded the same `steam_setup_cache_contents` gate, and presentation was observed again afterward. An interruption report did not include exit evidence. The reports do not establish a crash, corrupt cache, a failed sign-in, or whether the controller was idle. Successful presents are not proof that the game responded to input or reached playable Sandbox.
+
+Investigate the launch gate separately from the idle stall. Use disposable host fixtures for cache readiness and controller-provider states; do not modify existing caches or accounts as part of diagnosis. Keep the compatibility status open.
