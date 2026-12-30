@@ -19,6 +19,7 @@ profile = json.loads(args.profile.read_text(encoding="utf-8"))
 if (profile["match"]["steamAppId"] != 322170 or
         profile["match"]["exe"].lower() != "geometrydash.exe" or
         profile["knobs"].get("gh_window_creation") != 1 or
+        profile["input"] != "builtin-geometrydash" or
         profile["knobs"].get("gh_mesa_gl") != 1):
     raise SystemExit("Geometry Dash is missing its x64 window-creation profile")
 
@@ -52,6 +53,14 @@ sections = (
     ("static LONG_PTR GhFakeWndLong", "static LRESULT  WINAPI Bed_DefWindowProcA"),
 )
 beds = "\n".join(section(start, end) for start, end in sections)
+# The window fixture includes the real input interpreter after the generated
+# USER32 beds. Check the shared entry points even on hosts without MSVC.
+fixture = (ROOT / "toolchain/test_gh_window_startup.cpp").read_text(encoding="utf-8")
+forward = fixture.split('#include "gh_test_window_beds.inc"', 1)[0]
+for fn in ("GhInputFilterMerged", "GhGuestMenuCapture", "GhInputGamePointer"):
+    if fn + "(" in beds and fn + "();" not in forward:
+        raise SystemExit(f"Window fixture needs a forward declaration for {fn}")
+
 # Exercise the actual x86 import callback with a 32-bit stdcall argument array.
 x86 = (LOADER / "x86/gh_x86_beds.h").read_text(encoding="utf-8")
 route = x86.index('GH_X86_BED(R, "user32.dll", "GetRawInputData", 20,')

@@ -1,5 +1,6 @@
 // Run with the staged Nexia GL files and the x64 VC framework in a scratch
 // directory. No commercial game or graphics hardware required.
+#define NOMINMAX
 #include <windows.h>
 #include <cassert>
 #include <cstdio>

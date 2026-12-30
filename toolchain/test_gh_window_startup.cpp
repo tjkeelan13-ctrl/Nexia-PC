@@ -67,6 +67,7 @@ static void Destroy(HWND) {}
 static bool Peek(LPMSG, HWND, UINT, UINT, UINT, bool*) { return false; }
 }
 static bool GhInputFilterMerged();
+static bool GhInputGamePointer();
 static uint32_t GhGuestMenuCapture();
 #define GH_LAUNCHER
 #include "gh_test_window_beds.inc"
