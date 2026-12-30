@@ -177,7 +177,11 @@ const gameplayCounters = {elapsedSec:259200, spanMs:259200000, frames:2147483647
 const gameplayMetrics = [...Object.keys(gameplayCounters), 'mapRead','graphRead','presentation','pad','stage'];
 const gameplayFields = ['schema','packageVersion','title','reason', ...gameplayMetrics];
 function validGameplay(r) {
-  return Object.keys(r).length === gameplayFields.length && gameplayFields.every(k => Object.hasOwn(r, k)) &&
+  const detailed = Object.hasOwn(r, 'details');
+  return Object.keys(r).length === gameplayFields.length + Number(detailed) &&
+    gameplayFields.every(k => Object.hasOwn(r, k)) &&
+    (!detailed || (['half-life','garrys-mod','geometry-dash'].includes(r.title) &&
+      Number.isInteger(r.details) && r.details > 0 && r.details <= 65535)) &&
     validVersion(r.packageVersion) && titles.has(r.title) &&
     ['sample','startup_wait','frame_gap','recovery','map','end'].includes(r.reason) &&
     Object.entries(gameplayCounters).every(([k, limit]) => Number.isInteger(r[k]) && r[k] >= 0 && r[k] <= limit) &&
@@ -201,7 +205,8 @@ async function storeReport(db, now, r, id) {
     r = {packageVersion:r.packageVersion, title:r.title, outcome:'gameplay',
       phase:r.presentation === 'unseen' ? 'guest_execution' : 'frame_presented',
       architecture:'unknown', reason:r.reason, exitCode:null, exceptionCode:null, missingApi:false,
-      events:Object.fromEntries(gameplayMetrics.map(k => [k, r[k]]))};
+      events:{...Object.fromEntries(gameplayMetrics.map(k => [k, r[k]])),
+        ...(Object.hasOwn(r,'details') ? {details:r.details} : {})}};
   } else if (!validReport(r) || (id !== null && !validReceiptId(id))) return response(400);
   const values = fields.slice(1).map(k => r[k]);
   const events = r.events ? JSON.stringify(r.events) : null;

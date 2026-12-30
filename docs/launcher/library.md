@@ -9,20 +9,21 @@ The experimental Steam build keeps a row of up to five recent games on Home. Pre
 
 Press **Y** on Home to see pinned shortcuts. Press **Y** again to edit up to 25 pins. A game pin opens the full game page. Pin an individual game or its Workshop loadouts from **Game options**, or press **X** on a recent game. Pins also support direct shortcuts to tools, settings and updates. Shortcuts are local to this installation. Unavailable pins stay hidden on Home and can be removed in the editor. A shortcut never grants access to a game.
 
-## Garry’s Mod launch menu
+## Garry’s Mod title screen
 
-Select **Garry’s Mod → Play** to open a controller menu in Nexia. Move with the D-pad or left stick, confirm with **A**, or press **B** to go back.
+**Play** opens the game's own menu on the Steam public x64 branch. It preserves the selected Workshop loadout. If you see **Verify public**, finish the one-time check with Steam signed in. It requests current public manifests and reuses matching files.
 
-- **Sandbox · Construct** and **Sandbox · Flatgrass** start a single-player map directly. The game controls which Workshop items it mounts at startup.
-- **Server browser** and **Options** request the game’s native dialogs. **Original main menu** opens its HTML interface.
-- **Construct without add-ons**, **Flatgrass without add-ons** and **Main menu without add-ons** temporarily skip Workshop sync and disable game add-ons. The next regular launch uses the saved loadout.
+## Geometry Dash
 
-If the title offers **Verify public**, let the repair finish before pressing Play. Menu scripts, browser components and both map files are now part of the installation check.
+Use the **left stick** to move the cursor over the button you want. Press and release **A** to click or keep it held to drag. **X** sends Space for jumping and **B** sends Escape. The pointer can redraw between frames even if the game takes longer to respond. If you previously saved a different layout, select the game's recommended profile.
+
+Open **System → Console tools → Graphics profiles → Geometry Dash** to change the internal resolution for the next launch. The TV output stays full size. Automatic uses 480 × 270. Performance uses 384 × 216, Balanced uses 640 × 360 and Quality uses 960 × 540. Higher resolutions increase software rendering work and can slow gameplay. Game settings restores full size.
 
 ## Game recovery
 
 - **Garry’s Mod** uses the public Windows x64 build. With Steam signed in, select **Verify public** on an older installation. Nexia checks the existing files against Steam, repairs mismatches and checks the engine, launcher, client, server and base content. Press **Play** when verification finishes.
-- **Half-Life** offers a one-time campaign start. Open the installed game in Library, move right to **Game options**, press **A**, then select **Start after tram (new game)**. The game starts Anomalous Materials fresh and may update its autosaves. The next **Play** starts normally. Use **Load Game** for an earlier manual save.
+- **Half-Life** lets the game generate fresh navigation data for the final tram station when the map has navigation nodes. Load a save from before the final station to test this. A save made when the door is stuck may already contain a stalled sequence.
+- **Half-Life** also offers a one-time campaign start. Open the installed game in Library, move right to **Game options**, press **A**, then select **Start after tram (new game)**. The game starts Anomalous Materials fresh and may update its autosaves. The next **Play** starts normally. Use **Load Game** for an earlier manual save.
 
 ## Console tools
 

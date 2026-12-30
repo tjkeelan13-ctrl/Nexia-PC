@@ -37,7 +37,9 @@ public:
             const auto& r = p.report;
             const uint64_t fields[] = {p.consent,p.at,r.version,unsigned(r.title),unsigned(r.reason),
                 r.elapsedSec,r.spanMs,r.frames,r.maxGapMs,r.gapMs,unsigned(r.evidence.map),
-                unsigned(r.evidence.graph),unsigned(r.presentation),unsigned(r.pad),unsigned(r.stage)};
+                unsigned(r.evidence.graph),unsigned(r.presentation),unsigned(r.pad),
+                // Preserve the previous record length. Legacy stage words have zero high bits.
+                unsigned(r.stage) | (uint64_t(r.details)<<8)};
             static_assert(sizeof(fields) == width-40);
             for (auto x : fields)
                 for (unsigned i=0; i<64; i+=8) data += char(x>>i);
@@ -56,14 +58,15 @@ public:
             if (!x[2] || x[3]>=ghsession::TitleNames.size() || x[4]>=std::size(kinds) ||
                 x[5]>259200 || x[6]>limitMs || x[7]>2147483647 || x[8]>limitMs || x[9]>limitMs ||
                 x[10]>=ghsequence::mapNames.size() || x[11]>=std::size(graphs) ||
-                x[12]>=std::size(presentations) || x[13]>=std::size(pads) || x[14]>=std::size(stages) ||
+                x[12]>=std::size(presentations) || x[13]>=std::size(pads) || (x[14]&255)>=std::size(stages) ||
+                (x[14]>>8)>65535 || (x[3]==unsigned(ghsession::Title::Other) && (x[14]>>8)) ||
                 (x[3]!=unsigned(ghsession::Title::HalfLife) && x[10]) || (x[10]<2 && x[11])) continue;
             Pending p;
             p.id.assign(reinterpret_cast<const char*>(bytes.data()),36);
             p.consent=x[0]; p.at=x[1];
             if (!p.Eligible(consent,now)) continue;
             p.report={x[2],ghsession::Title(x[3]),Kind(x[4]),x[5],x[6],x[7],x[8],x[9],
-                {ghsequence::Map(x[10]),ghsequence::Graph(x[11])},ghsequence::Present(x[12]),Pad(x[13]),Stage(x[14])};
+                {ghsequence::Map(x[10]),ghsequence::Graph(x[11])},ghsequence::Present(x[12]),Pad(x[13]),Stage(x[14]&255),unsigned(x[14]>>8)};
             Add(std::move(p));
         }
     }

@@ -129,6 +129,16 @@ static void TestPointer()
     assert(distance(5)==distance(10));
     assert(distance(10)==distance(20) && distance(20)==1400);
     assert(distance(10,150)==2100 && distance(10,50)==700);
+    for (unsigned width : {480u,640u,960u,1920u}) {
+        StickPointer fast, fine;
+        int travel=0, nudge=0;
+        for (int i=0;i<100;++i) {
+            travel+=fast.Poll(32767,0,6500,100,10,width).x;
+            nudge+=fine.Poll(0,-8500,6500,100,10,width).y;
+        }
+        assert(std::abs(travel-1400.*width/1920.)<1.1);
+        assert(nudge<0 && -nudge<travel/20);
+    }
     pointer.Reset();
     auto slow=pointer.Poll(-32768,-32768,4500,200,10000);
     assert(slow.x==slow.y && slow.x<0 && slow.x>=-90);

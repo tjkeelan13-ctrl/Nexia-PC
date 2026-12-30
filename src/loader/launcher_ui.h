@@ -1747,9 +1747,10 @@ static bool LuiBranchFilesReady(const std::wstring& folder, const GhTitle& title
 
 static std::string LuiSteamBranchRecord(const GhTitle& title)
 {
-    // Older stamps only established that a file named like the executable
-    // was present. Verify that tree once against both current manifests.
-    return "app=" + std::to_string(title.steamAppId) + "\nbranch=" + title.steamBranch + "\nlayout=2\n";
+    // A previous public install could have a stale local Windows depot
+    // exclusion. Recheck its browser, scripts and engine together once.
+    const auto layout = title.steamAppId==4000 && title.steamBranch=="public" ? "3" : "2";
+    return "app=" + std::to_string(title.steamAppId) + "\nbranch=" + title.steamBranch + "\nlayout=" + layout + "\n";
 }
 
 static bool LuiSteamBranchMatches(const std::wstring& folder, const GhTitle& title)
@@ -11545,6 +11546,26 @@ static std::wstring LauncherPickGuest(const std::wstring& loginStatus)
                 if (sz < 64 && it.guest.size() >= 2 && it.guest[1] != L':')
                     sz = LuiFileSize(std::wstring(kLocalState) + L"game\\" + it.guest);
                 bool resume = it.incomplete || sz < 64;
+                // The stock NPC health defaults are zero until GoldSrc reads
+                // valve/skill.cfg. Repair missing/empty files in managed Steam
+                // installs only. Leave custom scripts and USB copies alone.
+                if (!resume && it.app == 70 && !strcmp(it.source, "installed") && it.acq && it.acq->acquire &&
+                    !strcmp(it.acq->id, "steam")) {
+                    const auto root = it.guest.substr(0,it.guest.find_last_of(L"\\/") + 1);
+                    if (!root.empty() && ghdl::read_install_marker(root,70) == ghdl::InstallState::Complete) {
+                        WIN32_FILE_ATTRIBUTE_DATA info{};
+                        const BOOL found = GetFileAttributesExW((root + L"valve\\skill.cfg").c_str(),
+                                                                 GetFileExInfoStandard,&info);
+                        const DWORD err = found ? ERROR_SUCCESS : GetLastError();
+                        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND ||
+                            (found && !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                             !info.nFileSizeHigh && !info.nFileSizeLow)) {
+                            Diag("LAUNCHER Half-Life: verifying missing or empty NPC configuration");
+                            download(it, kAcqVerify);
+                            continue;
+                        }
+                    }
+                }
                 if (resume) {
                     Diag("LAUNCHER resume guest='" + LuiNarrow(it.guest) +
                          "' app=" + std::to_string(it.app) + " incomplete=" +

@@ -20,16 +20,6 @@
     ]
   },
   "args": "-steam -condebug --single-process --no-sandbox",
-  "playMenu": [
-    { "key": "construct", "label": "Sandbox · Construct", "args": "+gamemode sandbox +maxplayers 1 +map gm_construct" },
-    { "key": "flatgrass", "label": "Sandbox · Flatgrass", "args": "+gamemode sandbox +maxplayers 1 +map gm_flatgrass" },
-    { "key": "servers", "label": "Server browser", "args": "+gamemenucommand OpenServerBrowser" },
-    { "key": "options", "label": "Options", "args": "+gamemenucommand OpenOptionsDialog" },
-    { "key": "menu", "label": "Original main menu", "args": "" },
-    { "key": "clean-construct", "label": "Construct without add-ons", "args": "-noaddons -noworkshop +gamemode sandbox +maxplayers 1 +map gm_construct", "pauseWorkshop": true },
-    { "key": "clean-flatgrass", "label": "Flatgrass without add-ons", "args": "-noaddons -noworkshop +gamemode sandbox +maxplayers 1 +map gm_flatgrass", "pauseWorkshop": true },
-    { "key": "clean-menu", "label": "Main menu without add-ons", "args": "-noaddons -noworkshop", "pauseWorkshop": true }
-  ],
   "graphics": {
     "engine": "source",
     "autoDisplay": ["SERIES_X"]

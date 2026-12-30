@@ -173,7 +173,7 @@ struct Delta { int x{}, y{}; };
 class StickPointer {
 public:
     void Reset() { *this = {}; }
-    Delta Poll(int x, int y, int dead, int sensitivity, unsigned elapsedMs)
+    Delta Poll(int x, int y, int dead, int sensitivity, unsigned elapsedMs, unsigned pointerWidth = 1920)
     {
         const double length = std::hypot(double(x), double(y));
         dead = std::clamp(dead,0,30000);
@@ -182,7 +182,10 @@ public:
         // Continuous near the deadzone and elapsed-time based on all render rates.
         const double speed = (0.23*unit + 0.77*unit*unit) * 1400. *
             std::clamp(sensitivity,25,200)/100.;
-        const double distance = speed * (std::min)(elapsedMs,45u)/1000.;
+        // Absolute pointers use the guest's logical pixels. Preserve subpixel
+        // motion when a low resolution GL surface is scaled to the TV.
+        const double distance = speed * (std::min)(elapsedMs,45u)/1000. *
+                                (std::clamp(pointerWidth,1u,7680u)/1920.);
         rx += distance*x/length;
         ry += distance*y/length;
         const Delta d{int(rx), int(ry)};

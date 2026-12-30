@@ -12,6 +12,7 @@ constexpr auto id = "00000000-0000-4000-8000-000000000001";
 // and an explicitly controlled transport. Never contact a real inbox.
 static std::atomic<uint64_t> clockMs{1000}, g_luiCrashConsent{consent};
 static Signals g_gameSignals;
+static std::atomic<unsigned> g_gmodMenuProgress{};
 static ghsequence::Observer g_liveSequence;
 static std::mutex g_padMutex;
 static bool g_padConnected = true;
@@ -68,10 +69,11 @@ int main() {
     for(uint64_t t=1500;t<=91000;t+=500) {
         for(int f=29;f>=0;--f) s.Present(t-16*f);
         if(t==16500) observer.Open(L"other-path/maps/graphs/c0a0e.nod",true,false);
-        auto o=s.Read(); o.evidence=observer.Snapshot(); o.pad=Pad::Connected;
+        auto o=s.Read(); o.evidence=observer.Snapshot(); o.pad=Pad::Connected; o.details=observer.Details();
         if(auto r=hl.Tick(t,o,false)) reports.push_back(*r);
     }
     assert(reports.size()==4 && reports[0].reason==Kind::Map && reports[0].evidence.graph==Graph::Missing);
+    assert((reports[0].details & 1024) && reports[0].Json().find("details")!=std::string::npos);
     assert(reports[1].reason==Kind::Map && reports[1].evidence.graph==Graph::Opened);
     assert(reports[2].elapsedSec==30 && reports[3].elapsedSec==90 && reports[3].frames==3600);
     for(const auto& r:reports) {
@@ -84,7 +86,9 @@ int main() {
     unsigned step=0;
     for(uint64_t t=1500;t<=92000;t+=500) {
         auto o=s.Read(); o.evidence=observer.Snapshot();
+        o.details=65535;
         if(auto r=game.Tick(t,o,false)){
+            assert(r->details==65535);
             assert(r->evidence.map==Map::Unseen);
             if(r->reason==Kind::FrameGap){
                 constexpr uint64_t expected[]={3000,10000,30000,90000};
@@ -120,6 +124,14 @@ int main() {
     restored.Restore(Bytes(encoded).subspan(1),consent,200); assert(restored.Empty());
     auto corrupt=encoded; corrupt[3]^=1;
     restored.Restore(Bytes(corrupt),consent,200); assert(restored.Oldest().at==109);
+    assert(wait->Json().find("details")==std::string::npos);
+    auto scaled=*wait; scaled.details=0x1000u | 480;
+    q.Add({id,consent,201,scaled});
+    restored.Restore(Bytes(q.Encode()),consent,202);
+    for(unsigned i=1;i<Outbox::capacity;i++) restored.Remove(id);
+    assert(!restored.Empty() && restored.Oldest().report.Json()==scaled.Json());
+    std::cout<<scaled.Json()<<'\n';
+    s.glMode=8192; s.Begin(); assert(!s.glMode);
     Monitor monitor;
     g_luiCrashConsent=0; monitor.Start(70,1000); assert(!g_gameSignals.enabled); monitor.Finish();
     g_luiCrashConsent=consent;

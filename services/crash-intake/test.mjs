@@ -419,4 +419,15 @@ test('gameplay observes startup, frame gaps and map reads with bounded, private 
   rows("UPDATE reports SET received_at=? WHERE outcome='gameplay'",[now-72*3600]);
   assert.equal((await worker.fetch(new Request('https://example.invalid/v1/expire', {method:'POST'}), {DB})).status, 204);
   assert.deepEqual(counts(), [1049,0]);
+  for (const details of [null, false, 0, -1, 1.1, '1', 65536, {}])
+    assert.equal((await send({...sample,details}, crypto.randomUUID())).status, 400);
+  assert.equal((await send({...startup,title:'other',details:1}, crypto.randomUUID())).status, 400);
+  for (const body of [{...sample,details:1024}, {...startup,title:'garrys-mod',details:65535},
+      {...startup,stage:'present',details:4576}]) {
+    const receipt = crypto.randomUUID();
+    assert.equal((await send(body, receipt)).status, 201);
+    assert.equal((await send(Object.fromEntries(Object.entries(body).reverse()),receipt)).status, 200);
+    assert.equal((await send({...body,details:1},receipt)).status, 409);
+    assert.equal(JSON.parse(rows('SELECT events FROM reports WHERE receipt=?',[receipt])[0][0]).details,body.details);
+  }
 });

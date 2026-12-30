@@ -24,17 +24,19 @@ struct Observation {
     Stage stage{};
     Pad pad{};
     ghsequence::Evidence evidence{};
+    unsigned details{};
 };
 
 // The render thread only updates atomics. Repeats from Nexia's keepalive,
 // failed swaps and occlusion checks do not count as progress.
 struct Signals {
-    std::atomic<unsigned> paused{};
+    std::atomic<unsigned> paused{}, glMode{};
     std::atomic<bool> enabled{};
     std::atomic<uint64_t> frames{}, last{}, longest{};
     std::atomic<Stage> stage{};
     void Begin() noexcept {
         frames = last = longest = 0;
+        glMode = 0;
         stage = Stage::Launch;
         enabled = true;
     }
@@ -70,6 +72,7 @@ struct Report {
     ghsequence::Present presentation{};
     Pad pad{};
     Stage stage{};
+    unsigned details{};
 
     std::string Json() const {
         std::string s = R"({"schema":"nexia.gameplay/1")";
@@ -87,6 +90,7 @@ struct Report {
         field("presentation", presentations[unsigned(presentation)]);
         field("pad", pads[unsigned(pad)]);
         field("stage", stages[unsigned(stage)]);
+        if (details) s += ",\"details\":" + std::to_string(details);
         return s + "}";
     }
 };
@@ -103,7 +107,8 @@ class Sampler {
 public:
     Sampler(ghsession::Title game, uint64_t build, uint64_t now)
         : title(game), version(build), start(now), previous(now), baseline(now),
-          window(now), nextSample(now+30000) {}
+          window(now), nextSample(now + (game==ghsession::Title::GarrysMod ||
+              game==ghsession::Title::GeometryDash ? 10000 : 30000)) {}
 
     std::optional<Report> Tick(uint64_t now, Observation o, bool paused, bool end=false) {
         using namespace ghsequence;
@@ -174,6 +179,7 @@ public:
         Report r{version,title,*why,(now-start)/1000,now-window,
                  std::min<uint64_t>(o.frames-baseCount,2147483647),high,gap,observed,
                  Presentation(start,o.last,now),o.pad,o.stage};
+        if (title != ghsession::Title::Other) r.details = o.details & 0xffffu;
         baseCount = o.frames;
         window = now;
         high = 0;

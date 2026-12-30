@@ -23,6 +23,7 @@ inline constexpr wchar_t kRepairDirectory[] = L"nexia_steam_7ae579f51378_repair\
 // Last resort for a development volume containing unrelated files. Both
 // locations are outside the add-on version tree traversed by CleanOrphans.
 inline constexpr wchar_t kPrivateDirectory[] = L"nexia_steam_7ae579f51378_libs\\";
+inline constexpr wchar_t kRecoveryDirectory[] = L"nexia_steam_7ae579f51378_recovery\\";
 inline constexpr wchar_t kDataDirectory[] = L"nexia_steam_state\\";
 
 inline bool TakePrefix(std::wstring_view& path, std::wstring_view prefix)
@@ -52,7 +53,7 @@ inline bool ManagedSuffix(std::wstring_view& path, std::wstring_view devRoot, st
         return true;
     }
     tail = path;
-    if (TakePrefix(tail, localRoot) && TakeDirectory(tail, kPrivateDirectory)) {
+    if (TakePrefix(tail, localRoot) && (TakeDirectory(tail, kPrivateDirectory) || TakeDirectory(tail, kRecoveryDirectory))) {
         path = tail;
         return true;
     }
@@ -319,15 +320,16 @@ bool VerifiedSlot(const std::wstring& dir, Contents contents, std::span<const Me
 
 // A dirty directory may donate one of the three known members, never a
 // search path. Prefer an already-complete installation across process starts.
-// Only one fixed app-private destination exists, even across repeated retries.
+// One additional fixed private slot can recover when all previous caches contain unrelated files.
 template<class Fetch>
 Failure PrepareRuntime(const std::wstring& root, const std::wstring& localRoot, std::span<const Member> members,
                        std::vector<std::wstring> previous, volatile LONG& cancel, Fetch fetch,
                        std::wstring& selected)
 {
     selected.clear();
-    const std::array<std::wstring, 3> slots{root + kDirectory, root + kRepairDirectory, localRoot + kPrivateDirectory};
-    std::array<Contents, 3> contents;
+    const std::array<std::wstring, 4> slots{root + kDirectory, root + kRepairDirectory,
+        localRoot + kPrivateDirectory, localRoot + kRecoveryDirectory};
+    std::array<Contents, 4> contents;
     for (size_t i = 0; i < slots.size(); ++i) {
         if (cancel) return Failure::Cancelled;
         contents[i] = Inspect(slots[i], members);

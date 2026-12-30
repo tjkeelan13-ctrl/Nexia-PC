@@ -68,6 +68,7 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring selected;
     calls = 0;
     const auto local = root + L"LocalState\\";
+    const auto recoveryCache = local + ghsteamrt::kRecoveryDirectory;
     const auto privateCache = local + ghsteamrt::kPrivateDirectory;
     const auto repair = root + ghsteamrt::kRepairDirectory;
     auto recover = [&] { return ghsteamrt::PrepareRuntime(root, local, files, {}, cancel, fetch, selected); };
@@ -126,7 +127,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(dataRoot != otherRoot && dataRoot != anonymous && anonymous != otherRoot);
     assert(dataRoot.find(L"fixture-one") == dataRoot.npos);
     assert(ghsteamrt::AccountDataDirectory(local, L"fixture-one") == dataRoot);
-    for (const auto& code : {managed, repair, privateCache}) {
+    for (const auto& code : {managed, repair, privateCache, recoveryCache}) {
         std::wstring_view suffix(code);
         assert(ghsteamrt::ManagedSuffix(suffix, root, local) && suffix.empty());
         for (const auto* state : {L"config", L"config\\example.vdf", L"Appcache\\db", L"userdata\\save", L"logs\\out"}) {
@@ -158,7 +159,12 @@ int wmain(int argc, wchar_t** argv) {
         assert(GetFileAttributesW(ghsteamrt::WorkingDataPath(L"config\\test.vdf", privateCache, privateCache, isolated).c_str()) == INVALID_FILE_ATTRIBUTES);
     assert(ghsteamrt::Inspect(privateCache, files) == ghsteamrt::Contents::Clean);
     assert(ghrepo::WriteFileAtomic(privateCache + L"preserve.bin", "preserve all"));
+    assert(recover() == Failure::None && selected == recoveryCache && calls == 3);
+    assert(ghsteamrt::Inspect(recoveryCache, files) == ghsteamrt::Contents::Clean);
+    assert(recover() == Failure::None && selected == recoveryCache && calls == 3);
+    assert(ghrepo::WriteFileAtomic(recoveryCache + L"preserve.bin", "no more slots"));
     assert(recover() == Failure::CacheContents && selected.empty() && calls == 3);
+    assert(read(recoveryCache + L"preserve.bin") == "no more slots");
     assert(read(privateCache + L"preserve.bin") == "preserve all");
     const auto occupied = root + L"occupied";
     assert(ghrepo::WriteFileAtomic(occupied, "preserve a file"));

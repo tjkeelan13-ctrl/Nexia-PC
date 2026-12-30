@@ -4,7 +4,8 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
-loader = (Path(__file__).resolve().parents[2] / "src/loader/guest_loader.cpp").read_text()
+root = Path(__file__).resolve().parents[2]
+loader = (root / "src/loader/guest_loader.cpp").read_text()
 
 
 def section(start, end):
@@ -20,6 +21,15 @@ code = r"""
 #include <string>
 #include <unordered_map>
 #define _stricmp strcasecmp
+#define _wcsicmp wcscasecmp
+static unsigned progress = 0;
+static void GhGmodMenuSignal(unsigned bits) { progress |= bits; }
+#include "gh_cef_menu.h"
+static bool g_customRun = false;
+static unsigned g_launcherSelectedApp = 4000;
+static std::wstring g_guestExePath = L"demo.exe";
+static int cefMajor = 86;
+static int version(int index) { return index==4 ? cefMajor : 4240; }
 #define _strnicmp strncasecmp
 #define HIWORD(p) ((uintptr_t)(p) >> 16)
 using FARPROC = void*;
@@ -50,6 +60,9 @@ static int originalExec(const void*, void*, void*) { return 42; }
 static void* lookup(const char* name) {
     if (!HIWORD(name)) return &other;
     if (!strcmp(name, "cef_initialize")) return (void*)&originalInit;
+    if (!strcmp(name, "cef_version_info")) return (void*)&version;
+    if (!strncmp(name,"cef_",4) && strcmp(name,"cef_execute_process") && strcmp(name,"cef_unknown"))
+        return &other; // export-presence test only
     if (!strcmp(name, "cef_execute_process")) return (void*)&originalExec;
     return nullptr;
 }
@@ -71,7 +84,9 @@ static int child(void*) {
 static ChildMain FindChildMain() { return &child; }
 static int RunChildMain(ChildMain fn, void* instance, DWORD*) { return fn(instance); }
 """
+code += "#define GH_LAUNCHER 1\n"
 code += section("static void LendRenderHandler(", "// XInput's DLLs are imported")
+code += "#undef GH_LAUNCHER\n"
 code += section("static void* ResolveImport(const char* dll,", "// ----------------")
 code += r"""
 using namespace ghcef;
@@ -127,6 +142,27 @@ int main() {
         retry.renderer = render;
         assert(init(nullptr,nullptr,&retry,nullptr)==7 && retry.renderer==render && refs==before+1);
     }
+    current = &mapped;
+    candidate = nullptr;
+    g_guestExePath = L"game\\GMod_win64.exe";
+    App menu;
+    progress = 0;
+    assert(Init(nullptr,nullptr,&menu,nullptr)==7 && menu.renderer==ghcefmenu::Get);
+    assert((progress&0x4009)==0x4009 && menu.renderer(&menu));
+    assert(progress&16);
+    App own;
+    own.renderer = render;
+    assert(Init(nullptr,nullptr,&own,nullptr)==7 && own.renderer==render);
+    App unsupported;
+    cefMajor = 137;
+    assert(Init(nullptr,nullptr,&unsupported,nullptr)==7 && !unsupported.renderer && (progress&4096));
+    cefMajor = 86;
+    g_customRun = true;
+    App custom;
+    assert(Init(nullptr,nullptr,&custom,nullptr)==7 && !custom.renderer);
+    g_customRun = false;
+    g_launcherSelectedApp = 5;
+    assert(Init(nullptr,nullptr,&custom,nullptr)==7 && !custom.renderer);
     current = &other;
     assert(delay(current,"cef_initialize")==(void*)&originalInit);
     assert(ResolveImport("other.dll","cef_execute_process")==(void*)&originalExec);
@@ -135,6 +171,10 @@ int main() {
 with TemporaryDirectory() as folder:
     test = Path(folder) / "cef-menu"
     subprocess.run(["g++", "-x", "c++", "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror",
-                    "-o", test, "-"], input=code, text=True, check=True)
+                    "-I", root / "src/loader", "-o", test, "-"], input=code, text=True, check=True)
+    subprocess.run([test], check=True)
+    subprocess.run(["g++", "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror",
+                    "-I", root / "src/loader", root / "toolchain/test_gh_cef_menu.cpp",
+                    "-o", test], check=True)
     subprocess.run([test], check=True)
 print("CEF menu imports, delay loads, render callback handoff, retries and short tables passed")

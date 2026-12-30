@@ -142,11 +142,63 @@ static void testGameplayCamera()
                 "low deflection %d, hybrid and native ownership passed.\n",
                 oneSecond.first,oneSecond.second,fineAim.back().first);
 }
+static void testGeometryDashPointer()
+{
+    GhTitle gd{322170,"builtin-geometrydash"};
+    g_winW=480; g_winH=270;
+    launch(gd);
+    assert(GhInputGamePointer() && GhGuestForcedPointer() && g_kmPadPointer && GhInputFilterMerged());
+    assert(g_kmActive && g_kmCurX==240 && g_kmCurY==135);
+    g_guestCursorCount=-1; g_guestCursorReported=true; g_guestCursorNull=true;
+    lookX=lookY=0;
+    // The press which launched the game must never confirm a prompt.
+    g_padState.wButtons=XINPUT_GAMEPAD_A; g_padState.sThumbLX=32767;
+    GhInputApplyAt(1000); GhInputApplyAt(1010);
+    assert(!mouse && !lookX && !lookY && GhGuestForcedPointer());
+    g_padState={}; GhInputApplyAt(1020);
+    g_padState.sThumbLY=-32767;
+    for (int n=1;n<=20;++n) GhInputApplyAt(1020+10*n);
+    assert(!lookX && lookY==70 && !mouse && g_inputFastAim);
+    g_padState.wButtons=XINPUT_GAMEPAD_A;
+    GhInputApplyAt(1230); assert(mouse==1);
+    XINPUT_GAMEPAD xi=g_padState;
+    GhInputMaskXInput(&xi);
+    assert(!xi.wButtons && !xi.sThumbLY);
+    GhWgiPadReading wgi{4,0,0,0,-1};
+    GhInputMaskWgi(&wgi);
+    assert(!wgi.Buttons && !wgi.LeftThumbstickY);
+    g_padState.sThumbLY=0;
+    GhInputApplyAt(1240); assert(mouse==1);
+    g_padState={}; GhInputApplyAt(1250); assert(!mouse);
+    g_padState.wButtons=XINPUT_GAMEPAD_X;
+    GhInputApplyAt(1260); assert(g_vkDown[VK_SPACE] && !mouse);
+    g_padState.wButtons=XINPUT_GAMEPAD_B;
+    GhInputApplyAt(1270); assert(!g_vkDown[VK_SPACE] && g_vkDown[VK_ESCAPE]);
+    g_padState.wButtons=XINPUT_GAMEPAD_A;
+    GhInputApplyAt(1280); assert(mouse==1 && !g_vkDown[VK_ESCAPE]);
+    g_padConnected=false; GhInputApplyAt(1290); assert(!mouse);
+    g_padConnected=true; GhInputApplyAt(1300); assert(!mouse);
+    g_padState={}; GhInputApplyAt(1310);
+    g_padState.wButtons=XINPUT_GAMEPAD_A; GhInputApplyAt(1320); assert(mouse==1);
+    g_overlayOpen=true; GhInputApplyAt(1330); assert(!mouse);
+    g_overlayOpen=false; GhInputResumeFromGuide(); GhInputApplyAt(1340); assert(!mouse);
+    GhSetGuestMenuMode(ghguestmenu::Mode::Pointer);
+    g_padState={}; GhInputApplyAt(1350); assert(!mouse && GhInputGamePointer());
+    g_padState.sThumbLX=32767; GhInputApplyAt(1360); assert(lookX==3);
+    GhSetGuestMenuMode(ghguestmenu::Mode::Gameplay);
+    assert(GhInputSelectId("builtin-off",false));
+    assert(!GhInputGamePointer() && !GhGuestForcedPointer() && !g_kmPadPointer && !GhInputFilterMerged());
+    g_winW=1280; g_winH=720;
+    events.clear(); rawDown.clear();
+    lookX=lookY=0;
+}
+
 int wmain(int argc,wchar_t** argv)
 {
     if (argc!=2 || !std::filesystem::create_directory(argv[1])) return 2;
     std::filesystem::current_path(argv[1]);
     testGameplayCamera();
+    testGeometryDashPointer();
     GhTitle hl{70,"builtin-goldsrc"}, gmod{4000,"builtin-gmod"}, hl2{220,"builtin-wasd-vgui"};
     EnsureRealDir(L"valve");
     assert(ghrepo::WriteFileAtomic(L"valve\\config.cfg","unbindall\nbind W +forward\nbind D +moveright\nbind SPACE +moveleft\nbind J +jump\n"));

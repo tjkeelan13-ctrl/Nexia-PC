@@ -47,7 +47,8 @@ inline Runtime CheckRuntime(const std::atomic<bool>& stop)
         p && p->type == "addon" && !stop && !LuiVerifiedSteamDir(*p).empty()) return Runtime::Verified;
     for (const auto& dir : {std::wstring(kDevRoot) + ghsteamrt::kDirectory,
                             std::wstring(kDevRoot) + ghsteamrt::kRepairDirectory,
-                            std::wstring(kLocalState) + ghsteamrt::kPrivateDirectory}) {
+                            std::wstring(kLocalState) + ghsteamrt::kPrivateDirectory,
+                            std::wstring(kLocalState) + ghsteamrt::kRecoveryDirectory}) {
         if (stop) return Runtime::Unknown;
         const auto contents = ghsteamrt::Inspect(dir, ghsteamrt::kLibraries);
         if (ghsteamrt::VerifiedSlot(dir, contents, ghsteamrt::kLibraries, [&] { return stop.load(); }))

@@ -24,9 +24,7 @@ beyond the title screen, so gameplay and frame rate remain untested.
 
 ### Garry’s Mod menu labels and idle controller
 
-The Series X photos show the background and unexpanded branch and version labels with the main buttons missing. This is consistent with the HTML menu failing to initialize. Check **Play → Original main menu** for actual buttons and version text. Compare **Main menu without add-ons** during a separate launch. The specific failure on the console is still unconfirmed.
-
-The launcher now routes delayed and static Chromium callbacks through the same code for both library loaders. It also verifies critical menu dependencies. The controller menu can start Construct or Flatgrass even if the in-game page still has missing controls. These choices leave the game files and saved Workshop loadout intact.
+The Series X photos show the background and unexpanded branch and version labels with the main buttons missing. Play now goes directly to the public x64 title screen. Verify against Steam once after updating. The local menu bridge supplies missing browser callbacks for the supported Chromium version. It defers to a working native handler. Check that menu buttons and text populate and that a map can start. Frame delivery alone cannot establish that the menu works.
 
 The idle freeze is a separate player report. The opted-in main window can wake after an input-free interval and controller polling can release a stale reading. On a Series X, leave the pad untouched on a moving map, resume movement, then separately power-cycle the controller. Confirm world animation continues, aim resumes and Menu + View still opens the guide.
 
@@ -193,6 +191,8 @@ The player reported uneven camera motion when strafing and turning in some games
 
 ## HL-002 — Crash on opening keyboard settings
 
+**0.1.2.109 reached the notice on Series X.** Startup succeeded in this test. The user reported severe lag and a missing usable cursor. The new controller profile and smaller software drawable need console testing. Check that the cursor lines up at all four edges, that a deliberate click works, and that level input remains responsive. Pointer-only redraws do not count toward game FPS.
+
 **0.1.2.100 retest, still open.** A submitted report narrows the native x86 stop to an assertion after a frame, exit code 3. The report contains no assertion expression or menu identity. A synthetic test reproduced missing key names when the platform exposes the API but returns an empty result. The new fallback handles those calls. Its connection to the assertion is unverified. A repeat assertion in a recognized component can identify its group in the existing private report.
 
 **December 12 follow-up.** The player still reports a crash entering Keyboard. A 0.1.2.99 Half-Life report recorded a frame followed by a native x86 CRT abort with exit code 3. It cannot identify the active menu. The released DLL failed a separate host test for narrow control labels. The correction passes the same test. Keep HL-002 open until the full [controller retest](COMPATIBILITY.md#december-12-dashboard-and-half-life-retest) succeeds on Series X.
@@ -275,6 +275,8 @@ The player reported that in-game Quit could either crash Half-Life or leave it f
 Source inspection found that several 32-bit directory calls could miss the game directory that Nexia uses for file opens. The fix routes graph-directory creation, file attributes and enumeration through the same guest filesystem. A synthetic mapped-directory test covers these calls. The next change also uses the writable install for new relative files, the native working directory and x86 full-path calls. Whether this accounts for the guard on Series X is still open.
 
 To keep playing, open **Library → Half-Life → Game options → Start after tram (new game)**. This requests a fresh start on `c1a0` for one launch, leaving normal Play available. The game can update autosave slots. Test the guard separately using an earlier save.
+
+The player still saw a stationary guard after 0.1.2.109 opened the arrival graph and kept presenting frames. For the stock arrival map with multiple navigation nodes, Nexia now lets GoldSrc build a separate graph keyed to the installed map. The shipped file and saves stay in place. The launcher checks for missing or empty NPC settings in managed Steam installs. A save from before the last map transition avoids restoring a stalled script.
 
 The navigation change in 0.1.2.107 did not resolve the reported stall. With [automatic diagnostics](docs/launcher/crash-report.md#automatic-gameplay-reports) on, leave the game running at the stuck door for at least 15 seconds. Check the inbox for map and graph changes and subsequent samples. These observations do not establish the guard’s position or whether a trigger fired.
 

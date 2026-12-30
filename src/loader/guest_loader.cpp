@@ -70,10 +70,21 @@
 #include "gh_zip.h"      // §51: mod profile zips (ghdoorstop)
 #include "gh_diagnostics.h"
 #include "gh_session_outcome.h"
+#ifdef GH_LAUNCHER
+#include "gh_hl_campaign.h"
+static std::wstring g_tramGraphDir;
+#endif
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
 #include "gh_gameplay.h"
 static ghgame::Signals g_gameSignals;
 static ghsequence::Observer g_liveSequence;
+static std::atomic<unsigned> g_gmodMenuProgress{};
+static void GhGmodMenuSignal(unsigned bits) noexcept {
+    if (g_gameSignals.enabled.load(std::memory_order_relaxed))
+        g_gmodMenuProgress.fetch_or(bits & 0xffffu, std::memory_order_relaxed);
+}
+#else
+static void GhGmodMenuSignal(unsigned) noexcept {}
 #endif
 #include "gh_crash_trace.h"
 #include "gh_x64_entry.h"
@@ -1138,6 +1149,11 @@ static std::wstring MapToReal(const wchar_t* guestPath)
                 p = std::move(full);
             }
         }
+#ifdef GH_LAUNCHER
+        if (!g_tramGraphDir.empty() && StartsWithNoCase(p, g_guestDir) &&
+            ghtram::ArrivalGraph(std::wstring_view(p).substr(g_guestDir.size())))
+            return g_tramGraphDir + L"c0a0e.nod";
+#endif
         if (StartsWithNoCase(p, kLocalState))
             return p;                                        // already writable LocalState
         if (!g_installDir.empty() && StartsWithNoCase(p, g_installDir)){
@@ -1509,6 +1525,8 @@ static HANDLE WINAPI Bed_CreateFileW(LPCWSTR name, DWORD acc, DWORD share, LPSEC
         const DWORD error = GetLastError();
         g_liveSequence.Open(real, h != INVALID_HANDLE_VALUE, error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND);
     }
+    if (g_liveSequence.Enabled() && (acc & (GENERIC_WRITE | FILE_WRITE_DATA | FILE_APPEND_DATA)))
+        g_liveSequence.Write(real,h != INVALID_HANDLE_VALUE);
 #endif
     VfsTrace("CreateFileW", name, real);
     // #193: remember the GUEST's writable .log handle so Bed_WriteFile can
@@ -1555,6 +1573,8 @@ static HANDLE WINAPI Bed_CreateFile2(LPCWSTR name, DWORD acc, DWORD share, DWORD
         const DWORD error = GetLastError();
         g_liveSequence.Open(real, h != INVALID_HANDLE_VALUE, error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND);
     }
+    if (g_liveSequence.Enabled() && (acc & (GENERIC_WRITE | FILE_WRITE_DATA | FILE_APPEND_DATA)))
+        g_liveSequence.Write(real,h != INVALID_HANDLE_VALUE);
 #endif
     VfsTrace("CreateFile2", name, real);
     return h;
@@ -2115,6 +2135,10 @@ static BOOL WINAPI Bed_CreateHardLinkW(LPCWSTR link, LPCWSTR target, LPSECURITY_
 static std::wstring MapFindPattern(LPCWSTR pattern){
     std::wstring p(pattern ? pattern : L""); for(auto&c:p) if(c==L'/')c=L'\\';
 #ifdef GH_LAUNCHER
+    if (!g_tramGraphDir.empty()) {
+        std::wstring_view path(p);
+        if (ghsequence::Equal(ghsequence::Pop(path),"c0a0e.nod")) return MapToReal(p.c_str());
+    }
     // A literal search for the redirected directory itself must resolve
     // before the parent and leaf split used by ordinary directory listings.
     if (auto state = GhMapSteamWorkingData(p); !state.empty()) return state;
@@ -7695,7 +7719,7 @@ static bool GhConvertGuestRT(ID3D11Resource* dst)
 }
 
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-#include "gl/presentation/rgba_upload.h"
+#include "gl/presentation/rgba_scale.h"
 static HRESULT GfxPresent(UINT sync, const nexiagl::Frame* glFrame = nullptr)
 #else
 static HRESULT GfxPresent(UINT sync)
@@ -7907,8 +7931,16 @@ static HRESULT GfxPresent(UINT sync)
         if (glFrame) {
             static nexiagl::Uploader uploader;
             if (!g_guestSessionLive || g_gfx.guest12) return E_ABORT;
-            const HRESULT result = uploader.Upload(g_gfx.d11ctx.get(), g_gfx.guestRT.get(), *glFrame);
-            if (FAILED(result)) return result;
+            static nexiagl::GpuScale scaler;
+            const bool scaled = scaler.Draw(g_gfx.d11ctx.get(),g_gfx.guestRT.get(),*glFrame);
+            if (!scaled) {
+                const HRESULT result = uploader.Upload(g_gfx.d11ctx.get(), g_gfx.guestRT.get(), *glFrame);
+                if (FAILED(result)) return result;
+            }
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            g_gameSignals.glMode.store((glFrame->width & 4095u) | (scaled ? 0x1000u : 0x2000u),
+                                        std::memory_order_relaxed);
+#endif
         }
 #endif
         ID3D11Resource* cur[] = { g_gfx.wrapped[g_gfx.cur].get() };
@@ -35857,6 +35889,7 @@ static volatile bool     g_guestRunning = false;
 static void GhInputApply();
 static bool GhInputFilterMerged();
 static uint32_t GhGuestMenuCapture();
+static bool GhInputGamePointer();
 static bool GhGuestForcedPointer();
 static void GhInputResumeFromGuide();
 static void GhInputReleaseAll();
@@ -36061,6 +36094,34 @@ static std::atomic<int>  g_guestCursorCount{0};
 static std::atomic<bool> g_guestCursorNull{false};
 static std::atomic<bool> g_guestCursorReported{false};
 
+// Held under the same swap and D3D11 locks as GfxPresent. Only the back
+// buffer receives a cursor, so the last complete guest frame stays clean.
+static LONG g_lastPointerX = -1, g_lastPointerY = -1;
+static void GhStampCursor(ID3D11Resource* dst, LONG x, LONG y)
+{
+    const int w = int(g_gfx.rtW), h = int(g_gfx.rtH);
+    if (w<=0 || h<=0) return;
+    int viewW=w, viewH=h;
+#ifdef GH_LAUNCHER
+    // Match the GL uploader's integer aspect fit on a letterboxed output.
+    if (GhInputGamePointer() && g_winW && g_winH) {
+        if (int64_t(w)*g_winH > int64_t(h)*g_winW)
+            viewW=(std::max)(1,int(int64_t(h)*g_winW/g_winH));
+        else
+            viewH=(std::max)(1,int(int64_t(w)*g_winH/g_winW));
+    }
+#endif
+    const int left = (w-viewW)/2 + std::clamp(int(int64_t(x)*viewW/(g_winW ? g_winW : 1)),0,viewW-1) - ghcursor::Radius;
+    const int top = (h-viewH)/2 + std::clamp(int(int64_t(y)*viewH/(g_winH ? g_winH : 1)),0,viewH-1) - ghcursor::Radius;
+    for (int i=0; i<ghcursor::Mask.count; ++i) {
+        auto run = ghcursor::Mask.rects[i];
+        if (!ghcursor::Clip(run,left,top,w,h)) continue;
+        D3D11_BOX source{UINT(run.l),UINT(run.t),0,UINT(run.r),UINT(run.b),1};
+        g_gfx.d11ctx->CopySubresourceRegion(dst,0,UINT(left+run.l),UINT(top+run.t),0,
+                                            g_gfx.cursorRing.get(),0,&source);
+    }
+}
+
 // Stamp the cursor into `dst` (the live back buffer) at the current cursor pos.
 // No pipeline state is touched (CopySubresourceRegion only), so the guest's D3D
 // state is untouched. Gated on g_kmActive so pure-gamepad sessions show no cursor.
@@ -36079,17 +36140,9 @@ static void DrawCursorOverlay(ID3D11Resource* dst)
     if (!active && g_kmPadPointer.load()) { active = true; }
 #endif
     if (!active) return;
-    const int w = int(g_gfx.rtW), h = int(g_gfx.rtH);
-    if (w<=0 || h<=0) return;
-    const int left = std::clamp(int(int64_t(x)*w/(g_winW ? g_winW : 1)),0,w-1) - ghcursor::Radius;
-    const int top = std::clamp(int(int64_t(y)*h/(g_winH ? g_winH : 1)),0,h-1) - ghcursor::Radius;
-    for (int i=0; i<ghcursor::Mask.count; ++i) {
-        auto run = ghcursor::Mask.rects[i];
-        if (!ghcursor::Clip(run,left,top,w,h)) continue;
-        D3D11_BOX source{UINT(run.l),UINT(run.t),0,UINT(run.r),UINT(run.b),1};
-        g_gfx.d11ctx->CopySubresourceRegion(dst,0,UINT(left+run.l),UINT(top+run.t),0,
-                                            g_gfx.cursorRing.get(),0,&source);
-    }
+    GhStampCursor(dst,x,y);
+    g_lastPointerX=x;
+    g_lastPointerY=y;
 }
 
 // RECON: log the first time the guest touches each input path, so we can see
@@ -39133,9 +39186,16 @@ static void ApplyMouseSample(unsigned buttons, short dx, short dy, short wheel, 
     {
         std::lock_guard<std::mutex> lk(g_kmMutex);
         prev = g_kmPrevButtons;
-        g_kmCurX = ghcontrols::PointerX(g_kmCurX, dx, (int)g_winW, wrapMenuX && !btn && !prev);
-        g_kmCurY += dy;
-        if (g_kmCurY < 0) g_kmCurY = 0; if (g_kmCurY > (LONG)g_winH) g_kmCurY = (LONG)g_winH;
+        int maxX = int(g_winW), maxY = int(g_winH);
+#ifdef GH_LAUNCHER
+        // A click on the last visible pixel must stay inside the client rect.
+        if (GhInputGamePointer()) {
+            if (maxX) --maxX;
+            if (maxY) --maxY;
+        }
+#endif
+        g_kmCurX = ghcontrols::PointerX(g_kmCurX, dx, maxX, wrapMenuX && !btn && !prev);
+        g_kmCurY = std::clamp<LONG>(g_kmCurY + dy, 0, maxY);
         x = g_kmCurX; y = g_kmCurY;
         g_vkDown[VK_LBUTTON] = L; g_vkDown[VK_RBUTTON] = R; g_vkDown[VK_MBUTTON] = M;
         g_kmPrevButtons = btn;
@@ -40492,7 +40552,8 @@ static bool GhTitleFromJson(const ghjson::Value& j, GhTitle& t, std::string& why
     if ((v = j.get("graphics"))) {
         const auto* engine=v->get("engine");
         const auto* models=v->get("autoDisplay");
-        if (!v->isObj() || !engine || !engine->isStr() || (engine->s!="goldsrc" && engine->s!="source") ||
+        if (!v->isObj() || !engine || !engine->isStr() || (engine->s!="goldsrc" && engine->s!="source" &&
+            !(engine->s=="mesa2d" && t.steamAppId==322170)) ||
             !models || !models->isArr() || models->arr.size()>3 || !t.steamAppId) {
             why="invalid graphics engine or automatic display models"; return false;
         }
@@ -40553,7 +40614,11 @@ static void GhTitleApplySteamRoute(const GhTitle& current, GhTitle& local)
     const bool target = local.steamBranch == current.steamBranch ||
         (local.steamBranch.empty() && current.steamBranch == "public");
     if (!target && local.steamBranch != current.previousSteamBranch) return;
-    if (!target || local.launch != current.launch) {
+    // A surviving override can name the public executable yet still pass a
+    // beta client argument or leave the Windows depot out of the update.
+    if (!target || local.launch != current.launch || (current.steamAppId==4000 &&
+        (local.exe != current.exe || local.libraryDir != current.libraryDir ||
+         local.steamSkipDepots != current.steamSkipDepots || local.args.find(L"x86-64") != std::wstring::npos))) {
         local.args = current.args;
         local.argsByConsole = current.argsByConsole;
         local.steamSkipDepots = current.steamSkipDepots;
@@ -40579,6 +40644,7 @@ static void GhTitleUsePackagedGraphics(const GhTitle* package,GhTitle& local)
     if (package && package->id==local.id && package->steamAppId==local.steamAppId &&
         !_wcsicmp(package->exe.c_str(),local.exe.c_str()) && package->launch==local.launch &&
         package->libraryDir==local.libraryDir && package->args==local.args && package->argsByConsole==local.argsByConsole) {
+        if (package->graphicsEngine=="mesa2d" && local.input.empty()) local.input=package->input;
         local.installCwd=package->installCwd;
         if (local.steamBranch == package->steamBranch) {
             local.idlePump=package->idlePump;
@@ -48947,6 +49013,7 @@ static void* MakeCallLogThunk(const char* dll, const char* fn, void* real)
 // gone. Chain the app's command-line hook and append the switches there. Offsets
 // are the CEF 86 (branch 4240) C API: cef_app_t +40 on_before_command_line_processing,
 // cef_command_line_t +152 append_switch, cef_settings_t +104 command_line_args_disabled.
+#include "gh_cef_menu.h"
 namespace ghcef {
 using CmdHook = void (*)(void* self, const void* processType, void* cmdLine);
 using AppendSwitch = void (*)(void* cmdLine, const void* name);
@@ -49032,6 +49099,7 @@ static int RunChildMain(ChildMain f, void* instance, DWORD* code)
 static void LendRenderHandler(void* app)
 {
     if (!HasBytes(app, 72 + sizeof(GetHandler))){
+        GhGmodMenuSignal(32768);
         Diag("CEF render handler: short app table");
         return;
     }
@@ -49041,12 +49109,37 @@ static void LendRenderHandler(void* app)
         if (void* h = (*slot)(app)){
             if (HasBytes(h, 16 + sizeof(void*)))
                 if (auto release = *(int (**)(void*))((uint8_t*)h + 16)) release(h);
+            GhGmodMenuSignal(4);
             Diag("CEF app has its own render-process handler");
             return;
         }
     }
+#ifdef GH_LAUNCHER
+    // The current public launcher lives at the game's root. Do not assume
+    // it shares the beta launcher's WinMain layout. Its browser app normally
+    // supplies no renderer. Prefer the public IPC interface to inferring a
+    // private entry point, only for the menu in this specific Steam guest.
+    const auto pos = g_guestExePath.find_last_of(L"\\/");
+    const auto* leaf = g_guestExePath.c_str() + (pos == std::wstring::npos ? 0 : pos+1);
+    if (!g_customRun && g_launcherSelectedApp == 4000 && !_wcsicmp(leaf,L"gmod_win64.exe")) {
+        const HMODULE mapped = GhSelfMapByName("libcef.dll");
+        const HMODULE native = GetModuleHandleW(L"libcef.dll");
+        const bool self = mapped && GhSelfMapExport(mapped,"cef_initialize") == (FARPROC)g_realInit;
+        if ((self || (native && GetProcAddress(native,"cef_initialize") == (FARPROC)g_realInit)) &&
+             ghcefmenu::Load([&](const char* name) {
+                 return self ? GhSelfMapExport(mapped,name) : GetProcAddress(native,name);
+             })) {
+            *slot = &ghcefmenu::Get;
+            GhGmodMenuSignal(8);
+            Diag("CEF local menu renderer selected");
+            return;
+        }
+        GhGmodMenuSignal(4096);
+        Diag("CEF local menu renderer unavailable for this runtime");
+    }
+#endif
     ChildMain child = FindChildMain();
-    if (!child){ Diag("CEF render handler: no `--type=` child entry in the guest exe"); return; }
+    if (!child){ GhGmodMenuSignal(32768); Diag("CEF render handler: no `--type=` child entry in the guest exe"); return; }
     DWORD code = 0;
     g_candidate = nullptr;
     g_capturing = true;
@@ -49056,6 +49149,7 @@ static void LendRenderHandler(void* app)
     g_candidate = nullptr;
     if (!captured || code || captured == app || *(GetHandler*)((uint8_t*)captured + 72) == &LentRenderHandler){
         if (captured) (*(int (**)(void*))((uint8_t*)captured + 16))(captured);
+        GhGmodMenuSignal(32768);
         Diag("CEF render handler: unavailable, child result=" + std::to_string(r) + " code=" + Hex(code));
         return;
     }
@@ -49063,6 +49157,7 @@ static void LendRenderHandler(void* app)
     g_childGetHandler = *(GetHandler*)((uint8_t*)captured + 72);
     g_browserApp = app;
     *slot = &LentRenderHandler;
+    GhGmodMenuSignal(4);
     Diag("CEF render handler lent from guest child entry");
 }
 
@@ -49076,11 +49171,13 @@ static void OnBeforeCommandLine(void* self, const void* processType, void* cmdLi
         Str16 name{ s, wcslen(s), nullptr };
         append(cmdLine, &name);
     }
+    GhGmodMenuSignal(2);
     Diag("CEF command line: appended --single-process --no-sandbox");
 }
 
 static int Init(const void* args, const void* settings, void* app, void* sandbox)
 {
+    GhGmodMenuSignal(1);
     Diag("CEF cef_initialize settings.size=" + std::to_string(settings ? *(const size_t*)settings : 0) +
          " args_disabled=" + std::to_string(HasBytes(settings, 104 + sizeof(int)) ? *(const int*)((const uint8_t*)settings + 104) : -1));
     if (HasBytes(app, 40 + sizeof(CmdHook))){
@@ -49088,7 +49185,9 @@ static int Init(const void* args, const void* settings, void* app, void* sandbox
         if (*slot != &OnBeforeCommandLine){ g_appHook = *slot; *slot = &OnBeforeCommandLine; }
         if (GhCfgNum(L"gh_cef_render.txt", "GH_CEF_RENDER", 1)) LendRenderHandler(app);
     }
-    return g_realInit ? g_realInit(args, settings, app, sandbox) : 0;
+    const int initialized = g_realInit ? g_realInit(args, settings, app, sandbox) : 0;
+    if (initialized) GhGmodMenuSignal(16384);
+    return initialized;
 }
 }
 
@@ -54342,12 +54441,36 @@ static BOOL WINAPI Bed_GetExitCodeProcess(HANDLE h, LPDWORD ec)
 // title and hands the next game the previous one's argv[0].
 #ifdef GH_LAUNCHER
 #include "gh_repo.h"
+// GoldSrc normally trusts a graph's modification time. Restoring a depot or
+// updating the map can leave a mismatched graph with a newer timestamp. Give
+// this map its own writable graph keyed by the actual BSP. GoldSrc sees a
+// missing file on first load, then rebuilds using its own node entities.
+static void GhPrepareTramGraph() {
+    std::vector<uint8_t> bytes;
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    const bool health = ghrepo::ReadFileAll(g_guestDir + L"valve\\skill.cfg",bytes,65536) &&
+        !bytes.empty() && ghtram::HasGuardDefaults({reinterpret_cast<const char*>(bytes.data()),bytes.size()});
+    g_liveSequence.Note(health ? ghsequence::HealthConfigured : ghsequence::HealthUnconfirmed);
+#endif
+    if (!ghrepo::ReadFileAll(g_guestDir + L"valve\\maps\\c0a0e.bsp",bytes,8u << 20)) return;
+    const auto key = ghtram::RebuildKey(bytes);
+    if (!key) return;
+    const auto dir = std::wstring(kLocalState) + L"NexiaHL\\v1-" + std::to_wstring(*key) + L"\\maps\\graphs";
+    EnsureRealDir(dir);
+    const auto attr = GetFileAttributesW(dir.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return;
+    g_tramGraphDir = dir + L"\\";
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    g_liveSequence.Note(ghsequence::ArrivalCache);
+#endif
+}
 static std::wstring GhGraphicsPath(unsigned app) {
     return std::wstring(kLocalState)+L"gh_graphics_"+std::to_wstring(app)+L".txt";
 }
 static ghtune::Preset GhGraphicsChoice(unsigned app) {
     std::vector<uint8_t> b;
-    if (!ghrepo::ReadFileAll(GhGraphicsPath(app),b,16) || b.empty()) return ghtune::Preset::Game;
+    if (!ghrepo::ReadFileAll(GhGraphicsPath(app),b,16) || b.empty())
+        return app == 322170 ? ghtune::Preset::Automatic : ghtune::Preset::Game;
     return ghtune::Parse({reinterpret_cast<const char*>(b.data()),b.size()});
 }
 static bool GhAutomaticGraphics(const GhTitle& t) {
@@ -54377,7 +54500,7 @@ static std::wstring GuestExtraArgs(const std::wstring& exePath)
         }
         std::wstring args(*chosen);
 #ifdef GH_LAUNCHER
-        if (!t.graphicsEngine.empty() && t.steamAppId==app && !ghtune::ExplicitSize(args) &&
+        if (!t.graphicsEngine.empty() && t.graphicsEngine!="mesa2d" && t.steamAppId==app && !ghtune::ExplicitSize(args) &&
             !ghtune::ExplicitSize(g_guestCmdLineW) && !ghtune::ExplicitSize(g_modArgs)) {
             const auto preset=GhGraphicsChoice(t.steamAppId);
             const auto mode=ghtune::Resolve(preset,t.graphicsEngine,preset==ghtune::Preset::Automatic && GhAutomaticGraphics(t),g_winW,g_winH);
@@ -55260,6 +55383,12 @@ static void RunGuest()
         g_guestRootDir.clear();
         g_useInstallCwd = writable && g_title && g_title->installCwd &&
                           g_title->steamAppId == GhTitleAppFor(gp);
+#ifdef GH_LAUNCHER
+        g_tramGraphDir.clear();
+        if (g_useInstallCwd && g_title->steamAppId == 70 && !g_customRun && !g_modOvl.on() &&
+            !_wcsicmp(fname.c_str(),L"hl.exe"))
+            GhPrepareTramGraph();
+#endif
         if (writable){
             std::wstring cwd = g_guestDir;
             // A title whose "launch" sits below the install root runs, as under
@@ -55748,6 +55877,7 @@ static void ResetGuestForRelaunch()
     g_afterIntroOnce = false;
     g_playChoiceOnce.clear();
     g_guestIdlePump.store(false, std::memory_order_relaxed);
+    g_tramGraphDir.clear();
     if (g_useInstallCwd) {
         SetCurrentDirectoryW(kLocalState);
         g_useInstallCwd = false;
@@ -56000,6 +56130,51 @@ static void GhStartGuestWorker()
     std::thread([traceContext]{ GhGuestWorkerProc(traceContext); }).detach();
 }
 
+
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+// At low guest FPS the UI can show the moving stick pointer over the last
+// complete GL frame. Skip a busy renderer, and never advance game clocks,
+// diagnostics or the frame counter for a cursor-only presentation.
+static void GhRefreshGamePointer(uint64_t sessionStart)
+{
+    if (!g_guestInputReady.load() || !GhInputGamePointer() || !g_guestRunning ||
+        !g_guestSessionLive || g_guestUserQuit.load() || g_overlayOpen || !g_glGuest.enabled()) return;
+    static uint64_t lastTry = 0;
+    const auto now = GetTickCount64();
+    if (now - lastTry < 16) return;
+    std::unique_lock<std::timed_mutex> dance(g_swapDance,std::try_to_lock);
+    if (!dance) return;
+    const auto lastFrame = (uint64_t)InterlockedCompareExchange64(&g_presentDoneTick,0,0);
+    if (lastFrame <= sessionStart || now < lastFrame || now - lastFrame < 24) return;
+    LONG x, y;
+    {
+        std::unique_lock<std::mutex> input(g_kmMutex,std::try_to_lock);
+        if (!input || !g_kmActive) return;
+        x = g_kmCurX; y = g_kmCurY;
+    }
+    if (x == g_lastPointerX && y == g_lastPointerY) return;
+    std::unique_lock<std::mutex> d11(g_d11Mutex,std::try_to_lock);
+    if (!d11 || !g_gfx.ready || !g_gfx.swap || !g_gfx.guestRT || !g_gfx.cursorRing ||
+        g_gfx.guestRTSrv || g_gfx.guest12 || g_gfx.scQueue || g_gfx.blitStandingReleased) return;
+    ID3D11Resource* cur[] = {g_gfx.wrapped[g_gfx.cur].get()};
+    if (!cur[0]) return;
+    lastTry = now;
+    g_gfx.d11ctx->CopyResource(cur[0],g_gfx.guestRT.get());
+    OverlayBlit(cur[0]); // Preserve an enabled FPS display without recording a frame.
+    GhStampCursor(cur[0],x,y);
+    g_gfx.on12->ReleaseWrappedResources(cur,1);
+    g_gfx.d11ctx->Flush();
+    const HRESULT hr = g_gfx.swap->Present(0,DXGI_PRESENT_DO_NOT_WAIT);
+    // Even on WAS_STILL_DRAWING, restore the standing wrapped resource.
+    g_gfx.cur = g_gfx.swap->GetCurrentBackBufferIndex();
+    ID3D11Resource* next[] = {g_gfx.wrapped[g_gfx.cur].get()};
+    g_gfx.on12->AcquireWrappedResources(next,1);
+    if (hr == S_OK) {
+        g_lastPointerX = x;
+        g_lastPointerY = y;
+    }
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // #165. Keep the swapchain alive while the guest has not presented yet.
@@ -56510,6 +56685,19 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             if (g_fpTrapMax)
                 Diag("FPTRAP on: will report the first " + std::to_string(g_fpTrapMax) +
                      " SSE invalid-operation faults, then re-mask and run on");
+            // Resolve before the guest starts. The whole window API, mouse
+            // coordinates and Mesa drawable must all use the same pixel grid.
+            const auto* activeTitle = GhTitleForGuest(picked);
+            const UINT normalWidth=g_winW, normalHeight=g_winH;
+            if (!g_customRun && activeTitle && activeTitle->graphicsEngine=="mesa2d" &&
+                    activeTitle->steamAppId==g_launcherSelectedApp &&
+                    !ghtune::ExplicitSize(activeTitle->args) && !ghtune::ExplicitSize(g_modArgs)) {
+                const auto raster=ghtune::MesaMode(GhGraphicsChoice(activeTitle->steamAppId));
+                if (raster.w && unsigned(raster.w)<=g_winW && unsigned(raster.h)<=g_winH) {
+                    g_winW=raster.w;
+                    g_winH=raster.h;
+                }
+            }
             g_guestSessionLive = true;
             LuiRemoteSetPlaying(g_launcherSelectedName);   // §66: a phone sees "Playing <name>"
             g_guestInputReady.store(false);
@@ -56522,11 +56710,11 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             GhStartSessionOutcome();
             const ULONGLONG sessionStart = GetTickCount64();
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            g_gmodMenuProgress.store(0);
             LuiStartSequenceObservation(g_launcherSelectedApp, sessionStart);
             ghgame::Monitor gameplay;
             gameplay.Start(g_launcherSelectedApp,sessionStart);
 #endif
-            const auto* activeTitle = GhTitleForGuest(picked);
             const bool idlePump = activeTitle && activeTitle->idlePump &&
                 activeTitle->steamAppId == g_launcherSelectedApp && !g_customRun;
             g_guestIdlePump.store(idlePump, std::memory_order_relaxed);
@@ -56602,6 +56790,9 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                     break;
                 }
                 { UiStep _s("OverlayPadToMouse");OverlayPadToMouse();}
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+                { UiStep _s("GamePointer");       GhRefreshGamePointer(sessionStart); }
+#endif
                 { UiStep _s("GhAudioTick");      GhAudioTick();      }
                 { UiStep _s("GhKeepAlivePresent"); GhKeepAlivePresent(); }   // #165
                 (void)&PollPointerOnUi;
@@ -56657,6 +56848,7 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                 return;
             }
             g_guestRunning = false;
+            g_winW=normalWidth; g_winH=normalHeight;
             g_nexiaPadAssignmentOpen.store(false, std::memory_order_relaxed);
             LuiRemoteSetPlaying(L"");
             g_overlayOpen = false;

@@ -57,7 +57,7 @@ static InstallState read_install_marker(const std::wstring&, unsigned) { return 
 }
 namespace ghrepo {
 bool ReadFileAll(const std::wstring& path, std::vector<uint8_t>& out, size_t max) {
-    if (path==L"gh_graphics_220.txt" || path==L"gh_graphics_70.txt" || path==L"gh_graphics_10.txt" || path==L"gh_graphics_4000.txt") {
+    if (path==L"gh_graphics_220.txt" || path==L"gh_graphics_70.txt" || path==L"gh_graphics_10.txt" || path==L"gh_graphics_4000.txt" || path==L"gh_graphics_322170.txt") {
         out.assign(graphicsRecord.begin(),graphicsRecord.end()); return out.size()>0 && out.size()<=max;
     }
     assert(path == stamp); out.assign(saved.begin(),saved.end()); return !saved.empty() && out.size() <= max;
@@ -139,7 +139,7 @@ int main(int argc, char** argv) {
         version = uint64_t(1) << 32; // builder's older 0.1.0.0 baseline
         GhTitle previous;
         const bool compatible = GhTitleFromJson(parsed,previous,why,notes);
-        assert(compatible == (t.steamAppId==70 || t.steamAppId==220 || t.steamAppId==400));
+        assert(compatible == (t.steamAppId==70 || t.steamAppId==220 || t.steamAppId==400 || t.steamAppId==322170));
         version=UINT64_MAX;
     }
     // The shared executable must resolve correctly even when CS is enumerated first.
@@ -213,46 +213,41 @@ int main(int argc, char** argv) {
     const GhTitle& title = *LuiSteamInstallTitle(4000);
     assert(title.installCwd && title.afterIntroMap.empty());
     assert(title.idlePump && !hl->idlePump && hl->playMenu.empty());
-    assert(title.playMenu.size()==8);
+    assert(title.playMenu.empty());
     const auto ordinary=GuestExtraArgs(title.launch);
-    assert(ordinary.find(L"+map")==std::wstring::npos);
-    for (const auto& choice : title.playMenu) {
-        for (const auto& reason : {"", "steam-retry", "steam-retry-vanilla"}) {
-            std::vector<std::string> fields{title.id,"gmod_win64.exe","4000"};
-            if (*reason) fields.push_back(reason);
-            fields.push_back("play="+choice.key);
-            GhLaunchMarker marker;
-            GhReadLaunchOptions(marker,fields);
-            assert(marker.choice==choice.key && !marker.afterIntro);
-            assert(marker.steamRetry==bool(*reason));
-            assert(marker.vanilla==(std::string(reason)=="steam-retry-vanilla"));
-            g_playChoiceOnce=marker.choice;
-            assert(GhMatchChoice(&title,selectedApp,marker.choice)==&choice);
-            assert(!GhMatchChoice(hl,70,marker.choice) && !GhMatchChoice(&title,0,marker.choice));
-            auto args=GuestExtraArgs(title.launch);
-            assert(args==ordinary+(choice.args.empty()?std::wstring():L" "+choice.args));
-            assert(choice.pauseWorkshop==choice.key.starts_with("clean-"));
-            assert(choice.pauseWorkshop==(args.find(L"-noaddons -noworkshop")!=std::wstring::npos));
-            if (choice.key.ends_with("construct")) assert(args.ends_with(L"+gamemode sandbox +maxplayers 1 +map gm_construct"));
-            if (choice.key.ends_with("flatgrass")) assert(args.ends_with(L"+gamemode sandbox +maxplayers 1 +map gm_flatgrass"));
-            if (choice.key=="servers") assert(args.ends_with(L"+gamemenucommand OpenServerBrowser"));
-            if (choice.key=="options") assert(args.ends_with(L"+gamemenucommand OpenOptionsDialog"));
-            if (choice.key=="menu") assert(args==ordinary);
-        }
+    for (auto token : {L"+map",L"+gamemode",L"-noaddons",L"-noworkshop",L"x86-64"})
+        assert(ordinary.find(token)==std::wstring::npos);
+    // Even a restart marker left by a direct-map build must open the game's own menu.
+    for (const auto& key : {"construct","flatgrass","servers","clean-construct","clean-menu"}) {
+        GhLaunchMarker marker;
+        GhReadLaunchOptions(marker,{"garrysmod","gmod_win64.exe","4000","steam-retry",std::string("play=")+key});
+        assert(marker.steamRetry && !GhMatchChoice(&title,4000,marker.choice));
+        g_playChoiceOnce=marker.choice;
+        assert(GuestExtraArgs(title.launch)==ordinary);
     }
-    selectedApp=70; assert(GuestExtraArgs(L"hl.exe")==initial);
-    selectedApp=4000; g_playChoiceOnce="construct +quit";
-    assert(GuestExtraArgs(title.launch)==ordinary);
     g_playChoiceOnce.clear();
-    GhReadLaunchOptions(normal,{"garrysmod","gmod_win64.exe","4000","bad","play=construct"});
-    assert(normal.choice.empty());
     GhTitle override=title;
-    override.playMenu[0].args=L"+quit";
+    override.playMenu.push_back({"construct",L"old",L"+map gm_construct",true});
+    override.steamSkipDepots={4002};
+    GhTitleApplySteamRoute(title,override);
     GhTitleUsePackagedGraphics(&title,override);
-    assert(override.playMenu.front().args==title.playMenu.front().args);
-    GhTitleUsePackagedGraphics(nullptr,override);
-    assert(override.playMenu.empty() && !override.idlePump);
-    assert(GuestExtraArgs(title.launch)==ordinary);
+    assert(override.playMenu.empty() && override.steamSkipDepots.empty());
+    selectedApp=322170;
+    const auto gd=LuiSteamInstallTitle(322170);
+    assert(gd && gd->input=="builtin-geometrydash" && gd->graphicsEngine=="mesa2d");
+    auto oldGd=*gd; oldGd.input.clear(); oldGd.graphicsEngine.clear();
+    GhTitleUsePackagedGraphics(gd,oldGd); assert(oldGd.input==gd->input && oldGd.graphicsEngine==gd->graphicsEngine);
+    oldGd.input="custom"; GhTitleUsePackagedGraphics(gd,oldGd); assert(oldGd.input=="custom");
+    graphicsRecord.clear();
+    assert(ghtune::MesaMode(GhGraphicsChoice(322170)).w==480);
+    for (const auto& item : std::vector<std::pair<std::string,int>>{{"performance",384},{"balanced",640},{"quality",960},{"game",0}}) {
+        graphicsRecord=item.first;
+        const auto mode=ghtune::MesaMode(GhGraphicsChoice(322170));
+        assert(mode.w==item.second && mode.w*9==mode.h*16);
+        assert(GuestExtraArgs(gd->launch).empty());
+    }
+    graphicsRecord.clear();
+    selectedApp=4000;
     // Test the image probe without loading any game content.
     uint8_t pe[256]{'M','Z'}; pe[60]=80; pe[80]='P'; pe[81]='E';
     pe[84]=0x64; pe[85]=0x86; pe[104]=0x0b; pe[105]=0x02;
@@ -321,8 +316,12 @@ int main(int argc, char** argv) {
     writeOK=true;
     assert(LuiAcquireGame(api,row,GH_ACQ_NEW) && LuiSteamBranchMatches(L"game\\",title));
     assert(LuiAcquireGame(api,row,GH_ACQ_NEW) && calledWith==GH_ACQ_NEW);
-    // The previous release's complete marker stays valid on a healthy tree.
-    assert(saved=="app=4000\nbranch=public\nlayout=2\n");
+    assert(saved=="app=4000\nbranch=public\nlayout=3\n");
+    saved="app=4000\nbranch=public\nlayout=2\n";
+    assert(!LuiSteamBranchMatches(L"game\\",title));
+    assert(LuiAcquireGame(api,row,GH_ACQ_NEW) && calledWith==GH_ACQ_VERIFY);
+    assert(LuiSteamBranchMatches(L"game\\",title));
+    assert(LuiAcquireGame(api,row,GH_ACQ_NEW) && calledWith==GH_ACQ_NEW);
     bool angular=false, controller=false, chromium=false;
     for (const auto& file : ghtitlefiles::Files) {
         if (file.app!=4000) continue;
@@ -380,5 +379,5 @@ with TemporaryDirectory() as directory:
         candidate.parent.mkdir(exist_ok=True)
         candidate.touch()
     subprocess.run([test, *(ROOT / "corpus/titles" / (name + ".ghtitle.json")
-                            for name in ("cstrike", "hl", "garrysmod", "hl2", "portal"))], cwd=work, check=True)
-print("Steam routes, menu integrity, Sandbox, Workshop modes and campaign starts passed")
+                            for name in ("cstrike", "hl", "garrysmod", "hl2", "portal", "geometrydash"))], cwd=work, check=True)
+print("Steam routes, direct public menu, Mesa sizing, Workshop and campaign starts passed")

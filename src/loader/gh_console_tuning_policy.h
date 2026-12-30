@@ -16,6 +16,18 @@ inline Preset Parse(std::string_view id) {
 struct Mode { int w, h; };
 inline constexpr Mode modes[]{{1280,720},{1600,900},{1920,1080}};
 
+// Softpipe shades on the CPU. Size the actual drawable, not just the final copy.
+// Keep the console output at the native size and keep a full-size option.
+inline constexpr Mode MesaMode(Preset preset) {
+    switch (preset) {
+    case Preset::Performance: return {384,216};
+    case Preset::Balanced: return {640,360};
+    case Preset::Quality: return {960,540};
+    case Preset::Automatic: return {480,270};
+    default: return {};
+    }
+}
+
 // A locally supplied -w or -h wins even if a preset was saved earlier.
 inline bool ExplicitSize(std::wstring_view args) {
     size_t start=0;

@@ -93,16 +93,69 @@ static void waitForAttempt(unsigned count)
 }
 
 #include "gh_live_sequence.h"
+#include "gh_hl_campaign.h"
+
+static void checkTramCache()
+{
+    using namespace ghtram;
+    assert(ArrivalGraph(LR"(VALVE\maps\graphs\c0A0e.NoD)"));
+    assert(!ArrivalGraph(LR"(valve\maps\graphs\c0a0d.nod)"));
+    assert(!ArrivalGraph(LR"(mod\maps\graphs\c0a0e.nod)"));
+    assert(!ArrivalGraph(LR"(valve\maps\graphs\c0a0e.nod.bak)"));
+    const std::string health = "sk_barney_health1\t\"35\"\r\nsk_barney_health2 42 // test\n"
+                               "\"sk_barney_health3\" 7\n";
+    assert(HasGuardDefaults(health));
+    assert(HasGuardDefaults(health + "sk_barney_health3 25.0"));
+    assert(!HasGuardDefaults(health + "sk_barney_health2 25oops"));
+    assert(!HasGuardDefaults("//" + health));
+    assert(!HasGuardDefaults(health + "sk_barney_health3 0"));
+    assert(!HasGuardDefaults("sk_barney_health1 1\nsk_barney_health2 2\nsk_barney_health3 \"\""));
+    // Synthetic layout. No map data is required.
+    std::vector<uint8_t> bsp(124);
+    const std::string nodes = "{\"classname\" \"info_node\"}\n{\"classname\" \"info_node\"}";
+    bsp[0] = 30; bsp[4] = 124; bsp[8] = uint8_t(nodes.size());
+    assert(!RebuildKey(bsp));
+    bsp.insert(bsp.end(),nodes.begin(),nodes.end());
+    auto first = RebuildKey(bsp);
+    assert(first && first == RebuildKey(bsp));
+    bsp[126] = 'x';
+    assert(!RebuildKey(bsp)); // a string unrelated to the class is not a node
+    bsp[126] = 'c';
+    bsp.push_back(0);
+    assert(RebuildKey(bsp) && first != RebuildKey(bsp)); // map changed outside entity lump
+    bsp[0] = 29;
+    assert(!RebuildKey(bsp));
+    bsp[0] = 30; bsp[7] = 255;
+    assert(!RebuildKey(bsp));
+    bsp[7] = 0; bsp[11] = 255;
+    assert(!RebuildKey(bsp));
+    bsp[11] = 0; bsp[8] /= 2;
+    assert(!RebuildKey(bsp)); // only one node in the declared entity lump
+}
 
 static void checkLiveSequence()
 {
     using namespace ghsequence;
     Observer tracking;
     tracking.Open(L"maps/c0a0e.bsp", true, false);
+    tracking.Note(ArrivalCache);
+    tracking.Write(L"maps/graphs/c0a0e.nod",true);
+    assert(!tracking.Details());
     assert(tracking.Snapshot().map == Map::Unseen);
     tracking.Begin(true);
+    tracking.Note(HealthConfigured | ArrivalCache);
+    tracking.Open(L"unrelated/skill.cfg",true,false);
+    tracking.Open(L"unrelated/slot.sav",true,false);
+    tracking.Write(L"maps/graphs/c0a0d.nod",false);
+    assert(tracking.Details() == (HealthConfigured | ArrivalCache));
+    tracking.Open(L"valve/skill.cfg",false,true);
+    tracking.Open(L"valve/skill.cfg",false,false);
+    tracking.Open(L"valve/SKILL.CFG",true,false);
+    tracking.Open(L"valve/MODELS/barney.mdl",true,false);
+    tracking.Open(L"valve/SAVE/private.sav",true,false);
     tracking.Open(L"unrelated/C0A0E.bsp", true, false);
     tracking.Open(L"maps/c0a0e.bsp", false, true);
+    assert((tracking.Details() & ArrivalRead) == 0);
     assert(tracking.Snapshot().map == Map::Unseen);
     tracking.Open(LR"(X:\private-fixture\valve\MAPS\C0A0E.BSP)", true, false);
     tracking.Open(L"maps/graphs/c0a0a.nod", true, false);
@@ -111,6 +164,8 @@ static void checkLiveSequence()
     assert(tracking.Snapshot().map == Map::C0a0e && tracking.Snapshot().graph == Graph::Unseen);
     tracking.Open(L"maps/graphs/c0a0e.nod", false, true);
     assert(tracking.Snapshot().graph == Graph::Missing);
+    tracking.Write(L"maps/graphs/c0a0e.nod",false);
+    tracking.Write(LR"(cache\MAPS\GRAPHS\C0A0E.NOD)",true);
     tracking.Open(L"maps/graphs/c0a0e.nod", true, false);
     tracking.Open(L"maps/graphs/c0a0e.nod", false, true);
     tracking.Open(L"maps/c0a0e.bsp", true, false);
@@ -119,17 +174,25 @@ static void checkLiveSequence()
     assert(tracking.Snapshot().map == Map::C1a0 && tracking.Snapshot().graph == Graph::Unseen);
     tracking.Open(L"maps/private-custom-map.BSP", true, false);
     tracking.Open(L"maps/graphs/private-custom-map.nod", false, true);
+    assert(tracking.Details() == (HealthConfigured | ArrivalCache | GuardRead | SkillRead | SkillMissing |
+        SkillReadFailed | SaveRead | ArrivalWriteFailed | ArrivalWrite | ArrivalRead | ChapterRead));
     const auto json = Payload("0.1.2.95",tracking.Snapshot(),Present::Recent);
     assert(json == R"({"schema":"nexia.half-life-sequence/1","packageVersion":"0.1.2.95","mapRead":"other","graphRead":"unseen","presentation":"recent"})");
     assert(Presentation(10,10,15) == Present::Unseen && Presentation(10,110,100) == Present::Unseen);
     assert(Presentation(10,11,2011) == Present::Recent && Presentation(10,11,2012) == Present::Older);
+    tracking.Begin(true);
+    assert(!tracking.Details());
+    tracking.Note(HealthUnconfirmed);
+    assert(tracking.Details() == 512);
     tracking.Begin(false);
+    assert(!tracking.Details());
     assert(!tracking.Enabled() && tracking.Snapshot().map == Map::Unseen);
 }
 
 int main()
 {
     checkLiveSequence();
+    checkTramCache();
     using ghcapture::Status;
     using ghsession::Phase;
     using ghsession::Architecture;

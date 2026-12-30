@@ -10,6 +10,11 @@
   "requires": {
     "services": ["steam-runtime"]
   },
+  "input": "builtin-geometrydash",
+  "graphics": {
+    "engine": "mesa2d",
+    "autoDisplay": ["ONE","SERIES_S","SERIES_X"]
+  },
   "knobs": {
     "gh_window_creation": 1,
     "gh_mesa_gl": 1

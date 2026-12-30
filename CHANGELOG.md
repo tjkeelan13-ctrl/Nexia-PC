@@ -2,6 +2,12 @@
 
 ## Experimental integration builds
 
+- **Garry’s Mod** goes straight to the game’s title screen. Use **Verify public** once to check existing files against Steam’s public Windows x64 branch. Nexia now handles the game's local menu callbacks when its browser starts without a renderer handler.
+- **Half-Life** gets a separate navigation cache at the last tram stop and checks for missing NPC settings. Load a save from before the final station to test the guard.
+- **Geometry Dash** now has a visible controller mouse. Use the left stick to move, **A** to click or hold, **X** to jump and **B** to go back. The new 480 × 270 internal default trades sharpness for less software rendering. [Controls and graphics](docs/launcher/library.md#geometry-dash)
+- **Steam setup** can recover verified libraries into one more clean location when unrelated files block all previous caches.
+- **Automatic diagnostics** now distinguish menu initialization, tram navigation and graphics scaling. Real guard movement, title screen interaction and performance still need a Series X retest. [Report contents](docs/launcher/crash-report.md#automatic-gameplay-reports)
+
 - **Geometry Dash** can now select a pixel format while its startup window still holds a graphics context. The OpenGL provider also handles core function and WGL extension queries. The game still needs a Series X startup test.
 - **Automatic diagnostics** record gameplay, startup delays, frame gaps, recovery and controller connection state. The private inbox keeps summaries for up to three days. Your existing sharing choice carries forward. [Settings and report contents](docs/launcher/crash-report.md#automatic-gameplay-reports)
 - **Half-Life** now reports intro map and navigation file changes automatically while sharing is on, even if the game keeps rendering. The guard at the tram door is still under investigation.

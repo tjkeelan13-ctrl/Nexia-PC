@@ -98,9 +98,15 @@ static ghcontrols::Chords g_autoMenuButtons;
 static std::atomic<ghguestmenu::Mode> g_guestMenuChoice{ghguestmenu::Mode::Gameplay};
 static std::atomic<uint32_t> g_guestMenuCaptureMask{};
 static ghcontrols::StickPointer g_guestMenuPointer;
+// Some guests hide the OS cursor as soon as they see a connected controller.
+// Publish pointer ownership together with the mapping, never the mutable profile.
+static std::atomic<bool> g_gamePointer{};
 static ghguestmenu::Mode GhGetGuestMenuMode() { return g_guestMenuChoice.load(); }
 static uint32_t GhGuestMenuCapture() { return g_guestMenuCaptureMask.load(); }
-static bool GhGuestForcedPointer() { return GhGetGuestMenuMode() == ghguestmenu::Mode::Pointer; }
+static bool GhInputGamePointer() { return g_gamePointer.load(); }
+static bool GhGuestForcedPointer() {
+    return GhInputGamePointer() || GhGetGuestMenuMode() == ghguestmenu::Mode::Pointer;
+}
 static bool g_inputFastAim = false;
 static uint16_t g_inputPublishedCombos{};
 static bool g_inputIsSteam = false;
@@ -243,6 +249,7 @@ static std::wstring GhInputProfPath(const char* id)
 static bool GhInputIsBuiltinId(const char* id)
 {
     return id && (strcmp(id, "builtin-off") == 0 ||
+                  strcmp(id, "builtin-geometrydash") == 0 ||
                   strcmp(id, "builtin-mouse") == 0 ||
                   strcmp(id, "builtin-wasd") == 0 || strcmp(id, "builtin-wasd-vgui") == 0 ||
                   strcmp(id, "builtin-source") == 0 || strcmp(id, "builtin-equipment") == 0 ||
@@ -274,6 +281,21 @@ static void GhInputMakeMouse(GhInputProfile& p)
     p.bind[GH_SRC_RT].kind = GH_TGT_WHEEL_UP;
     p.bind[GH_SRC_LT].kind = GH_TGT_WHEEL_DOWN;
     p.bind[GH_SRC_RS].kind = GH_TGT_MOUSE;
+}
+
+static void GhInputMakeGeometryDash(GhInputProfile& p)
+{
+    GhInputMakeOff(p);
+    strcpy_s(p.id, "builtin-geometrydash");
+    wcscpy_s(p.name, L"Geometry Dash");
+    // A mirrors a physical left button, including sustained presses. The
+    // secondary jump key never clicks a notice or menu under the pointer.
+    p.precisionPointer = true;
+    p.dead = 6500;
+    p.bind[GH_SRC_LS].kind = GH_TGT_MOUSE;
+    p.bind[GH_SRC_A].kind = GH_TGT_MOUSE_LEFT;
+    p.bind[GH_SRC_B] = {GH_TGT_KEY, VK_ESCAPE};
+    p.bind[GH_SRC_X] = {GH_TGT_KEY, VK_SPACE};
 }
 
 static void GhInputMakeNativeLook(GhInputProfile& p)
@@ -356,6 +378,7 @@ static bool GhInputBuiltinById(const char* id, GhInputProfile& p)
     if (strcmp(id, "builtin-native-look") == 0) { GhInputMakeNativeLook(p); return true; }
     if (strcmp(id, "builtin-off") == 0)   { GhInputMakeOff(p);   return true; }
     if (strcmp(id, "builtin-mouse") == 0) { GhInputMakeMouse(p); return true; }
+    if (strcmp(id, "builtin-geometrydash") == 0) { GhInputMakeGeometryDash(p); return true; }
     if (strcmp(id, "builtin-wasd-vgui") == 0) {
         GhInputMakeWasd(p);
         strcpy(p.id, id);
@@ -891,6 +914,7 @@ static void GhInputApplyAt(uint64_t sampleMs)
     if (sources.combo!=g_inputPublishedCombos || changedMode || wasVisible!=g_inputMenuFocus.visible ||
         blocked!=g_inputMenuFocus.blockedButtons || menuCapture!=GhGuestMenuCapture()) GhPublishInputMask(sources.combo);
 
+    const bool gamePointer = GhInputGamePointer();
     const bool focus = mode == ghguestmenu::Mode::Focus;
     if (command.actions & ghinput::Back) wantKey[VK_ESCAPE]=true;
     if (focus) {
@@ -910,7 +934,8 @@ static void GhInputApplyAt(uint64_t sampleMs)
             }
         }
     } else if (mode == ghguestmenu::Mode::Pointer) {
-        auto delta = g_guestMenuPointer.Poll(command.pointerX,command.pointerY,3000,100,elapsed);
+        auto delta = g_guestMenuPointer.Poll(command.pointerX,command.pointerY,3000,100,elapsed,
+                                             gamePointer ? unsigned(g_winW) : 1920u);
         dx = GhInputClampS(delta.x); dy = GhInputClampS(-delta.y);
         if (command.click) mouse |= 1;
         wheel = short(command.wheel * ghcontrols::WheelStep);
@@ -924,8 +949,8 @@ static void GhInputApplyAt(uint64_t sampleMs)
     const bool knownMenu = menuVisible && (reported || g_inputMenuFocus.visible);
     const bool camera = mode == ghguestmenu::Mode::Gameplay && !knownMenu &&
         (!pointerLayout || (!menuVisible && g_ghProf.lookDead >= 0));
-    g_inputFastAim = g_kmRemapOn && camera && g_ghProf.bind[GH_SRC_RS].kind == GH_TGT_MOUSE &&
-        std::hypot(double(g.sThumbRX),double(g.sThumbRY)) > lookDead;
+    g_inputFastAim = gamePointer || (g_kmRemapOn && camera && g_ghProf.bind[GH_SRC_RS].kind == GH_TGT_MOUSE &&
+        std::hypot(double(g.sThumbRX),double(g.sThumbRY)) > lookDead);
     auto gameAction=[&](ghclassic::Action role,bool edge) {
         const auto key=gameKeys[role];
         if (key==ghclassic::WheelUp || key==ghclassic::WheelDown) {
@@ -966,7 +991,9 @@ static void GhInputApplyAt(uint64_t sampleMs)
         if (b.kind == GH_TGT_MOUSE) {
             auto& pointer = g_inputPointer[src-GH_SRC_LS];
             ghcontrols::Delta d;
-            if ((src==GH_SRC_RS && camera) || (menuVisible && g_ghProf.precisionPointer) ||
+            if (gamePointer) {
+                d = pointer.Poll(sx,sy,dead,g_ghProf.sens,elapsed,g_winW);
+            } else if ((src==GH_SRC_RS && camera) || (menuVisible && g_ghProf.precisionPointer) ||
                 (!menuVisible && g_ghProf.lookDead>=0)) {
                 d = pointer.Poll(sx,sy,dead,g_ghProf.sens,elapsed);
             } else {
@@ -1067,12 +1094,16 @@ static void GhPublishInputMask(uint16_t combos)
     if (g_inputMenuFocus.visible || (g_inputMenuFocus.blockedButtons & ghcontrols::Bit(GH_SRC_R3)))
         capture |= XINPUT_GAMEPAD_RIGHT_THUMB;
     g_guestMenuCaptureMask.store(capture);
-    g_kmPadPointer.store(GhGuestForcedPointer() || (g_kmRemapOn && g_guestMenuRouter.Current()==ghguestmenu::Mode::Gameplay &&
-        (g_ghProf.bind[GH_SRC_LS].kind==GH_TGT_MOUSE || g_ghProf.bind[GH_SRC_RS].kind==GH_TGT_MOUSE)));
+    const bool mappedPointer = g_kmRemapOn && g_guestMenuRouter.Current()==ghguestmenu::Mode::Gameplay &&
+        (g_ghProf.bind[GH_SRC_LS].kind==GH_TGT_MOUSE || g_ghProf.bind[GH_SRC_RS].kind==GH_TGT_MOUSE);
+    const bool cursorOwned = GhGetGuestMenuMode()==ghguestmenu::Mode::Pointer || mappedPointer;
+    const bool gamePointer = cursorOwned && g_inputIsSteam && g_ghGameKey.load()==322170;
+    g_gamePointer.store(gamePointer);
+    g_kmPadPointer.store(cursorOwned);
     // A mapped camera emits key, legacy mouse and raw mouse messages. Games can
     // poll these ranges separately and can also read WGI in the same frame.
     const bool filterMappedInput = g_kmRemapOn &&
-        (g_classicTitleActive || g_ghProf.bind[GH_SRC_RS].kind == GH_TGT_MOUSE);
+        (g_classicTitleActive || gamePointer || g_ghProf.bind[GH_SRC_RS].kind == GH_TGT_MOUSE);
     g_inputSwallowMask.store(s.buttons | (unsigned(s.ls)<<16) | (unsigned(s.rs)<<17) |
                              (unsigned(s.lt)<<18) | (unsigned(s.rt)<<19) |
                              (unsigned(filterMappedInput)<<20));
@@ -1144,7 +1175,7 @@ static bool GhInputSelectId(const char* id, bool persist)
     bool on = (strcmp(p.id, "builtin-off") != 0);
     bool was = (bool)g_kmRemapOn;
     GhInputApplyEnabled(on);
-    if (on && !was) {
+    if (on && (!was || (!g_guestInputReady.load() && GhInputGamePointer()))) {
         GhInputSyncCursor(true);
         LONG x, y;
         { std::lock_guard<std::mutex> lk(g_kmMutex); x = g_kmCurX; y = g_kmCurY; }
@@ -1354,6 +1385,7 @@ static int GhInputList(GhProfileInfo* out, int cap)
     add("builtin-source", L"Classic FPS + menus", true);
     add("builtin-goldsrc",L"Half-Life",true);
     add("builtin-gmod",L"Garry's Mod",true);
+    add("builtin-geometrydash",L"Geometry Dash",true);
     add("builtin-equipment", L"Native + bumper wheel", true);
     add("builtin-native-look", L"Native + Half-Life look", true);
 

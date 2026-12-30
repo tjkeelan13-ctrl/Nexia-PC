@@ -4,7 +4,7 @@
 #include <cassert>
 #include <cstdio>
 #include "gh_mesa_guest.h"
-#include "gl/presentation/rgba_upload.h"
+#include "gl/presentation/rgba_scale.h"
 
 #include "gh_crash_trace.h"
 static int notifications, frames, swaps;
@@ -65,6 +65,37 @@ static void checkUpload()
         }
     }
     context->Unmap(readback, 0);
+    {
+        nexiagl::GpuScale scale;
+        assert(!scale.Draw(context,target,data)); // 1:1 into 2:1 uses aspect-fit fallback
+        const unsigned char testPixels[]={255,0,0,255, 255,0,0,255, 0,0,255,255, 0,0,255,255,
+                                     0,255,0,255, 0,255,0,255, 255,255,255,255, 255,255,255,255};
+        nexiagl::Frame frame{testPixels,sizeof(testPixels),4,2,16,NEXIA_GL_BOTTOM_UP};
+        target->Release(); readback->Release();
+        desc.Width=8; desc.Height=4; desc.Usage=D3D11_USAGE_DEFAULT;
+        desc.CPUAccessFlags=0; desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+        assert(SUCCEEDED(device->CreateTexture2D(&desc,nullptr,&target)));
+        desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ; desc.Usage=D3D11_USAGE_STAGING; desc.BindFlags=0;
+        assert(SUCCEEDED(device->CreateTexture2D(&desc,nullptr,&readback)));
+        frame.bytes--;
+        assert(!scale.Draw(context,target,frame));
+        frame.bytes++;
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+        for(int n=0;n<2;n++) {
+            assert(scale.Draw(context,target,frame));
+            D3D11_PRIMITIVE_TOPOLOGY topo{};
+            context->IAGetPrimitiveTopology(&topo);
+            assert(topo==D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+            context->CopyResource(readback,target);
+            assert(SUCCEEDED(context->Map(readback,0,D3D11_MAP_READ,0,&mapped)));
+            for (unsigned y : {0u,3u}) for (unsigned x : {0u,7u}) {
+                const auto pixel=(const unsigned char*)mapped.pData + y*mapped.RowPitch + x*4;
+                assert(!memcmp(pixel,testPixels+(y==0 ? 16:0)+(x==0 ? 0:12),4));
+            }
+            context->Unmap(readback,0);
+        }
+        puts("OpenGL GPU upscale, origin, bounds, state restoration and command reuse passed");
+    }
     readback->Release(); target->Release(); context->Release(); device->Release();
     FreeLibrary(d3d);
     puts("D3D11 upload, bounds, orientation and aspect fit passed");

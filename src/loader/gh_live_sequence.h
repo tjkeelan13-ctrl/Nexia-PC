@@ -10,6 +10,13 @@
 namespace ghsequence {
 enum class Map : unsigned { Unseen, Other, C0a0, C0a0a, C0a0b, C0a0c, C0a0d, C0a0e, C1a0 };
 enum class Graph : unsigned { Unseen, Missing, Opened };
+// Launch-lifetime observations. A single search can miss, then succeed in
+// another directory. A write-open is not proof the game finished a rebuild.
+enum Detail : unsigned {
+    SkillRead = 1, SkillMissing = 2, SkillReadFailed = 4, GuardRead = 8,
+    ArrivalCache = 16, ArrivalWrite = 32, ArrivalWriteFailed = 64, SaveRead = 128,
+    HealthConfigured = 256, HealthUnconfirmed = 512, ArrivalRead = 1024, ChapterRead = 2048
+};
 enum class Present { Unseen, Recent, Older };
 enum class SendState { Ready, Sending, Received, Failed };
 inline constexpr std::array<std::string_view,9> mapNames = {
@@ -38,6 +45,18 @@ class Observer {
 public:
     void Begin(bool enabled) noexcept { bits.store(enabled ? Active : 0); }
     bool Enabled() const noexcept { return (bits.load(std::memory_order_relaxed) & Active) != 0; }
+    unsigned Details() const noexcept { return bits.load(std::memory_order_relaxed) >> 16; }
+    void Note(unsigned value) noexcept {
+        auto previous = bits.load(std::memory_order_relaxed);
+        while (previous & Active) {
+            const auto next = previous | ((value & 0xffffu) << 16);
+            if (next == previous || bits.compare_exchange_weak(previous,next,std::memory_order_relaxed)) return;
+        }
+    }
+    void Write(std::wstring_view path, bool success) noexcept {
+        if (Equal(Pop(path),"c0a0e.nod") && Equal(Pop(path),"graphs") && Equal(Pop(path),"maps"))
+            Note(success ? ArrivalWrite : ArrivalWriteFailed);
+    }
     Evidence Snapshot() const noexcept {
         const auto n = bits.load(std::memory_order_relaxed);
         return {Map(n & 15), Graph((n >> 4) & 3)};
@@ -48,6 +67,10 @@ public:
         auto leaf = Pop(path);
         const auto dot = leaf.rfind(L'.');
         if (dot == leaf.npos) return;
+        if (Equal(leaf,"skill.cfg") && (path.empty() || Equal(Pop(path),"valve")))
+            return Note(success ? SkillRead : (missing ? SkillMissing : SkillReadFailed));
+        if (success && Equal(leaf,"barney.mdl") && Equal(Pop(path),"models")) return Note(GuardRead);
+        if (success && Equal(leaf.substr(dot),".sav") && Equal(Pop(path),"save")) return Note(SaveRead);
         const bool graph = Equal(leaf.substr(dot),".nod");
         if (graph ? !Equal(Pop(path),"graphs") : !Equal(leaf.substr(dot),".bsp")) return;
         if (!Equal(Pop(path),"maps")) return;
@@ -64,7 +87,10 @@ public:
             } else {
                 if (!success || (previous & 15) == unsigned(map)) return;
                 next = Active | unsigned(map);
+                if (map == Map::C0a0e) next |= ArrivalRead << 16;
+                if (map == Map::C1a0) next |= ChapterRead << 16;
             }
+            next |= previous & 0xffff0000u;
             if (bits.compare_exchange_weak(previous,next,std::memory_order_relaxed)) return;
         }
     }
