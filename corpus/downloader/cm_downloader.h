@@ -1406,6 +1406,20 @@ inline void resolve_depot_overlays(std::vector<DepotWork>& work) {
         std::erase_if(depot.files, [](const FileEntry& file) { return file.name.empty(); });
 }
 
+// Only preserve a player's existing GMod configuration. Never exempt default
+// bindings, shipped menu scripts, engine files or a missing/empty config.
+// Remove it before totals and batching so verification remains consistent.
+template<class Existing>
+inline void retain_gmod_bindings(uint32_t app, std::vector<DepotWork>& work, Existing existing) {
+    if (app != 4000) return;
+    constexpr std::string_view config = R"(garrysmod\cfg\config.cfg)";
+    for (auto& depot : work)
+        std::erase_if(depot.files, [&](const FileEntry& f) {
+            return installable_file(f) && f.name.size() == config.size() &&
+                   manifest_path_key(f.name) == config && existing(f.name);
+        });
+}
+
 typedef void(*ShaTickFn)(void* ctx, uint64_t hashed, uint64_t total);
 inline bool sha1_handle_range(HANDLE h, uint64_t off, uint64_t len, uint8_t out[20],
                               ShaTickFn tick=nullptr, void* tctx=nullptr,
@@ -1975,6 +1989,13 @@ inline int DownloadApp(uint32_t app,const std::wstring& outdir,const std::string
         report("error-incomplete-files",0,0,0,0);
         return -8;
     }
+    retain_gmod_bindings(app,work,[&](const std::string& relative) {
+        WIN32_FILE_ATTRIBUTE_DATA a{};
+        const auto path=outdir + L"\\" + towide(relative);
+        return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a) &&
+               !(a.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
+               !a.nFileSizeHigh && a.nFileSizeLow > 0 && a.nFileSizeLow <= 256*1024;
+    });
     InstallTotals plan;
     for (const auto& depot : work)
         for (const auto& file : depot.files)

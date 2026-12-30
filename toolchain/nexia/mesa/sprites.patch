@@ -1,0 +1,82 @@
+--- a/src/gallium/auxiliary/tgsi/tgsi_exec.h
++++ b/src/gallium/auxiliary/tgsi/tgsi_exec.h
+@@ -396,4 +396,5 @@
+    struct tgsi_full_instruction *Instructions;
+    unsigned NumInstructions;
++   unsigned nexia_sprite, nexia_sampler, nexia_uv, nexia_color;
+
+    struct tgsi_full_declaration *Declarations;
+--- a/src/gallium/auxiliary/tgsi/tgsi_exec.c
++++ b/src/gallium/auxiliary/tgsi/tgsi_exec.c
+@@ -1016,4 +1016,6 @@
+ }
+
++#include "sprite_exec.h"
++
+ /**
+  * Initialize machine state by expanding tokens to full instructions,
+@@ -1040,4 +1042,5 @@
+ #endif
+
++   mach->nexia_sprite = 0;
+    mach->Tokens = tokens;
+    mach->Sampler = sampler;
+@@ -1205,4 +1208,5 @@
+    mach->Instructions = instructions;
+    mach->NumInstructions = numInstructions;
++   nexia_classify(mach);
+ }
+
+@@ -5999,4 +6003,9 @@
+          exec_declaration( mach, mach->Declarations+i );
+       }
++      if (mach->nexia_sprite) {
++         nexia_shade(mach);
++         mach->pc = -1;
++         return ~mach->KillMask;
++      }
+    }
+
+--- a/src/gallium/drivers/softpipe/sp_tex_sample.c
++++ b/src/gallium/drivers/softpipe/sp_tex_sample.c
+@@ -3697,4 +3697,6 @@
+ }
+
++#include "sprite_sample.h"
++
+ static void
+ sp_tgsi_get_samples(struct tgsi_sampler *tgsi_sampler,
+@@ -3724,4 +3726,8 @@
+    assert(sp_tgsi_samp->sp_sampler[sampler_index]);
+
++   if (nexia_sample(&sp_tgsi_samp->sp_sview[sview_index], sp_tgsi_samp->sp_sampler[sampler_index],
++                    s, t, offset, control, rgba))
++      return;
++
+    memcpy(&sp_sview, &sp_tgsi_samp->sp_sview[sview_index],
+           sizeof(struct sp_sampler_view));
+--- a/src/gallium/drivers/softpipe/sp_quad_blend.c
++++ b/src/gallium/drivers/softpipe/sp_quad_blend.c
+@@ -1065,8 +1065,10 @@
+       }
+
+-      VEC4_MUL(source[0], quadColor[0], alpha); /* R */
+-      VEC4_MUL(source[1], quadColor[1], alpha); /* G */
+-      VEC4_MUL(source[2], quadColor[2], alpha); /* B */
+-      VEC4_MUL(source[3], quadColor[3], alpha); /* A */
++      if (qs->softpipe->blend->rt[0].rgb_src_factor == PIPE_BLENDFACTOR_ONE) {
++         memcpy(source, quadColor, sizeof(source));
++      } else {
++         for (i = 0; i < 4; ++i)
++            VEC4_MUL(source[i], quadColor[i], alpha);
++      }
+
+       VEC4_SUB(one_minus_alpha, one, alpha);
+@@ -1249,5 +1251,6 @@
+                qs->run = blend_single_add_one_one;
+             }
+-            else if (blend->rt[0].rgb_src_factor == PIPE_BLENDFACTOR_SRC_ALPHA &&
++            else if ((blend->rt[0].rgb_src_factor == PIPE_BLENDFACTOR_SRC_ALPHA ||
++                      blend->rt[0].rgb_src_factor == PIPE_BLENDFACTOR_ONE) &&
+                 blend->rt[0].rgb_dst_factor == PIPE_BLENDFACTOR_INV_SRC_ALPHA)
+                qs->run = blend_single_add_src_alpha_inv_src_alpha;

@@ -79,6 +79,17 @@ struct Buttons {
 class Chords {
 public:
     void Reset() { *this = {}; }
+    // Keep keys whose owner did not change, including the press edge of
+    // single-shot controls. Block other held inputs until release as usual.
+    void Transfer(uint16_t keep, uint16_t held) {
+        if (!sampled || !keep) { Reset(); return; }
+        previous &= keep;
+        usedMods &= keep;
+        latched &= keep;
+        lastSingle &= keep;
+        lastCombo &= keep;
+        blocked = (blocked & keep) | (held & ~keep);
+    }
     Buttons Poll(uint16_t raw, const Modifiers& modifiers)
     {
         if (!sampled) { blocked = raw; sampled = true; }
@@ -119,18 +130,19 @@ private:
     bool sampled{};
 };
 
-// Only the game can report menu focus. Once a visible cursor is reported,
-// select with the pad by default. A deliberate R3 press toggles the fallback
-// pointer. Ordinary right-stick drift or camera motion never changes the mode.
+// A reported cursor starts in selection mode unless the player is holding
+// an action which opened a pointer menu. R3 toggles the fallback pointer.
+// Ordinary right-stick drift or camera motion never changes the mode.
 struct MenuFocus {
     bool active{}, visible{};
     uint16_t blockedButtons{};
-    void Update(bool eligible, bool cursorReported, uint16_t singles, uint16_t pressed)
+    void Update(bool eligible, bool cursorReported, uint16_t singles, uint16_t pressed,
+                bool pointerOnOpen=false)
     {
         constexpr uint16_t directions = Bit(8)|Bit(9)|Bit(10)|Bit(11);
         constexpr uint16_t shared = Bit(0)|Bit(1)|Bit(4)|Bit(5)|Bit(7)|directions;
         const bool nextVisible = eligible && (cursorReported || visible || (pressed & directions));
-        bool next = nextVisible && (!visible || active);
+        bool next = nextVisible && (visible ? active : !pointerOnOpen);
         if (nextVisible && (pressed & Bit(7))) next = !next;
         if (nextVisible && (pressed & directions)) next = true;
         blockedButtons &= singles;

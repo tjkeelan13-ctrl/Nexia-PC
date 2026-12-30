@@ -509,6 +509,19 @@ static void exercise_depot_overlays(Origin& origin) {
 }
 
 static void exercise_payload_plan(Origin& origin) {
+    {
+        FileEntry config{}, defaults{}, js{};
+        config.name = "Garrysmod/cfg/config.cfg";
+        defaults.name = "garrysmod/cfg/config_default.cfg";
+        js.name = "garrysmod/html/js/menu/control.menu.js";
+        std::vector<DepotWork> files{{4001,{}, {config, defaults, js}}};
+        retain_gmod_bindings(70,files,[](auto&){ return true; });
+        retain_gmod_bindings(4000,files,[](auto&){ return false; });
+        require(files[0].files.size()==3,"initial config download suppressed");
+        retain_gmod_bindings(4000,files,[](auto&){ return true; });
+        require(files[0].files.size()==2 && files[0].files[0].name==defaults.name &&
+                files[0].files[1].name==js.name,"only the existing player bindings should be kept");
+    }
     const auto saved = make_entry({origin.samples[0]}, "verified-a.bin");
     const auto fresh = make_entry({origin.samples[1], origin.samples[2], origin.samples[3]}, "verified-b.bin");
     auto shadow = fresh;

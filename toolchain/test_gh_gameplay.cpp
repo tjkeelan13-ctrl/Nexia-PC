@@ -13,6 +13,7 @@ constexpr auto id = "00000000-0000-4000-8000-000000000001";
 static std::atomic<uint64_t> clockMs{1000}, g_luiCrashConsent{consent};
 static Signals g_gameSignals;
 static std::atomic<unsigned> g_gmodMenuProgress{};
+static unsigned GhGmodMultiplayerProgress() noexcept {return 0;}
 static ghsequence::Observer g_liveSequence;
 static std::mutex g_padMutex;
 static bool g_padConnected = true;
@@ -80,6 +81,23 @@ int main() {
         assert(r.spanMs*60==r.frames*1000 && r.presentation==Present::Recent);
         assert(r.Json().find("private")==std::string::npos && r.Json().size()<ghcollect::kMaxBody);
         std::cout<<r.Json()<<'\n';
+    }
+    assert(GmodDetails(20475,0)==20475);
+    assert(GmodDetails(20475,1|8|32)==(0xa000u|1|8|32));
+    assert(GmodDetails(8192,16)==(0xc000u|16));
+    Sampler display(Title::GeometryDash,build,1000);
+    for (uint64_t t=1500;t<=86000;t+=500) {
+        Observation o{}; o.frames=t; o.last=t; o.details=480 | (t<=11000 ? 0x2000u : 0xe000u);
+        auto note=display.Tick(t,o,false);
+        assert(bool(note)==(t==11000 || t==26000 || t==86000));
+        if (note) assert(note->details==o.details && note->reason==Kind::Sample);
+    }
+    Sampler browser(Title::GarrysMod,build,1000);
+    for (uint64_t t=1500;t<=6000;t+=500) {
+        Observation o{}; o.frames=t; o.last=t; o.details=GmodDetails(20475,t<3000?1:41);
+        auto note=browser.Tick(t,o,false);
+        assert(bool(note)==(t==4000));
+        if (note) assert(note->details==0xa029 && note->reason==Kind::Sample);
     }
     Sampler game(Title::GarrysMod,build,1000);
     s.Begin(); s.Present(1500);

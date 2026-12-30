@@ -9,6 +9,10 @@ python3 toolchain/nexia/test-steam-title-routes.py
 python3 toolchain/nexia/test-cef-menu.py
 python3 toolchain/nexia/test-idle-pump.py
 python3 toolchain/nexia/test-game-pointer.py
+g++ -std=c++20 -O2 -Wall -Wextra -Werror -I src/loader toolchain/test_gh_rgba_rows.cpp -o "$work/rgba"
+"$work/rgba"
+gcc -std=c11 -O2 -Wall -Wextra -Werror -I toolchain/nexia/mesa toolchain/test_gh_sprite.c -o "$work/sprites" -lm
+"$work/sprites"
 python3 toolchain/nexia/test-sdk-imports.py
 python3 toolchain/nexia/test-mesa-payload.py
 python3 toolchain/nexia/test-window-startup.py --emit "$work"

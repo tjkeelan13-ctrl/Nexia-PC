@@ -2,6 +2,12 @@
 
 ## Experimental integration builds
 
+- **Geometry Dash** returns to direct image upload after the black screen on 0.1.2.111. Simple textured sprites, color blending and screen expansion take shorter paths. Left stick moves the cursor and **A** clicks. Frame rate and visibility still need a Series X retest.
+- **Garry’s Mod** keeps D-pad actions held when a menu shows its cursor. Steam updates preserve an existing player configuration. Play continues to open the public x64 title screen. [Controller and update notes](docs/launcher/library.md#garrys-mod-title-screen)
+- **Server browser** forwards more Steam directory calls, handles delayed replies on older clients and reads favorites. Check the Internet tab with Steam signed in. Live listings and joining remain unverified.
+- **Half-Life** checks the last tram stop’s walking routes and can restore a more complete graph to the private cache. Frame pacing targets 60 FPS on the arrival map only. Load a save from before the final station to restart that sequence.
+- **Automatic diagnostics** can distinguish dark game frames from a visible cursor, show how far the Steam directory got and report the arrival graph checks. [Report contents](docs/launcher/crash-report.md#automatic-gameplay-reports)
+
 - **Garry’s Mod** goes straight to the game’s title screen. Use **Verify public** once to check existing files against Steam’s public Windows x64 branch. Nexia now handles the game's local menu callbacks when its browser starts without a renderer handler.
 - **Half-Life** gets a separate navigation cache at the last tram stop and checks for missing NPC settings. Load a save from before the final station to test the guard.
 - **Geometry Dash** now has a visible controller mouse. Use the left stick to move, **A** to click or hold, **X** to jump and **B** to go back. The new 480 × 270 internal default trades sharpness for less software rendering. [Controls and graphics](docs/launcher/library.md#geometry-dash)

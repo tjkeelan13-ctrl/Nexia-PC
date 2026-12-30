@@ -59,5 +59,25 @@ int main()
     pad.buttons=0; r.Poll(Mode::Focus,pad,120);
     pad.buttons=A;
     assert(r.Poll(Mode::Focus,pad,140).actions==Open);
+    // GMod's automatic menu leaves D-pad events for the game's binding
+    // capture. The left stick still navigates and explicit modes own both.
+    r={};
+    pad={};
+    r.Poll(Mode::Gameplay,pad,0,true);
+    pad.buttons=DpadLeft;
+    assert(!r.Poll(Mode::Gameplay,pad,100,true).actions);
+    assert(!r.Poll(Mode::Focus,pad,200,true).actions);
+    assert(!(r.Capture() & Directions));
+    assert(!r.Poll(Mode::Focus,pad,600,true).actions);
+    pad.lx=23000;
+    assert(r.Poll(Mode::Focus,pad,620,true).actions==Right);
+    pad={}; r.Poll(Mode::Focus,pad,640,true);
+    pad.buttons=DpadUp;
+    assert(r.Poll(Mode::Focus,pad,660).actions==Up);
+    assert((r.Capture() & Directions)==Directions);
+    r.Resume(Mode::Gameplay,pad);
+    assert(!r.Poll(Mode::Focus,pad,680,true).actions && (r.Capture() & DpadUp));
+    pad={}; r.Poll(Mode::Focus,pad,700,true);
+    assert(!(r.Capture() & Directions));
     puts("Guest focus/pointer, digital/analog transfer and return to native play passed");
 }

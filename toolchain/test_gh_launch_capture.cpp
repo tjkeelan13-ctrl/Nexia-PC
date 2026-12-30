@@ -95,6 +95,67 @@ static void waitForAttempt(unsigned count)
 #include "gh_live_sequence.h"
 #include "gh_hl_campaign.h"
 
+static void checkArrivalRoutes()
+{
+    using namespace ghtram;
+    // Build a three-stop line in the documented x86 graph layout. The
+    // distant stops require an intermediate waypoint in both directions.
+    constexpr unsigned node=8400, edge=node+3*88, route=edge+4*24+3*16;
+    std::vector<uint8_t> g(route+9+2*9);
+    auto put=[&](unsigned off, unsigned n) {
+        for (unsigned b=0;b<4;++b) g.at(off+b)=uint8_t(n>>(8*b));
+    };
+    put(0,16); put(4,1); put(8,1); put(12,1); put(28,3); put(32,4); put(36,9); put(8388,9);
+    for (unsigned i=0;i<3;++i) {
+        put(node+i*88,0x3f800000u+i);
+        put(node+i*88+28,1);
+        put(node+i*88+32,i==1 ? 2 : 1);
+        put(node+i*88+36,i==2 ? 3 : i);
+        put(node+i*88+52,i==0 ? 0 : (i==1 ? 3 : 4));
+    }
+    for (unsigned i=0;i<4;++i) {
+        put(edge+i*24,(i+1)/2);
+        put(edge+i*24+4,i==1 ? 0 : (i==2 ? 2 : 1));
+        put(edge+i*24+16,2);
+    }
+    // Direct to self, repeat node 1. All direct. Repeat node 1, direct to self.
+    const uint8_t table[]={255,1,1,253,1,255,255};
+    std::copy(std::begin(table),std::end(table),g.begin()+route);
+    const auto good=CheckRoutes(g);
+    assert(good.land==3 && good.reachable==6 && good.usable() && !good.prefer(good));
+    put(edge+2*24+16,1); // too narrow for a human
+    const auto partial=CheckRoutes(g);
+    assert(partial.reachable==4 && partial.prefer(good) && !good.prefer(partial));
+    put(edge+2*24+16,2);
+    put(node,0x43800000u); // different waypoints, same count
+    assert(!partial.prefer(CheckRoutes(g)));
+    put(node,0x3f800000u);
+    g[route+3]=2; g[route+4]=0; // next hop points back to self
+    assert(CheckRoutes(g).reachable<6);
+    std::copy(std::begin(table),std::end(table),g.begin()+route);
+    for (size_t n=0;n<g.size();++n) assert(!CheckRoutes({g.data(),n}).usable());
+    put(node+52,0xffffffffu);
+    assert(CheckRoutes(g).prefer(good));
+    put(node+52,0); put(edge+4,77);
+    assert(!CheckRoutes(g).usable());
+    put(edge+4,1); g[route]=128;
+    assert(!CheckRoutes(g).usable());
+    put(0,17); assert(!CheckRoutes(g).prefer(good)); // unknown version stays untouched
+
+    assert(ArrivalMap(L"valve/MAPS/C0A0E.BSP")==true);
+    assert(ArrivalMap(L"maps/c1a0.bsp")==false);
+    assert(!ArrivalMap(L"maps/graphs/c0a0e.nod"));
+    assert(!ArrivalMap(L"save/c0a0e.bsp"));
+    ArrivalClock clock;
+    assert(clock.DelayUs(100000,true)==0);
+    assert(clock.DelayUs(115000,true)==1667);
+    assert(clock.DelayUs(133000,true)==334);
+    assert(clock.DelayUs(175000,true)==0); // no catch-up
+    assert(clock.DelayUs(179000,false)==0 && !clock.due);
+    assert(clock.DelayUs(180000,true)==0);
+    assert(clock.DelayUs(10000,true)==0);
+}
+
 static void checkTramCache()
 {
     using namespace ghtram;
@@ -193,6 +254,7 @@ int main()
 {
     checkLiveSequence();
     checkTramCache();
+    checkArrivalRoutes();
     using ghcapture::Status;
     using ghsession::Phase;
     using ghsession::Architecture;

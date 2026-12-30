@@ -471,7 +471,7 @@ EXPORTS
     SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter
     SteamAPI_ISteamMatchmaking_CreateLobby
     SteamAPI_ISteamMatchmaking_DeleteLobbyData=steam_stub
-    SteamAPI_ISteamMatchmaking_GetFavoriteGame=steam_stub
+    SteamAPI_ISteamMatchmaking_GetFavoriteGame
     SteamAPI_ISteamMatchmaking_GetFavoriteGameCount
     SteamAPI_ISteamMatchmaking_GetLobbyByIndex
     SteamAPI_ISteamMatchmaking_GetLobbyChatEntry

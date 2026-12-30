@@ -84,6 +84,7 @@ static void checkUpload()
         context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
         for(int n=0;n<2;n++) {
             assert(scale.Draw(context,target,frame));
+            if (n==1) assert(SUCCEEDED(upload.Upload(context,target,frame)));
             D3D11_PRIMITIVE_TOPOLOGY topo{};
             context->IAGetPrimitiveTopology(&topo);
             assert(topo==D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
@@ -101,6 +102,94 @@ static void checkUpload()
     FreeLibrary(d3d);
     puts("D3D11 upload, bounds, orientation and aspect fit passed");
 }
+// Draw through the packaged GL implementation, including shader translation,
+// a filtered texture, modulation and premultiplied-alpha blending.
+static void checkSprite(HMODULE dll, PROC (WINAPI *get)(LPCSTR))
+{
+#define CORE(name, ...) auto name = (void(WINAPI*)(__VA_ARGS__))GetProcAddress(dll, #name); assert(name)
+#define EXT(result, name, ...) auto name = (result(WINAPI*)(__VA_ARGS__))get(#name); assert(name)
+    EXT(unsigned, glCreateShader, unsigned);
+    EXT(void, glShaderSource, unsigned,int,const char* const*,const int*);
+    EXT(void, glCompileShader, unsigned);
+    EXT(unsigned, glCreateProgram);
+    EXT(void, glAttachShader, unsigned,unsigned);
+    EXT(void, glLinkProgram, unsigned);
+    EXT(void, glUseProgram, unsigned);
+    EXT(void, glGetProgramiv, unsigned,unsigned,int*);
+    EXT(void, glDeleteShader, unsigned);
+    EXT(void, glDeleteProgram, unsigned);
+    CORE(glGenTextures, int,unsigned*);
+    CORE(glBindTexture, unsigned,unsigned);
+    CORE(glDeleteTextures, int,const unsigned*);
+    CORE(glTexImage2D, unsigned,int,int,int,int,int,unsigned,unsigned,const void*);
+    CORE(glTexParameteri, unsigned,unsigned,int);
+    CORE(glViewport, int,int,int,int);
+    CORE(glClearColor, float,float,float,float);
+    CORE(glClear, unsigned);
+    CORE(glEnable, unsigned);
+    CORE(glDisable, unsigned);
+    CORE(glBlendFunc, unsigned,unsigned);
+    CORE(glColor4f, float,float,float,float);
+    CORE(glBegin, unsigned);
+    CORE(glTexCoord2f, float,float);
+    CORE(glVertex2f, float,float);
+    CORE(glEnd);
+    CORE(glReadPixels, int,int,int,int,unsigned,unsigned,void*);
+#undef EXT
+#undef CORE
+    const auto program = glCreateProgram();
+    auto attach = [&](unsigned type, const char* body) {
+        const auto shader = glCreateShader(type);
+        glShaderSource(shader,1,&body,nullptr);
+        glCompileShader(shader);
+        glAttachShader(program,shader);
+        glDeleteShader(shader);
+    };
+    attach(0x8b31, "#version 110\nvarying vec2 uv; varying vec4 tint; void main(){"
+                   "gl_Position=gl_Vertex; uv=gl_MultiTexCoord0.xy; tint=gl_Color; }");
+    attach(0x8b30, "#version 110\nuniform sampler2D tex; varying vec2 uv; varying vec4 tint;"
+                   "void main(){ gl_FragColor=tint*texture2D(tex,uv); }");
+    glLinkProgram(program);
+    int linked = 0;
+    glGetProgramiv(program,0x8b82,&linked);
+    assert(linked);
+    glUseProgram(program);
+    const unsigned char data[] = {128,64,32,128, 64,32,96,128, 128,64,32,128, 64,32,96,128};
+    unsigned texture = 0;
+    glGenTextures(1,&texture);
+    glBindTexture(0xde1,texture);
+    for (auto wrap : {0x2802,0x2803}) glTexParameteri(0xde1,wrap,0x812f);
+    for (auto filter : {0x2800,0x2801}) glTexParameteri(0xde1,filter,0x2601);
+    glTexImage2D(0xde1,0,0x1908,2,2,0,0x1908,0x1401,data);
+    glViewport(0,0,48,32);
+    glClearColor(0,0,32.0f/255,0);
+    glClear(0x4000);
+    glEnable(0xbe2);
+    glBlendFunc(1,0x0303);
+    glColor4f(0.5f,1,1,1);
+    glBegin(7);
+    glTexCoord2f(0,0); glVertex2f(-1,-1);
+    glTexCoord2f(1,0); glVertex2f( 1,-1);
+    glTexCoord2f(1,1); glVertex2f( 1, 1);
+    glTexCoord2f(0,1); glVertex2f(-1, 1);
+    glEnd();
+    unsigned char pixel[4]{};
+    for (int x : {0,24,47}) {
+        glReadPixels(x,16,1,1,0x1908,0x1401,pixel);
+        // Pixel centers clamp at both ends. The center sample lies 25/48
+        // of the way across the two texels. Blue includes the destination.
+        const int expected[][4] = {{64,64,48,128},{47,47,81,128},{32,32,112,128}};
+        const auto& ref = expected[x==0 ? 0 : (x==24 ? 1 : 2)];
+        for (int c=0;c<4;++c) assert(abs(int(pixel[c])-ref[c])<=1);
+    }
+    glDisable(0xbe2);
+    glColor4f(1,1,1,1);
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(1,&texture);
+    puts("OpenGL filtered sprite, shader and premultiplied blend readback passed");
+}
+
 int main(int argc, char** argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--upload")) { checkUpload(); return 0; }
@@ -159,6 +248,7 @@ int main(int argc, char** argv)
         const auto color = (void(WINAPI*)(float,float,float,float))GetProcAddress(dll, "glClearColor");
         const auto clear = (void(WINAPI*)(unsigned))GetProcAddress(dll, "glClear");
         assert(color && clear);
+        checkSprite(dll,get);
         color(0,1,0,1);
         clear(0x4000);
         g_guestSessionLive = false;

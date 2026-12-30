@@ -38,22 +38,27 @@ struct Commands {
 class Router {
 public:
     Mode Current() const { return mode; }
-    uint32_t Capture() const { return carry | (mode == Mode::Gameplay ? 0 : MenuInputs); }
+    uint32_t Capture() const { return carry | (mode == Mode::Gameplay ? 0 : menuInputs); }
 
     void Resume(Mode next, const Sample& sample) {
         carry = previous = sample.Held();
+        menuInputs = MenuInputs;
         mode = next;
         sampled = true;
         directions.Reset();
         directions.Poll({0,0,0,true},{},0);
     }
 
-    Commands Poll(Mode next, const Sample& s, uint32_t now) {
+    Commands Poll(Mode next, const Sample& s, uint32_t now, bool profileDpad=false) {
+        // A game can use its normal directional bindings even in a keyboard
+        // binding dialog. Keep these out of both repeat and transition carry.
+        // A direction held at guide dismissal still needs a physical release.
+        menuInputs = profileDpad ? MenuInputs & ~uint32_t(Directions) : MenuInputs;
         const uint32_t held = s.Held();
         if (next != mode || !sampled) {
             // A fresh press that revealed an automatic menu can navigate it.
             // Anything already held belongs to the preceding context.
-            carry |= held & (sampled ? previous : held) & MenuInputs;
+            carry |= held & (sampled ? previous : held) & menuInputs;
             directions.Reset();
             directions.Poll({0,0,0,true},{},now);
         }
@@ -63,7 +68,7 @@ public:
         previous = held;
         Commands out{};
         if (mode == Mode::Gameplay) return out;
-        const uint16_t buttons = uint16_t(s.buttons & ~carry);
+        const uint16_t buttons = uint16_t(s.buttons & ~carry & menuInputs);
         const int16_t x = carry & LeftStick ? 0 : s.lx, y = carry & LeftStick ? 0 : s.ly;
         out.actions = directions.Poll({buttons,x,y,true},{},now);
         if (mode == Mode::Pointer) {
@@ -83,7 +88,7 @@ public:
     }
 private:
     Mode mode = Mode::Gameplay;
-    uint32_t carry{}, previous{};
+    uint32_t carry{}, previous{}, menuInputs{MenuInputs};
     bool sampled{};
     ghinput::MenuController directions;
 };

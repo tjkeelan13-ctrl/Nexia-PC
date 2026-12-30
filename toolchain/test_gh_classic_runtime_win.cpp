@@ -193,12 +193,93 @@ static void testGeometryDashPointer()
     lookX=lookY=0;
 }
 
+static void testGmodDpad()
+{
+    GhTitle gmod{4000,"builtin-gmod"};
+    launch(gmod); tick();
+    // A direction bound inside Source sends one key-down until release,
+    // including a held action that opens and closes its own cursor menu.
+    for (const auto [direction,key] : std::vector<std::pair<WORD,unsigned>>{
+            {XINPUT_GAMEPAD_DPAD_UP,VK_UP}, {XINPUT_GAMEPAD_DPAD_DOWN,VK_DOWN},
+            {XINPUT_GAMEPAD_DPAD_LEFT,VK_LEFT}, {XINPUT_GAMEPAD_DPAD_RIGHT,VK_RIGHT}}) {
+        events.clear();
+        tick(direction); tick(direction);
+        assert(!g_inputMenuFocus.active && g_vkDown[key]);
+        g_guestCursorReported=true; g_guestCursorNull=false;
+        tick(direction); tick(direction);
+        assert(g_inputMenuFocus.visible && !g_inputMenuFocus.active && g_kmPadPointer && g_vkDown[key]);
+        tick(direction|XINPUT_GAMEPAD_A); assert(mouse==1 && !g_vkDown[VK_RETURN] && g_vkDown[key]);
+        tick(direction); assert(!mouse);
+        tick(direction|XINPUT_GAMEPAD_RIGHT_THUMB); tick(direction);
+        assert(g_inputMenuFocus.active && !g_kmPadPointer && g_vkDown[key]);
+        g_guestCursorNull=true;
+        tick(direction); tick(direction);
+        assert(!g_inputMenuFocus.active && g_vkDown[key]);
+        tick();
+        assert(events.size()==2 && events[0].vk==key && events[0].msg==WM_KEYDOWN &&
+               events[1].vk==key && events[1].msg==WM_KEYUP);
+    }
+    // The profile editor can map letters, a single wheel tick and an
+    // unbound native control. Exercise all three in the visible menu.
+    strcpy_s(g_ghProf.id,"custom-gmod");
+    g_ghProf.bind[GH_SRC_DU]={GH_TGT_KEY,'P'};
+    g_ghProf.bind[GH_SRC_DD]={GH_TGT_WHEEL_DOWN,0};
+    g_ghProf.bind[GH_SRC_DL]={};
+    g_ghProf.bind[GH_SRC_DR]={GH_TGT_KEY,'Q'};
+    GhPublishInputMask();
+    assert((GhInputNavigationCapture() & ghguestmenu::Directions)==
+           (XINPUT_GAMEPAD_DPAD_UP|XINPUT_GAMEPAD_DPAD_DOWN|XINPUT_GAMEPAD_DPAD_RIGHT));
+    // Reproduce Source's +menu feedback. Its cursor appears immediately
+    // after key-down and disappears on key-up. A premature release in
+    // response to that cursor used to flash the menu for a single poll.
+    events.clear(); rawDown.clear();
+    g_padState.wButtons=XINPUT_GAMEPAD_DPAD_RIGHT;
+    for (int i=0;i<300;++i) {
+        g_guestCursorNull=!g_vkDown['Q'];
+        GhInputApplyAt(1000+16*i);
+        assert(g_vkDown['Q'] && !g_vkDown[VK_RIGHT] && g_kmPadPointer);
+        assert(events.size()==1 && events[0].msg==WM_KEYDOWN && events[0].vk=='Q');
+    }
+    g_padState.wButtons=0;
+    GhInputApplyAt(5800);
+    assert(!g_vkDown['Q'] && events.size()==2 && events[1].msg==WM_KEYUP && events[1].vk=='Q');
+    assert(rawDown==std::vector<unsigned>{'Q'});
+    g_guestCursorNull=true; tick();
+    g_guestCursorNull=false; tick();
+    tick(XINPUT_GAMEPAD_DPAD_UP);
+    assert(g_vkDown['P'] && !g_vkDown[VK_UP]);
+    XINPUT_GAMEPAD xi=g_padState; xi.wButtons |= XINPUT_GAMEPAD_DPAD_LEFT;
+    GhInputMaskXInput(&xi);
+    assert(xi.wButtons==XINPUT_GAMEPAD_DPAD_LEFT);
+    GhWgiPadReading wgi{}; wgi.Buttons=0x40|0x100; GhInputMaskWgi(&wgi);
+    assert(wgi.Buttons==0x100);
+    tick(); wheel=0;
+    tick(XINPUT_GAMEPAD_DPAD_DOWN); tick(XINPUT_GAMEPAD_DPAD_DOWN);
+    g_guestCursorNull=true; tick(XINPUT_GAMEPAD_DPAD_DOWN);
+    g_guestCursorNull=false; tick(XINPUT_GAMEPAD_DPAD_DOWN);
+    assert(wheel==-120 && !g_vkDown[VK_DOWN]); tick();
+    g_guestCursorNull=true; tick(); g_guestCursorNull=false; tick();
+    assert(g_inputMenuFocus.active);
+    tick(XINPUT_GAMEPAD_RIGHT_THUMB); tick();
+    tick(XINPUT_GAMEPAD_DPAD_UP|XINPUT_GAMEPAD_A);
+    assert(mouse==1 && g_kmPadPointer && g_vkDown['P'] && !g_vkDown[VK_UP]);
+    g_padConnected=false; tick(); assert(!mouse && !g_vkDown['P']);
+    g_padConnected=true; tick(XINPUT_GAMEPAD_DPAD_UP); assert(!g_vkDown['P']);
+    tick();
+    GhSetGuestMenuMode(ghguestmenu::Mode::Focus); tick();
+    tick(XINPUT_GAMEPAD_DPAD_UP); assert(g_vkDown[VK_UP] && !g_vkDown['P']);
+    tick(); wheel=lookX=lookY=0;
+    events.clear(); rawDown.clear();
+    std::puts("GMod D-pad holds, custom actions, automatic and explicit menu routing passed");
+}
+
 int wmain(int argc,wchar_t** argv)
 {
     if (argc!=2 || !std::filesystem::create_directory(argv[1])) return 2;
     std::filesystem::current_path(argv[1]);
     testGameplayCamera();
     testGeometryDashPointer();
+    testGmodDpad();
     GhTitle hl{70,"builtin-goldsrc"}, gmod{4000,"builtin-gmod"}, hl2{220,"builtin-wasd-vgui"};
     EnsureRealDir(L"valve");
     assert(ghrepo::WriteFileAtomic(L"valve\\config.cfg","unbindall\nbind W +forward\nbind D +moveright\nbind SPACE +moveleft\nbind J +jump\n"));
@@ -242,7 +323,7 @@ int wmain(int argc,wchar_t** argv)
     tick(XINPUT_GAMEPAD_A,255); assert(mouse==1 && g_vkDown[VK_SPACE]); tick();
     assert(!mouse && !g_vkDown[VK_SPACE]);
     tick(XINPUT_GAMEPAD_DPAD_DOWN); tick(); tick(XINPUT_GAMEPAD_A);
-    assert(!mouse && g_vkDown[VK_RETURN]); tick();
+    assert(mouse==1 && !g_vkDown[VK_RETURN]); tick();
     launch(gmod); tick(); tick(XINPUT_GAMEPAD_A); assert(mouse==1);
     g_guestCursorReported=true;
     tick(XINPUT_GAMEPAD_A); assert(!mouse && !g_vkDown[VK_RETURN] && !g_kmPadPointer);
@@ -256,7 +337,8 @@ int wmain(int argc,wchar_t** argv)
     tick(); assert(!g_vkDown[VK_RIGHT]);
     tick(XINPUT_GAMEPAD_RIGHT_THUMB); assert(!g_vkDown[VK_CONTROL] && g_kmPadPointer);
     tick(); tick(XINPUT_GAMEPAD_A); assert(mouse==1 && !g_vkDown[VK_RETURN] && !wrapMenuX);
-    tick(XINPUT_GAMEPAD_DPAD_LEFT); assert(!mouse && !g_kmPadPointer && g_vkDown[VK_LEFT]);
+    tick(XINPUT_GAMEPAD_DPAD_LEFT); assert(!mouse && g_kmPadPointer && g_vkDown[VK_LEFT]);
+    tick(); tick(XINPUT_GAMEPAD_RIGHT_THUMB); assert(!g_kmPadPointer && g_inputMenuFocus.active);
     tick(); g_guestCursorNull=true; tick(); assert(!g_inputMenuFocus.active);
     // Movement and camera sweeps in opposite directions must stay independent.
     lookX=0;

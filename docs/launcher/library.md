@@ -13,6 +13,10 @@ Press **Y** on Home to see pinned shortcuts. Press **Y** again to edit up to 25 
 
 **Play** opens the game's own menu on the Steam public x64 branch. It preserves the selected Workshop loadout. If you see **Verify public**, finish the one-time check with Steam signed in. It requests current public manifests and reuses matching files.
 
+In the recommended controller layout, a D-pad key stays down while you hold its direction, including when the game shows a cursor. You can still use the left stick and **A** for menu navigation. Press the right stick to switch between selection and pointer controls while a menu is visible. Explicit Focus and Pointer modes still reserve the D-pad for navigation.
+
+An installation already verified on 0.1.2.111 can use **Play** directly. Updates preserve an existing nonempty `garrysmod/cfg/config.cfg` up to 256 KiB. A previous reset may require rebinding once. Quit normally so the game has a chance to save the changes.
+
 ## Geometry Dash
 
 Use the **left stick** to move the cursor over the button you want. Press and release **A** to click or keep it held to drag. **X** sends Space for jumping and **B** sends Escape. The pointer can redraw between frames even if the game takes longer to respond. If you previously saved a different layout, select the game's recommended profile.

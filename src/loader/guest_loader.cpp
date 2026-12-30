@@ -73,6 +73,7 @@
 #ifdef GH_LAUNCHER
 #include "gh_hl_campaign.h"
 static std::wstring g_tramGraphDir;
+static std::atomic<bool> g_tramArrival{};
 #endif
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
 #include "gh_gameplay.h"
@@ -1508,6 +1509,15 @@ static std::wstring GhResolveGuestFilePath(const wchar_t* name)
     return MapToReal(redirected.empty() ? name : redirected.c_str());
 }
 
+#ifdef GH_LAUNCHER
+// Track the actual loaded map even if sharing is disabled. A failed search,
+// graph probe or save-file lookup must never switch the display cadence.
+static void GhTramMapRead(std::wstring_view path, HANDLE handle, DWORD disp, DWORD acc) {
+    if (g_tramGraphDir.empty() || handle==INVALID_HANDLE_VALUE || disp!=OPEN_EXISTING ||
+        !(acc & (GENERIC_READ | FILE_READ_DATA))) return;
+    if (auto arrival=ghtram::ArrivalMap(path)) g_tramArrival.store(*arrival,std::memory_order_relaxed);
+}
+#endif
 static HANDLE WINAPI Bed_CreateFileW(LPCWSTR name, DWORD acc, DWORD share, LPSECURITY_ATTRIBUTES sa,
                                      DWORD disp, DWORD flags, HANDLE tmpl){
     std::wstring pipe;
@@ -1520,6 +1530,9 @@ static HANDLE WINAPI Bed_CreateFileW(LPCWSTR name, DWORD acc, DWORD share, LPSEC
     }
     if (disp==CREATE_ALWAYS||disp==CREATE_NEW||disp==OPEN_ALWAYS) EnsureParentOf(real);
     HANDLE h = CreateFileW(real.c_str(), acc, share, sa, disp, flags, tmpl);
+#ifdef GH_LAUNCHER
+    GhTramMapRead(real,h,disp,acc);
+#endif
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
     if (g_liveSequence.Enabled() && disp == OPEN_EXISTING && (acc & (GENERIC_READ | FILE_READ_DATA))) {
         const DWORD error = GetLastError();
@@ -1568,6 +1581,9 @@ static HANDLE WINAPI Bed_CreateFile2(LPCWSTR name, DWORD acc, DWORD share, DWORD
     }
     if (disp==CREATE_ALWAYS||disp==CREATE_NEW||disp==OPEN_ALWAYS) EnsureParentOf(real);
     HANDLE h = CreateFile2(real.c_str(), acc, share, disp, params);
+#ifdef GH_LAUNCHER
+    GhTramMapRead(real,h,disp,acc);
+#endif
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
     if (g_liveSequence.Enabled() && disp == OPEN_EXISTING && (acc & (GENERIC_READ | FILE_READ_DATA))) {
         const DWORD error = GetLastError();
@@ -7719,7 +7735,7 @@ static bool GhConvertGuestRT(ID3D11Resource* dst)
 }
 
 #ifdef GH_PACKAGED_STEAM_LIBRARY
-#include "gl/presentation/rgba_scale.h"
+#include "gl/presentation/rgba_upload.h"
 static HRESULT GfxPresent(UINT sync, const nexiagl::Frame* glFrame = nullptr)
 #else
 static HRESULT GfxPresent(UINT sync)
@@ -7738,6 +7754,20 @@ static HRESULT GfxPresent(UINT sync)
     if (!g_gfx.ready) return DXGI_ERROR_DEVICE_REMOVED;
 #ifdef GH_LAUNCHER
     if (!g_guestSessionLive) return dropped;
+    // Pace only the tram arrival and never sleep inside a swap or D3D lock.
+    static thread_local ghtram::ArrivalClock arrivalClock;
+    if (g_tramArrival.load(std::memory_order_relaxed)) {
+        using namespace std::chrono;
+        const auto us=duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+        const auto pause=arrivalClock.DelayUs(us,true);
+        if (pause) {
+            std::this_thread::sleep_for(microseconds(pause));
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            g_liveSequence.Note(ghsequence::ArrivalPacing);
+#endif
+            if (!g_guestSessionLive) return dropped;
+        }
+    } else arrivalClock.due=0;
 #endif
     // #291. Held for the whole of the dance -- release, Present, re-acquire --
     // so the keepalive presenter on the UI thread cannot be inside it too.
@@ -7931,15 +7961,17 @@ static HRESULT GfxPresent(UINT sync)
         if (glFrame) {
             static nexiagl::Uploader uploader;
             if (!g_guestSessionLive || g_gfx.guest12) return E_ABORT;
-            static nexiagl::GpuScale scaler;
-            const bool scaled = scaler.Draw(g_gfx.d11ctx.get(),g_gfx.guestRT.get(),*glFrame);
-            if (!scaled) {
-                const HRESULT result = uploader.Upload(g_gfx.d11ctx.get(), g_gfx.guestRT.get(), *glFrame);
-                if (FAILED(result)) return result;
-            }
+            // The black-screen report came from the deferred scale path.
+            // Restore the direct RGBA transfer that displayed the earlier GL menu.
+            const HRESULT result = uploader.Upload(g_gfx.d11ctx.get(), g_gfx.guestRT.get(), *glFrame);
+            if (FAILED(result)) return result;
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-            g_gameSignals.glMode.store((glFrame->width & 4095u) | (scaled ? 0x1000u : 0x2000u),
-                                        std::memory_order_relaxed);
+            if (g_gameSignals.enabled.load(std::memory_order_relaxed)) {
+                const auto prior = g_gameSignals.glMode.load(std::memory_order_relaxed);
+                const bool lit = nexiagl::HasLitSample(glFrame->data,glFrame->width,glFrame->height,glFrame->stride);
+                g_gameSignals.glMode.store((glFrame->width & 4095u) | 0x2000u |
+                    (lit ? 0xc000u : (prior & 0x4000u)),std::memory_order_relaxed);
+            }
 #endif
         }
 #endif
@@ -38229,6 +38261,7 @@ static GhWgiNavReadFn g_realWgiNavRead = nullptr;
 static void GhInputMaskXInput(XINPUT_GAMEPAD* g);
 static void GhInputMaskWgi(GhWgiPadReading* out, bool includeMenu);
 static uint32_t GhGuestMenuCapture();
+static uint32_t GhInputNavigationCapture();
 #include "gh_wgi_menu_capture.h"
 static_assert(uint16_t(ghinput::NavXi::Menu) == XINPUT_GAMEPAD_START &&
               uint16_t(ghinput::NavXi::View) == XINPUT_GAMEPAD_BACK &&
@@ -38740,7 +38773,7 @@ static HRESULT STDMETHODCALLTYPE Hook_WgiNavRead(void* self, GhWgiNavReading* ou
         memset(out, 0, sizeof(*out));
         out->Timestamp = ts;
     } else if (!g_wgiHostPoll) {
-        const uint32_t captured = GhGuestMenuCapture();
+        const uint32_t captured = GhInputNavigationCapture();
         if (captured && GhWgiMenuOwner::IsReading(g_wgiMenuOwner.navigation, self))
             ghinput::FilterNavigationReading<WGI::RequiredUINavigationButtons, WGI::OptionalUINavigationButtons>(
                 captured, out->RequiredButtons, out->OptionalButtons);
@@ -54459,6 +54492,27 @@ static void GhPrepareTramGraph() {
     EnsureRealDir(dir);
     const auto attr = GetFileAttributesW(dir.c_str());
     if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return;
+    // Check the game-generated graph from an earlier launch. Read the
+    // installed graph before enabling the file redirect. Only seed a private
+    // replacement if it actually supplies better human-sized routes.
+    constexpr unsigned bound=1u<<20;
+    const auto path=dir+L"\\c0a0e.nod";
+    if (ghrepo::ReadFileAll(path,bytes,bound)) {
+        const auto cached=ghtram::CheckRoutes(bytes);
+        if (cached.recognized) {
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            g_liveSequence.Note(cached.usable() ? ghsequence::HumanRoutes : ghsequence::RouteFailure);
+#endif
+            if (ghrepo::ReadFileAll(g_guestDir+L"valve\\maps\\graphs\\c0a0e.nod",bytes,bound) &&
+                cached.prefer(ghtram::CheckRoutes(bytes))) {
+                if (ghrepo::WriteFileAtomic(path,std::string(reinterpret_cast<const char*>(bytes.data()),bytes.size()))) {
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+                    g_liveSequence.Note(ghsequence::RestoredRoutes);
+#endif
+                }
+            }
+        }
+    }
     g_tramGraphDir = dir + L"\\";
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
     g_liveSequence.Note(ghsequence::ArrivalCache);
@@ -55384,6 +55438,7 @@ static void RunGuest()
         g_useInstallCwd = writable && g_title && g_title->installCwd &&
                           g_title->steamAppId == GhTitleAppFor(gp);
 #ifdef GH_LAUNCHER
+        g_tramArrival.store(false);
         g_tramGraphDir.clear();
         if (g_useInstallCwd && g_title->steamAppId == 70 && !g_customRun && !g_modOvl.on() &&
             !_wcsicmp(fname.c_str(),L"hl.exe"))
@@ -55877,6 +55932,7 @@ static void ResetGuestForRelaunch()
     g_afterIntroOnce = false;
     g_playChoiceOnce.clear();
     g_guestIdlePump.store(false, std::memory_order_relaxed);
+    g_tramArrival.store(false);
     g_tramGraphDir.clear();
     if (g_useInstallCwd) {
         SetCurrentDirectoryW(kLocalState);

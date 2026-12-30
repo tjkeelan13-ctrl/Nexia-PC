@@ -5485,6 +5485,35 @@ static void LuiSendLatestCrash() noexcept
     } catch (...) {}
 }
 
+// The Play gate holds this module for the process lifetime. Bind once, only
+// for the packaged bridge. The sampler reads its atomic summary without
+// loading a DLL or entering a game, an account provider or a Steam API.
+static unsigned (*g_luiDirectoryProgress)(){};
+static void (*g_luiDirectoryObserve)(int){};
+#ifdef GH_PACKAGED_STEAM_LIBRARY
+static void LuiBindDirectoryObserver(HMODULE mod) noexcept
+{
+    try {
+        const auto packaged = LuiPackagedSteamDir();
+        if (!mod || packaged.empty()) return;
+        std::vector<wchar_t> path(32768);
+        const auto n = GetModuleFileNameW(mod, path.data(), static_cast<DWORD>(path.size()));
+        if (!n || n >= path.size() ||
+            _wcsicmp(ghsteamlib::RuntimePathKey(path.data()).c_str(),
+                     ghsteamlib::RuntimePathKey(packaged + L"steam_api64.dll").c_str())) return;
+        const auto read = reinterpret_cast<unsigned(*)()>(GetProcAddress(mod,"GhSteamDirectoryProgress"));
+        const auto begin = reinterpret_cast<void(*)(int)>(GetProcAddress(mod,"GhSteamDirectoryObserve"));
+        if (read && begin) {
+            g_luiDirectoryProgress = read;
+            g_luiDirectoryObserve = begin;
+        }
+    } catch (...) {} // Diagnostics are optional.
+}
+#endif
+static unsigned GhGmodMultiplayerProgress() noexcept {
+    return g_luiDirectoryProgress ? g_luiDirectoryProgress() & 0x1fffu : 0;
+}
+
 #include "gh_gameplay_io.h"
 
 static bool LuiSaveCrashConsent(bool enable) noexcept
@@ -6597,6 +6626,9 @@ static bool LuiSteamBeforePlay(const std::wstring& guest, bool steamRestarted)
         PatchModuleForGuest(mod, "steam_api64.dll");
         GhResolveOverlayExports(mod);
         activeModule = mod;
+#if defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT) && defined(GH_PACKAGED_STEAM_LIBRARY)
+        if (!runtime.shim.empty()) LuiBindDirectoryObserver(activeModule);
+#endif
         return runtime.shim.empty() || LuiSteamGameSignIn(activeModule, guest, required, steamRestarted);
     }
 }
@@ -7064,6 +7096,8 @@ static ghsequence::Evidence g_sequenceEvidence{};
 static void LuiStartSequenceObservation(uint32_t app, uint64_t start)
 {
     g_liveSequence.Begin(app == 70);
+    if (g_luiDirectoryObserve)
+        g_luiDirectoryObserve(app == 4000 && !g_customRun && LuiCrashCollectionAllowed(g_luiCrashConsent.load()));
     g_sequenceLaunchTime = start;
     g_ovlSequenceRequest.reset();
     g_ovlSequenceState = ghsequence::SendState::Ready;

@@ -97,12 +97,14 @@ static ghguestmenu::Router g_guestMenuRouter;
 static ghcontrols::Chords g_autoMenuButtons;
 static std::atomic<ghguestmenu::Mode> g_guestMenuChoice{ghguestmenu::Mode::Gameplay};
 static std::atomic<uint32_t> g_guestMenuCaptureMask{};
+static std::atomic<uint32_t> g_guestNavigationMask{};
 static ghcontrols::StickPointer g_guestMenuPointer;
 // Some guests hide the OS cursor as soon as they see a connected controller.
 // Publish pointer ownership together with the mapping, never the mutable profile.
 static std::atomic<bool> g_gamePointer{};
 static ghguestmenu::Mode GhGetGuestMenuMode() { return g_guestMenuChoice.load(); }
 static uint32_t GhGuestMenuCapture() { return g_guestMenuCaptureMask.load(); }
+static uint32_t GhInputNavigationCapture() { return g_guestNavigationMask.load(); }
 static bool GhInputGamePointer() { return g_gamePointer.load(); }
 static bool GhGuestForcedPointer() {
     return GhInputGamePointer() || GhGetGuestMenuMode() == ghguestmenu::Mode::Pointer;
@@ -817,6 +819,15 @@ static void GhStripCaptured(XINPUT_GAMEPAD& g, uint32_t mask)
     if (mask & ghguestmenu::RightTrigger) g.bRightTrigger = 0;
 }
 
+// Source can start capturing a bind or open a held-action menu on the
+// direction's key-down. Keep that key in the profile through cursor changes.
+// Explicit Focus / Pointer selections in the guide retain the full D-pad.
+static bool GhProfileDpad(ghguestmenu::Mode choice)
+{
+    return choice == ghguestmenu::Mode::Gameplay && g_kmRemapOn &&
+           g_classicTitleActive && g_title && g_title->steamAppId == 4000;
+}
+
 static void GhInputApplyAt(uint64_t sampleMs)
 {
     if (!g_guestInputReady.load()) return;
@@ -889,19 +900,25 @@ static void GhInputApplyAt(uint64_t sampleMs)
     const bool wasVisible = g_inputMenuFocus.visible;
     const auto blocked = g_inputMenuFocus.blockedButtons;
     const bool reported = g_guestCursorReported.load();
-    // Older Half-Life and GMod builds use D-pad to opt into their initial
-    // menu before the first ShowCursor/SetCursor. Other presets wait for a
-    // real visibility signal, leaving gameplay D-pad actions intact.
-    const bool classicStartup = g_classicTitleActive &&
-        (!strcmp(g_ghProf.id,"builtin-goldsrc") || !strcmp(g_ghProf.id,"builtin-gmod"));
+    // Only Half-Life needs a D-pad press to enter its initial menu before
+    // ShowCursor/SetCursor. In GMod that used to latch menu mode in play.
+    const bool classicStartup = g_classicTitleActive && !strcmp(g_ghProf.id,"builtin-goldsrc");
+    const bool profileDpad = GhProfileDpad(choice);
+    constexpr uint16_t dpadSources = ghcontrols::Bit(GH_SRC_DU) | ghcontrols::Bit(GH_SRC_DD) |
+                                      ghcontrols::Bit(GH_SRC_DL) | ghcontrols::Bit(GH_SRC_DR);
+    const uint16_t retained = profileDpad ? dpadSources : 0;
+    // A held bind such as +menu can reveal a mouse-driven spawn menu.
+    // Keep mouse look and click available when that cursor first appears.
+    const bool pointerOnOpen = (raw.single & ~raw.newSingle & retained) &&
+                               g_ghProf.bind[GH_SRC_RS].kind == GH_TGT_MOUSE;
     g_inputMenuFocus.Update(g_kmRemapOn && choice == ghguestmenu::Mode::Gameplay &&
                             g_ghProf.menuNavigation && menuVisible && (reported || classicStartup),reported,
-                            raw.single,raw.newSingle);
+                            raw.single & ~retained,raw.newSingle & ~retained,pointerOnOpen);
     const auto mode = g_inputMenuFocus.active ? ghguestmenu::Mode::Focus : choice;
     const bool changedMode = mode != g_guestMenuRouter.Current();
-    const auto command = g_guestMenuRouter.Poll(mode,GhGuestMenuSample(g),DWORD(now));
+    const auto command = g_guestMenuRouter.Poll(mode,GhGuestMenuSample(g),DWORD(now),profileDpad);
     if (changedMode) {
-        g_inputChords.Reset();
+        g_inputChords.Transfer(retained,physicalSources());
         for (auto& stick : g_gameMovement) stick={};
         for (auto& pointer : g_inputPointer) pointer.Reset();
         g_guestMenuPointer.Reset();
@@ -1094,6 +1111,10 @@ static void GhPublishInputMask(uint16_t combos)
     if (g_inputMenuFocus.visible || (g_inputMenuFocus.blockedButtons & ghcontrols::Bit(GH_SRC_R3)))
         capture |= XINPUT_GAMEPAD_RIGHT_THUMB;
     g_guestMenuCaptureMask.store(capture);
+    // The same D-pad can surface as a third, semantic navigation reading
+    // alongside XInput and Gamepad. Filter only the selected pad's bindings.
+    g_guestNavigationMask.store(capture | (GhProfileDpad(GhGetGuestMenuMode()) ?
+        s.buttons & ghguestmenu::Directions : 0));
     const bool mappedPointer = g_kmRemapOn && g_guestMenuRouter.Current()==ghguestmenu::Mode::Gameplay &&
         (g_ghProf.bind[GH_SRC_LS].kind==GH_TGT_MOUSE || g_ghProf.bind[GH_SRC_RS].kind==GH_TGT_MOUSE);
     const bool cursorOwned = GhGetGuestMenuMode()==ghguestmenu::Mode::Pointer || mappedPointer;

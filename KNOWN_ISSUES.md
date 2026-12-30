@@ -24,6 +24,8 @@ beyond the title screen, so gameplay and frame rate remain untested.
 
 ### Garry’s Mod menu labels and idle controller
 
+**Controller and multiplayer follow-up.** A D-pad bind could send key-up as soon as an action made the cursor visible. The automatic input mode now retains the bind until release. Test a held menu and a new binding after a public update. Older Steam client calls now forward directory requests, frame processing and favorite entries. Check the Internet list, refresh and a normal join separately. A list request alone says nothing about which servers are visible in the menu.
+
 The Series X photos show the background and unexpanded branch and version labels with the main buttons missing. Play now goes directly to the public x64 title screen. Verify against Steam once after updating. The local menu bridge supplies missing browser callbacks for the supported Chromium version. It defers to a working native handler. Check that menu buttons and text populate and that a map can start. Frame delivery alone cannot establish that the menu works.
 
 The idle freeze is a separate player report. The opted-in main window can wake after an input-free interval and controller polling can release a stale reading. On a Series X, leave the pad untouched on a moving map, resume movement, then separately power-cycle the controller. Confirm world animation continues, aim resumes and Menu + View still opens the guide.
@@ -191,6 +193,8 @@ The player reported uneven camera motion when strafing and turning in some games
 
 ## HL-002 — Crash on opening keyboard settings
 
+**Black screen on 0.1.2.111.** Successful presents can include an entirely dark frame. The controller cursor is drawn independently. The active display path now sends the expanded RGBA surface directly to the render target. Check the first menu, a click and sustained gameplay separately. A small sample of the source image can miss isolated bright pixels.
+
 **0.1.2.109 reached the notice on Series X.** Startup succeeded in this test. The user reported severe lag and a missing usable cursor. The new controller profile and smaller software drawable need console testing. Check that the cursor lines up at all four edges, that a deliberate click works, and that level input remains responsive. Pointer-only redraws do not count toward game FPS.
 
 **0.1.2.100 retest, still open.** A submitted report narrows the native x86 stop to an assertion after a frame, exit code 3. The report contains no assertion expression or menu identity. A synthetic test reproduced missing key names when the platform exposes the API but returns an empty result. The new fallback handles those calls. Its connection to the assertion is unverified. A repeat assertion in a recognized component can identify its group in the existing private report.
@@ -269,6 +273,8 @@ Private 0.1.2.18 and 0.1.2.21 reports recorded native x86 exit code 3 after a fr
 The player reported that in-game Quit could either crash Half-Life or leave it frozen until Nexia was reset. The 0.1.2.28 reports recorded a post-frame access violation and a separate exit code 3. The triggering actions and whether Nexia completed teardown are unknown. Verify a return to the original game selection from the in-game Quit button separately from a quit initiated from the Nexia guide.
 
 ### HL-006 — Guard or door stalls at tram arrival
+
+**Arrival retest.** The game reached the final station on 0.1.2.111 and opened a private graph for writing. Subsequent frame delivery does not establish that the guard reached the door. For recognized graphs, the launcher checks land routes for human-sized NPCs and prefers fully connected installed data when it improves the private copy. It also limits frame bursts on the last tram map. Use a save before the transition to test the whole script. The change does not force a door, move the guard or rewrite a save.
 
 **Open. Campaign progression blocked, player movement and camera still responsive.** A prior upstream run crossed two opening map transitions. Its notes end before confirming that the guard opens the door. Valve's published game code uses map-specific navigation graphs and coordinates scripted movement and animation before firing a sequence's targets. Those are investigation targets. The reports received so far do not identify the exact entity or trigger in the retail map. [Original x86 run](docs/writeups/x86-native.md) · [Valve navigation code](https://github.com/ValveSoftware/halflife/blob/b1b5cf5892918535619b2937bb927e46cb097ba1/dlls/nodes.cpp) · [Valve scripted sequence code](https://github.com/ValveSoftware/halflife/blob/b1b5cf5892918535619b2937bb927e46cb097ba1/dlls/scripted.cpp)
 

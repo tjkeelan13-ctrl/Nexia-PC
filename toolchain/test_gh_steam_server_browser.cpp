@@ -274,22 +274,45 @@ int wmain(int argc, wchar_t** argv)
     const auto directory = symbol<Access>(dll,"SteamAPI_ISteamClient_GetISteamMatchmakingServers");
     const auto generic = symbol<Access>(dll,"SteamAPI_ISteamClient_GetISteamGenericInterface");
     const auto flat = exports(dll);
+    const auto observe = symbol<void(*)(int)>(dll,"GhSteamDirectoryObserve");
+    const auto progress = symbol<unsigned(*)()>(dll,"GhSteamDirectoryProgress");
     void* proxy = symbol<void* (*)()>(dll,"SteamAPI_SteamMatchmakingServers_v002")();
     check(proxy && user(1,version)==proxy && create(version)==proxy, "canonical offline directory");
-    for (const char* name : {"SteamClient017","SteamClient020","SteamClient021"}) {
+    for (const char* name : {"SteamClient013","SteamClient014","SteamClient015","SteamClient016",
+                              "SteamClient017","SteamClient020","SteamClient021"}) {
         void* client = create(name);
         check(client!=nullptr,"legacy client facade");
-        const auto slot = reinterpret_cast<Access>((*static_cast<void***>(client))[11]);
+        auto table = *static_cast<void***>(client);
+        if (std::strcmp(name, "SteamClient017") <= 0)
+            reinterpret_cast<void(*)(void*)>(table[19])(client); // no pump before sign-in
+        const auto slot = reinterpret_cast<Access>(table[11]);
+        check(reinterpret_cast<Access>(table[12])(client,1,1,version)==proxy, "generic native directory");
+        check(!reinterpret_cast<Access>(table[10])(client,1,1,"SteamMatchMaking009") &&
+              !reinterpret_cast<Access>(table[16])(client,1,1,"SteamNetworking006"), "offline client methods");
         check(slot && slot(client,1,1,version)==proxy && directory(client,1,1,version)==proxy &&
               generic(client,1,1,version)==proxy, "slot 11 and flat client accessors agree");
         for (const char* invalid : {static_cast<const char*>(nullptr),"","SteamMatchMakingServers099"})
             check(!slot(client,1,1,invalid) && !directory(client,1,1,invalid),"unsupported directory version");
     }
+    using GetFavorite = bool(*)(void*, int, uint32_t*, uint32_t*, uint16_t*, uint16_t*, uint32_t*, uint32_t*);
+    check(!symbol<int(*)(void*)>(dll,"SteamAPI_ISteamMatchmaking_GetFavoriteGameCount")(nullptr) &&
+          !symbol<GetFavorite>(dll,"SteamAPI_ISteamMatchmaking_GetFavoriteGame")(
+              nullptr,0,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr), "no offline favorite records");
     verifyOffline(**static_cast<const Methods* const*>(proxy),proxy);
     verifyOffline(flat,proxy);
     verifyOffline(flat,nullptr);
+    check(progress()==0,"diagnostics disabled by default");
+    observe(1);
+    verifyOffline(**static_cast<const Methods* const*>(proxy),proxy);
+    check((progress() & (1|2|4|16|64))==(1|2|4|16|64) && !(progress() & (8|32|128|256)), "offline list observations");
+    observe(1);
+    check(!progress(),"reset at session start");
     verifyForwarding(flat);
+    check(progress()==(1|2|4|32|128|256|512),"only list activity and results below 100 rows");
     verifyDirectSockets(dll);
+    check((progress() & (2048|4096))==(2048|4096),"IP connection attempt and handle");
+    observe(0);
+    check(!progress(),"observation disabled");
     FreeLibrary(dll);
     std::puts("PASS x64 Steam directory exports, legacy native accessors, offline defaults, opaque requests, callbacks and IP listen/connect dispatch");
 }

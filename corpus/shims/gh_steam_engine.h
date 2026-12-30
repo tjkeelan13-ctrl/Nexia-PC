@@ -167,6 +167,7 @@ enum {
     GH_SC_GetISteamMatchmakingServers = 11,
     GH_SC_GetISteamGenericInterface  = 12,   // modern networking routes through this
     GH_SC_GetISteamApps              = 15,
+    GH_SC_GetISteamNetworking        = 16,   // legacy peer networking, separate from sockets
 };
 
 // Call ISteamClient021::GetISteamXXX(user, pipe, version) at the given slot.

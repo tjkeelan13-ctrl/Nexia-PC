@@ -2,6 +2,7 @@
 // Call with the immediate context serialized by the host; keep one uploader per presenter.
 #pragma once
 #include <d3d11.h>
+#include "rgba_rows.h"
 #include <stdint.h>
 #include <string.h>
 #include "../provider/nexia_gl_drawable.h"
@@ -13,7 +14,7 @@ struct Frame {
     uint32_t width, height, stride;
     NexiaGlRowOrigin origin;
 };
-constexpr unsigned maxEdge = 4096;
+
 
 class Uploader {
     unsigned char* scratch = nullptr;
@@ -61,31 +62,10 @@ public:
                 capacity = needed;
             }
 
-            // Integer aspect fit. The odd spare pixel goes on the bottom/right.
-            UINT w = desc.Width, h = desc.Height;
-            if (uint64_t(w) * f.height > uint64_t(h) * f.width)
-                w = h * f.width / f.height;
-            else
-                h = w * f.height / f.width;
-            if (!w) w = 1;
-            if (!h) h = 1;
-            const UINT x0 = (desc.Width - w) / 2, y0 = (desc.Height - h) / 2;
-            // Only rows/columns outside the viewport are letterbox bars.
-            uint16_t sourceX[maxEdge];
-            if (w != f.width)
-                for (UINT x = 0; x < w; ++x)
-                    sourceX[x] = static_cast<uint16_t>((2 * x + 1) * f.width / (2 * w));
-            for (UINT y = 0; y < desc.Height; ++y) {
-                auto* row = scratch + size_t(y) * pitch;
-                if (y < y0 || y >= y0 + h) { Black(row, desc.Width); continue; }
-                UINT sy = (2 * (y - y0) + 1) * f.height / (2 * h);
-                if (f.origin == NEXIA_GL_BOTTOM_UP) sy = f.height - 1 - sy;
-                const auto* src = f.data + size_t(sy) * f.stride;
-                Black(row, x0);
-                auto* dst = row + x0 * 4;
-                if (w == f.width) memcpy(dst, src, w * 4);
-                else for (UINT x = 0; x < w; ++x) memcpy(dst + 4*x, src + 4*sourceX[x], 4);
-                Black(dst + 4*w, desc.Width - w - x0);
+            if (!ExpandRows(scratch,desc.Width,desc.Height,f.data,f.width,f.height,f.stride,
+                            f.origin==NEXIA_GL_BOTTOM_UP)) {
+                device->Release();
+                return E_INVALIDARG;
             }
             source = scratch;
         }
@@ -93,11 +73,6 @@ public:
         HRESULT hr = device->GetDeviceRemovedReason();
         device->Release();
         return hr;
-    }
-private:
-    static void Black(unsigned char* p, UINT count) {
-        const unsigned char opaqueBlack[4] = {0, 0, 0, 255};
-        for (UINT i = 0; i < count; ++i) memcpy(p + size_t(i) * 4, opaqueBlack, 4);
     }
 };
 }

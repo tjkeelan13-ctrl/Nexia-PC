@@ -18,6 +18,7 @@
 #pragma comment(lib, "ws2_32.lib")
 #include <intrin.h>
 #include <stdint.h>
+#include <atomic>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
@@ -2030,11 +2031,6 @@ static bool gh_stub_build_vtbl() {
 // functions they do -- one source of truth for "what is true about this user".
 static void* gh_handwritten_iface(const char* prefix);
 
-static void* gh_client_directory(void*, HSteamUser, HSteamPipe, const char* version) {
-    if (gh_is_server_directory(version)) return SteamAPI_SteamMatchmakingServers_v002();
-    return nullptr;
-}
-
 static void* gh_stub_object(const char* name) {
     if (InterlockedCompareExchange(&g_stub_cs_init, 1, 0) == 0) {
         InitializeCriticalSection(&g_stub_cs);
@@ -2050,12 +2046,18 @@ static void* gh_stub_object(const char* name) {
             GhStubIface* o = &g_stub_obj[g_stub_obj_n];
             memset(o, 0, sizeof(*o));
             o->vtbl = g_stub_vtbl;
-            if (strcmp(name, "SteamClientWithDirectory") == 0) {
+            const bool legacy = strcmp(name, "SteamClientLegacyDirectory") == 0;
+            if (legacy || strcmp(name, "SteamClientWithDirectory") == 0) {
                 // Preserve the existing client lifetime and pipe/user handling.
-                // Only the public directory accessor is implemented on this facade.
-                static void* clientMethods[GH_STUB_SLOTS];
+                // Slot 19 is verified as RunFrame only for legacy clients 013-017.
+                static void* tables[2][GH_STUB_SLOTS];
+                auto& clientMethods = tables[legacy ? 1 : 0];
                 memcpy(clientMethods, g_stub_vtbl, sizeof(clientMethods));
+                clientMethods[GH_SC_GetISteamMatchmaking] = (void*)&gh_client_matchmaking;
                 clientMethods[GH_SC_GetISteamMatchmakingServers] = (void*)&gh_client_directory;
+                clientMethods[GH_SC_GetISteamGenericInterface] = (void*)&gh_client_multiplayer;
+                clientMethods[GH_SC_GetISteamNetworking] = (void*)&gh_client_networking;
+                if (legacy) clientMethods[19] = (void*)&gh_client_directory_frame;
                 o->vtbl = clientMethods;
             }
             o->name = name;
@@ -2322,6 +2324,8 @@ static void* gh_ugc_wrap(void* real, const char* ver) {
 static void* gh_iface_for_version(const char* ver) {
     if (!ver || !*ver) return &g_iface_client;
     if (gh_is_server_directory(ver)) return SteamAPI_SteamMatchmakingServers_v002();
+    if (!strcmp(ver, "SteamNetworking006"))
+        if (void* legacy = gh_client_networking(nullptr, 0, 0, ver)) return legacy;
 
     gh_iface_cs_ensure();
     EnterCriticalSection(&g_gh_iface_cs);
@@ -2435,9 +2439,11 @@ __declspec(dllexport) void* SteamInternal_CreateInterface(const char* ver) {
         // a char is the wrong shape for a C++ caller here too -- give it an
         // object. Whether this game ever virtual-calls ISteamClient is exactly
         // what the STUBCALL lines will say.
-        const bool knownDirectorySlot = ver && (!strcmp(ver, "SteamClient017") ||
-            !strcmp(ver, "SteamClient020") || !strcmp(ver, "SteamClient021"));
-        void* o = gh_stub_object(knownDirectorySlot ? "SteamClientWithDirectory" : "SteamClient");
+        const bool legacy = ver && (!strcmp(ver, "SteamClient013") || !strcmp(ver, "SteamClient014") ||
+            !strcmp(ver, "SteamClient015") || !strcmp(ver, "SteamClient016") || !strcmp(ver, "SteamClient017"));
+        const bool modern = ver && (!strcmp(ver, "SteamClient020") || !strcmp(ver, "SteamClient021"));
+        void* o = gh_stub_object(legacy ? "SteamClientLegacyDirectory" :
+                                 modern ? "SteamClientWithDirectory" : "SteamClient");
         return o ? o : (void*)&g_iface_client;
     }
     return gh_iface_for_version(ver);
@@ -2478,8 +2484,8 @@ __declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamMatchmakingServers(vo
     if (gh_is_server_directory(version)) return SteamAPI_SteamMatchmakingServers_v002();
     return version && g_gh_engine_state == 2 ? gh_sc_get_iface(GH_SC_GetISteamMatchmakingServers, version, true) : nullptr;
 }
-__declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamGenericInterface(void*, HSteamUser, HSteamPipe, const char* version) {
-    if (gh_is_server_directory(version)) return SteamAPI_SteamMatchmakingServers_v002();
+__declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamGenericInterface(void* self, HSteamUser user, HSteamPipe pipe, const char* version) {
+    if (void* multiplayer = gh_client_multiplayer(self, user, pipe, version)) return multiplayer;
     return &g_iface_client;
 }
 __declspec(dllexport) void* SteamAPI_ISteamClient_GetISteamUserStats(void*, HSteamUser, HSteamPipe, const char*) { return &g_iface_stats; }
@@ -3202,7 +3208,6 @@ __declspec(dllexport) const char* SteamAPI_ISteamUserStats_GetAchievementName(vo
 // Methods that RETURN a CSteamID by value (GetLobbyByIndex 12, GetLobbyMemberByIndex 18,
 // GetLobbyOwner 37) MUST use gh_vcall_sid (this, &ret, args) — see its note above.
 #define MM (g_gh_matchmaking)
-__declspec(dllexport) int  SteamAPI_ISteamMatchmaking_GetFavoriteGameCount(void*) { return gh_vcall<int>(MM, 0, 0); }
 __declspec(dllexport) SteamAPICall_t SteamAPI_ISteamMatchmaking_RequestLobbyList(void*) {
     SteamAPICall_t c = gh_vcall<SteamAPICall_t>(MM, 4, k_uAPICallInvalid);
     gh_logf("[gh-diag] RequestLobbyList: MM=%p state=%d -> call=%llu", (void*)MM, g_gh_engine_state, (unsigned long long)c);
@@ -3300,13 +3305,19 @@ __declspec(dllexport) HSteamListenSocket SteamAPI_ISteamNetworkingSockets_Create
 __declspec(dllexport) HSteamNetConnection SteamAPI_ISteamNetworkingSockets_ConnectByIPAddress(
     void* self, const void* address, int optionCount, const void* options)
 {
-    return gh_vcall<HSteamNetConnection>(gh_ip_socket_target(self), 1, 0, address, optionCount, options);
+    gh_directory_note(kGhConnecting);
+    const auto result = gh_vcall<HSteamNetConnection>(gh_ip_socket_target(self), 1, 0, address, optionCount, options);
+    if (result) gh_directory_note(kGhConnectionHandle);
+    return result;
 }
 __declspec(dllexport) HSteamListenSocket SteamAPI_ISteamNetworkingSockets_CreateListenSocketP2P(void*, int nLocalVirtualPort, int nOptions, const void* pOptions) {
     return gh_vcall<HSteamListenSocket>(NS, 2, 0, nLocalVirtualPort, nOptions, pOptions);
 }
 __declspec(dllexport) HSteamNetConnection SteamAPI_ISteamNetworkingSockets_ConnectP2P(void*, const void* pIdentityRemote, int nRemoteVirtualPort, int nOptions, const void* pOptions) {
-    return gh_vcall<HSteamNetConnection>(NS, 3, 0, pIdentityRemote, nRemoteVirtualPort, nOptions, pOptions);
+    gh_directory_note(kGhConnecting);
+    const auto result = gh_vcall<HSteamNetConnection>(NS, 3, 0, pIdentityRemote, nRemoteVirtualPort, nOptions, pOptions);
+    if (result) gh_directory_note(kGhConnectionHandle);
+    return result;
 }
 __declspec(dllexport) EResult_t SteamAPI_ISteamNetworkingSockets_AcceptConnection(void*, HSteamNetConnection hConn) {
     return gh_vcall<EResult_t>(NS, 4, 0, hConn);

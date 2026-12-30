@@ -48,6 +48,24 @@ static void TestChords()
     assert(!state.Poll(guide,mods).single);
     assert(!state.Poll(Bit(12),mods).single);
     assert(!state.Poll(0,mods).single);
+    constexpr auto up=Bit(8);
+    assert(state.Poll(up|a,mods).newSingle==(up|a));
+    state.Transfer(up,up|a);
+    event=state.Poll(up|a,mods);
+    assert(event.single==up && !event.newSingle);
+    state.Poll(0,mods);
+    assert(state.Poll(up|a,mods).newSingle==(up|a));
+    state.Reset();
+    state.Transfer(up,up);
+    assert(!state.Poll(up,mods).single); // held at reconnect
+    state.Poll(0,mods);
+    mods[8]=5;
+    state.Poll(lb,mods);
+    assert(state.Poll(up|lb,mods).newCombo==up);
+    state.Transfer(up,up|lb);
+    event=state.Poll(up,mods);
+    assert(event.combo==up && !event.newCombo && !event.single);
+    assert(!state.Poll(0,mods).single);
     assert(WheelDelta(-1)==-120 && WheelDelta(0)==0 && WheelDelta(1)==120);
     assert(WheelDelta(32767)==32767 && WheelDelta(-32768)==-32768);
 }
@@ -75,6 +93,13 @@ static void TestMenuTransitions()
     assert(!menu.active);
     menu.Update(true,true,up,up);
     assert(menu.active);
+    menu.Update(false,false,0,0);
+    menu.Update(true,true,0,0,true);
+    assert(!menu.active && menu.visible);
+    menu.Update(true,true,r3,r3,true);
+    assert(menu.active);
+    menu.Update(true,true,0,0,true);
+    assert(menu.active); // held action never forces the pointer back on
     assert(MenuStickDirection(-15000,200)==0);
     assert(MenuStickDirection(-18000,17000)==Bit(10));
     assert(MenuStickDirection(17000,18000)==up);

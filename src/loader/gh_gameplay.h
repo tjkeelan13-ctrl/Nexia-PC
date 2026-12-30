@@ -63,6 +63,13 @@ struct Signals {
     }
 };
 
+// Preserve the previous browser-only format until a multiplayer action.
+inline unsigned GmodDetails(unsigned menu,unsigned network) {
+    if (!(network & 0x1fffu)) return (menu & 0x7fffu) | ((menu & 0x8000u) ? 4096u : 0u);
+    return 0x8000u | (network & 0x1fffu) | ((menu & 512u) ? 0x2000u : 0u) |
+           ((menu & (4096u|8192u|32768u)) ? 0x4000u : 0u);
+}
+
 struct Report {
     uint64_t version{};
     ghsession::Title title{};
@@ -103,6 +110,8 @@ class Sampler {
     uint64_t baseCount{}, lastCount{}, high{}, lastAlert{}, changedAt{}, lastMap{};
     unsigned gapStep{}, earlyAlerts{}, startupStep{};
     bool alerted{}, reset{}, mapPending{};
+    unsigned previousDetails{}, networkSent{};
+    uint64_t networkChangedAt{};
     ghsequence::Evidence observed{};
 public:
     Sampler(ghsession::Title game, uint64_t build, uint64_t now)
@@ -115,6 +124,7 @@ public:
         if (now < start || now-start >= limitMs) return {};
         if (paused || reset || now < previous || now-previous >= 2000 || o.frames < lastCount) {
             baseline = window = previous = now;
+            if (networkChangedAt) networkChangedAt=now;
             nextSample = now+30000;
             lastCount = baseCount = o.frames;
             gapStep = startupStep = 0;
@@ -171,9 +181,22 @@ public:
             lastMap = now;
             mapPending = false;
         }
+        // A quick server-list attempt may be over before the next minute.
+        // Coalesce the burst of callbacks and cap additional receipts.
+        if (title==ghsession::Title::GarrysMod && (o.details & 0x8000u) && networkSent<4) {
+            if (o.details!=previousDetails) {
+                previousDetails=o.details;
+                if (!networkChangedAt) networkChangedAt=now;
+            }
+            if (networkChangedAt && now-networkChangedAt>=2500) {
+                if (!why) why=Kind::Sample;
+                networkChangedAt=0;
+                ++networkSent;
+            }
+        }
         if (now >= nextSample) {
             if (!why) why = Kind::Sample;
-            nextSample = now + 60000;
+            nextSample = now + ((title==ghsession::Title::GeometryDash && now-start<20000) ? 15000 : 60000);
         }
         if (!why) return {};
         Report r{version,title,*why,(now-start)/1000,now-window,
