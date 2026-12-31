@@ -15,7 +15,7 @@ enum class Graph : unsigned { Unseen, Missing, Opened };
 enum Detail : unsigned {
     SkillRead = 1, SkillMissing = 2, SkillReadFailed = 4, GuardRead = 8,
     ArrivalCache = 16, ArrivalWrite = 32, ArrivalWriteFailed = 64, SaveRead = 128,
-    HealthConfigured = 256, HealthUnconfirmed = 512, ArrivalRead = 1024, ChapterRead = 2048,
+    HealthConfigured = 256, ChapterStart = 512, ArrivalRead = 1024, ChapterRead = 2048,
     HumanRoutes = 4096, RouteFailure = 8192, RestoredRoutes = 16384, ArrivalPacing = 32768
 };
 enum class Present { Unseen, Recent, Older };

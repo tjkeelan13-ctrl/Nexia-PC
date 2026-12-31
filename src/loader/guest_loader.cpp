@@ -73,7 +73,7 @@
 #ifdef GH_LAUNCHER
 #include "gh_hl_campaign.h"
 static std::wstring g_tramGraphDir;
-static std::atomic<bool> g_tramArrival{};
+static std::atomic<bool> g_tramArrival{}, g_tramChapterReady{};
 #endif
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
 #include "gh_gameplay.h"
@@ -7969,7 +7969,7 @@ static HRESULT GfxPresent(UINT sync)
             if (g_gameSignals.enabled.load(std::memory_order_relaxed)) {
                 const auto prior = g_gameSignals.glMode.load(std::memory_order_relaxed);
                 const bool lit = nexiagl::HasLitSample(glFrame->data,glFrame->width,glFrame->height,glFrame->stride);
-                g_gameSignals.glMode.store((glFrame->width & 4095u) | 0x2000u |
+                g_gameSignals.glMode.store((std::min)(unsigned(glFrame->width),4095u) |
                     (lit ? 0xc000u : (prior & 0x4000u)),std::memory_order_relaxed);
             }
 #endif
@@ -35922,6 +35922,7 @@ static void GhInputApply();
 static bool GhInputFilterMerged();
 static uint32_t GhGuestMenuCapture();
 static bool GhInputGamePointer();
+static bool GhInputMouseOnly();
 static bool GhGuestForcedPointer();
 static void GhInputResumeFromGuide();
 static void GhInputReleaseAll();
@@ -36205,7 +36206,17 @@ static void KM_Push(UINT msg, WPARAM wp, LPARAM lp){
             if (pm != 0x0245){ static int np = 0; if (++np <= 40) Diag("CLICKDIAG pointer msg=" + Hex(pm) + " flags=" + Hex((uint32_t)hi)); }
         }
     }
+#ifdef GH_LAUNCHER
+    if (GhInputGamePointer() && (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP)) {
+        m.time = GetTickCount();
+        m.pt = { (SHORT)LOWORD(lp), (SHORT)HIWORD(lp) };
+    }
+#endif
     g_kmQueue.push_back(m);
+#if defined(GH_LAUNCHER) && defined(GH_NEXIA_CRASH_COLLECTION_ENDPOINT)
+    if (msg == WM_LBUTTONDOWN && GhInputGamePointer() && g_gameSignals.enabled.load(std::memory_order_relaxed))
+        g_gameSignals.glInput.fetch_or(0x1000u, std::memory_order_relaxed);
+#endif
     // [gh-clickdiag] Log every non-move mouse/key message (buttons, wheel, keys)
     // so we can see clicks travel the pump end-to-end. WM_MOUSEMOVE is excluded
     // (too chatty); cap so a stuck button can't flood the log.
@@ -36649,7 +36660,9 @@ static bool FillInjectedMsg(LPMSG m, HWND h = nullptr, UINT mn = 0, UINT mx = 0,
     // Then forwarded keyboard/mouse messages (real USB devices on the Xbox).
     std::lock_guard<std::mutex> lk(g_kmMutex);
     if (ghinjected::ReadQueued(g_kmQueue, *m, filter, remove, scan)){
-        m->time = 0; m->pt = { g_kmCurX, g_kmCurY };
+        // A queued click belongs to the point and instant of the press.
+        // The controller cursor may already have moved by this game frame.
+        if (!m->time) m->pt = { g_kmCurX, g_kmCurY };
         if (remove){
             static int drained = 0; if (++drained <= 12) Diag("RECON guest drained injected msg=" + Hex(m->message) + " tid=" + std::to_string(GetCurrentThreadId()));
             if (GhRawInput() & 32) RECON_COUNT("drained");
@@ -36781,6 +36794,29 @@ static void ClickDiagDispatch(const MSG* m, const char* via){
         static int n = 0; if (++n <= 80) Diag(std::string("CLICKDIAG dispatch(") + via + ") -> WndProc msg=" + Hex(m->message));
     }
 }
+// A GLFW mouse callback may poll the cursor while handling a button instead
+// of reading its lParam. Preserve that event's point and synchronous button
+// state while the window procedure runs, including nested dispatch.
+static thread_local const MSG* g_pointerDispatch = nullptr;
+static LRESULT GhDispatchMainWindow(const MSG* m) {
+#ifdef GH_LAUNCHER
+    if (GhInputGamePointer() &&
+        (m->message == WM_MOUSEMOVE || m->message == WM_LBUTTONDOWN || m->message == WM_LBUTTONUP)) {
+        struct Restore {
+            const MSG* previous;
+            ~Restore() { g_pointerDispatch = previous; }
+        } restore{g_pointerDispatch};
+        g_pointerDispatch = m;
+        const LRESULT result = g_guestWndProc(m->hwnd, m->message, m->wParam, m->lParam);
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+        if (m->message == WM_LBUTTONUP && g_gameSignals.enabled.load(std::memory_order_relaxed))
+            g_gameSignals.glInput.fetch_or(0x2000u, std::memory_order_relaxed);
+#endif
+        return result;
+    }
+#endif
+    return g_guestWndProc(m->hwnd, m->message, m->wParam, m->lParam);
+}
 static LRESULT WINAPI Bed_DispatchMessageW(const MSG* m){
     ghwnd2::Wnd own;
     if (m && ghwnd2::Find(m->hwnd, &own)){
@@ -36805,7 +36841,7 @@ static LRESULT WINAPI Bed_DispatchMessageW(const MSG* m){
             else if (m->message == WM_KEYDOWN)   RECON_COUNT("dispatchW.WM_KEYDOWN");
             else if (m->message == WM_LBUTTONDOWN) RECON_COUNT("dispatchW.WM_LBUTTONDOWN");
         }
-        return g_guestWndProc(m->hwnd, m->message, m->wParam, m->lParam);
+        return GhDispatchMainWindow(m);
     }
     return 0;
 }
@@ -36818,7 +36854,7 @@ static LRESULT WINAPI Bed_DispatchMessageA(const MSG* m){
     if (m && ghwnd2::Find(m->hwnd, &own)) return own.proc(m->hwnd, m->message, m->wParam, m->lParam);
     if (m && g_guestWndProc && m->hwnd == kFakeHwnd){
         ClickDiagDispatch(m, "A");
-        return g_guestWndProc(m->hwnd, m->message, m->wParam, m->lParam);
+        return GhDispatchMainWindow(m);
     }
     return 0;
 }
@@ -39079,6 +39115,9 @@ static DWORD WINAPI Bed_XInputGetState(DWORD idx, XINPUT_STATE* state)
     if (!state) return ERROR_BAD_ARGUMENTS;
     if (idx != 0) { GH_XI_COUNT("XInputGetState.idx!=0"); return ERROR_DEVICE_NOT_CONNECTED; }
     std::lock_guard<std::mutex> lk(g_padMutex);
+#ifdef GH_LAUNCHER
+    if (GhInputMouseOnly()) return ERROR_DEVICE_NOT_CONNECTED;
+#endif
     if (!g_padConnected && !g_synSticky) return ERROR_DEVICE_NOT_CONNECTED;
     state->dwPacketNumber = g_padPacket;
     XINPUT_GAMEPAD g = g_padState;
@@ -39102,6 +39141,9 @@ static DWORD WINAPI Bed_XInputGetCapabilities(DWORD idx, DWORD, XINPUT_CAPABILIT
     GH_XI_COUNT("XInputGetCapabilities");                                  // #214
     if (idx != 0) return ERROR_DEVICE_NOT_CONNECTED;
     std::lock_guard<std::mutex> lk(g_padMutex);
+#ifdef GH_LAUNCHER
+    if (GhInputMouseOnly()) return ERROR_DEVICE_NOT_CONNECTED;
+#endif
     if (!g_padConnected && !g_synSticky) return ERROR_DEVICE_NOT_CONNECTED;
     if (caps){ XINPUT_CAPABILITIES c{}; c.Type = XINPUT_DEVTYPE_GAMEPAD; c.SubType = XINPUT_DEVSUBTYPE_GAMEPAD;
                c.Gamepad.wButtons = 0xF3FF; c.Gamepad.bLeftTrigger = 0xFF; c.Gamepad.bRightTrigger = 0xFF; *caps = c; }
@@ -39236,6 +39278,13 @@ static void ApplyMouseSample(unsigned buttons, short dx, short dy, short wheel, 
     }
     WPARAM mk = (L?MK_LBUTTON:0)|(R?MK_RBUTTON:0)|(M?MK_MBUTTON:0);
     LPARAM xy = MAKELPARAM(x, y);
+#ifdef GH_LAUNCHER
+    // Cocos reads its last cursor callback when a button arrives. Refresh
+    // that position before the real down edge even for a stationary stick.
+    if (GhInputGamePointer() && (btn&1) && !(prev&1))
+        KM_Push(WM_MOUSEMOVE, mk & ~WPARAM(MK_LBUTTON), xy);
+    else
+#endif
     if (dx || dy)            KM_Push(WM_MOUSEMOVE,   mk, xy);
     if ((btn&1)&&!(prev&1)) KM_Push(WM_LBUTTONDOWN, mk, xy);
     if (!(btn&1)&&(prev&1)) KM_Push(WM_LBUTTONUP,   mk, xy);
@@ -39782,6 +39831,8 @@ static SHORT WINAPI Bed_GetAsyncKeyState(int vk){
 }
 static SHORT WINAPI Bed_GetKeyState(int vk){
     RECON_ONCE("GetKeyState"); if (GhRawInput() & 32) RECON_COUNT("GetKeyState");
+    if (vk == VK_LBUTTON && g_pointerDispatch)
+        return (g_pointerDispatch->wParam & MK_LBUTTON) ? (SHORT)0xFF80 : 0;
     if (vk < 0 || vk > 255) return 0;
     std::lock_guard<std::mutex> lk(g_kmMutex);
     return g_vkDown[vk] ? (SHORT)0xFF80 : 0;   // high bit set = down
@@ -39791,10 +39842,16 @@ static BOOL  WINAPI Bed_GetKeyboardState(PBYTE b){
     if(!b) return TRUE;
     std::lock_guard<std::mutex> lk(g_kmMutex);
     for (int i = 0; i < 256; ++i) b[i] = g_vkDown[i] ? (BYTE)0x80 : (BYTE)0;
+    if (g_pointerDispatch) b[VK_LBUTTON] = (g_pointerDispatch->wParam & MK_LBUTTON) ? 0x80 : 0;
     return TRUE;
 }
 static BOOL  WINAPI Bed_GetCursorPos(LPPOINT p){
     RECON_COUNT("GetCursorPos");
+    if (p && g_pointerDispatch) {
+        p->x = (SHORT)LOWORD(g_pointerDispatch->lParam);
+        p->y = (SHORT)HIWORD(g_pointerDispatch->lParam);
+        return TRUE;
+    }
     if(p){
         std::lock_guard<std::mutex> lk(g_kmMutex);
         p->x = g_kmActive ? g_kmCurX : (LONG)(g_winW/2);
@@ -54483,11 +54540,20 @@ static void GhPrepareTramGraph() {
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
     const bool health = ghrepo::ReadFileAll(g_guestDir + L"valve\\skill.cfg",bytes,65536) &&
         !bytes.empty() && ghtram::HasGuardDefaults({reinterpret_cast<const char*>(bytes.data()),bytes.size()});
-    g_liveSequence.Note(health ? ghsequence::HealthConfigured : ghsequence::HealthUnconfirmed);
+    if (health) g_liveSequence.Note(ghsequence::HealthConfigured);
 #endif
     if (!ghrepo::ReadFileAll(g_guestDir + L"valve\\maps\\c0a0e.bsp",bytes,8u << 20)) return;
     const auto key = ghtram::RebuildKey(bytes);
     if (!key) return;
+    // The signed title supplies the only permitted chapter. A modified
+    // command line or absent destination must never offer a relaunch.
+    if (g_title && g_title->afterIntroMap == L"c1a0" && !g_modsArmedRun && g_modArgs.empty()) {
+        WIN32_FILE_ATTRIBUTE_DATA chapter{};
+        if (GetFileAttributesExW((g_guestDir+LR"(valve\maps\c1a0.bsp)").c_str(), GetFileExInfoStandard, &chapter) &&
+            !(chapter.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+            !chapter.nFileSizeHigh && chapter.nFileSizeLow >= 124)
+            g_tramChapterReady.store(true);
+    }
     const auto dir = std::wstring(kLocalState) + L"NexiaHL\\v1-" + std::to_wstring(*key) + L"\\maps\\graphs";
     EnsureRealDir(dir);
     const auto attr = GetFileAttributesW(dir.c_str());
@@ -54501,7 +54567,9 @@ static void GhPrepareTramGraph() {
         const auto cached=ghtram::CheckRoutes(bytes);
         if (cached.recognized) {
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-            g_liveSequence.Note(cached.usable() ? ghsequence::HumanRoutes : ghsequence::RouteFailure);
+            // Both flags together indicate a partially connected graph.
+            if (cached.usable()) g_liveSequence.Note(ghsequence::HumanRoutes);
+            if (!cached.complete()) g_liveSequence.Note(ghsequence::RouteFailure);
 #endif
             if (ghrepo::ReadFileAll(g_guestDir+L"valve\\maps\\graphs\\c0a0e.nod",bytes,bound) &&
                 cached.prefer(ghtram::CheckRoutes(bytes))) {
@@ -54525,7 +54593,8 @@ static ghtune::Preset GhGraphicsChoice(unsigned app) {
     std::vector<uint8_t> b;
     if (!ghrepo::ReadFileAll(GhGraphicsPath(app),b,16) || b.empty())
         return app == 322170 ? ghtune::Preset::Automatic : ghtune::Preset::Game;
-    return ghtune::Parse({reinterpret_cast<const char*>(b.data()),b.size()});
+    const auto choice=ghtune::Parse({reinterpret_cast<const char*>(b.data()),b.size()});
+    return app!=322170 && choice==ghtune::Preset::Compact ? ghtune::Preset::Game : choice;
 }
 static bool GhAutomaticGraphics(const GhTitle& t) {
     return std::find(t.automaticDisplayModels.begin(),t.automaticDisplayModels.end(),GhConsoleModelName())
@@ -54703,6 +54772,9 @@ static void PollSyntheticPad()
     static bool s_padWasUp = false;
     bool up;
     { std::lock_guard<std::mutex> lk(g_padMutex); up = g_padConnected || g_synSticky; }
+#ifdef GH_LAUNCHER
+    if (GhInputMouseOnly()) up = false;
+#endif
     if (up != s_padWasUp){
         s_padWasUp = up;
         g_padEpoch.fetch_add(1);
@@ -55439,6 +55511,7 @@ static void RunGuest()
                           g_title->steamAppId == GhTitleAppFor(gp);
 #ifdef GH_LAUNCHER
         g_tramArrival.store(false);
+        g_tramChapterReady.store(false);
         g_tramGraphDir.clear();
         if (g_useInstallCwd && g_title->steamAppId == 70 && !g_customRun && !g_modOvl.on() &&
             !_wcsicmp(fname.c_str(),L"hl.exe"))
@@ -55933,6 +56006,7 @@ static void ResetGuestForRelaunch()
     g_playChoiceOnce.clear();
     g_guestIdlePump.store(false, std::memory_order_relaxed);
     g_tramArrival.store(false);
+    g_tramChapterReady.store(false);
     g_tramGraphDir.clear();
     if (g_useInstallCwd) {
         SetCurrentDirectoryW(kLocalState);
@@ -56873,6 +56947,20 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
             const auto sessionOutcome = GhPublishSessionOutcome(quitWithoutGuestExit);
             constexpr bool offerPrivateReport = false;
 #endif
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+            // Only a confirmed Guide restart may set the existing one-shot
+            // marker. Run every normal teardown and Steam gate unmodified.
+            bool chapterMarked = false;
+            if (g_ovlChapterRequested && sessionOutcome.outcome == ghsession::Outcome::UserQuit &&
+                g_launcherSelectedApp == 70 && g_tramChapterReady.load() && g_tramArrival.load() &&
+                !g_luiTransfer.Active() && activeTitle && activeTitle->steamAppId == 70 &&
+                activeTitle->afterIntroMap == L"c1a0") {
+                g_afterIntroOnce = true;
+                chapterMarked = GhLaunchMarkerWrite(picked,70);
+                g_afterIntroOnce = false;
+            }
+            g_ovlChapterRequested = false;
+#endif
             bool retainGuestRuntime = ghsession::NeedsIsolatedCrashRecovery(sessionOutcome);
 #ifdef GH_X86_GUEST
             if (!quitWithoutGuestExit) retainGuestRuntime |= ghx86::native::S.stuck;
@@ -56955,6 +57043,9 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                     CoreApplication::RequestRestartAsync(L"");
                 } catch (...) {
                     Diag("STAGE=restart_threw — staying on picker");
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+                    if (chapterMarked) DeleteFileW(GhLaunchMarkerPath().c_str());
+#endif
                     ResetGuestForRelaunch();
                     continue;
                 }
@@ -56964,6 +57055,9 @@ struct App : implements<App, IFrameworkView, IFrameworkViewSource>
                     Sleep(50);
                 }
                 Diag("STAGE=restart_timeout — staying on picker");
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+                if (chapterMarked) DeleteFileW(GhLaunchMarkerPath().c_str());
+#endif
                 ResetGuestForRelaunch();
                 continue;
             }

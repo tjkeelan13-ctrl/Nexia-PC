@@ -1113,8 +1113,15 @@ static void GhPublishInputMask(uint16_t combos)
     g_guestMenuCaptureMask.store(capture);
     // The same D-pad can surface as a third, semantic navigation reading
     // alongside XInput and Gamepad. Filter only the selected pad's bindings.
-    g_guestNavigationMask.store(capture | (GhProfileDpad(GhGetGuestMenuMode()) ?
-        s.buttons & ghguestmenu::Directions : 0));
+    // The desktop game chooses its own controller cursor if a gamepad
+    // is reported at startup. In the dedicated mouse layout those same
+    // controls already drive the Win32 pointer. Leave hybrid profiles and
+    // the user's Off (native controller) choice alone.
+    const bool mouseOnly = g_kmRemapOn && !g_customRun && g_inputIsSteam &&
+        g_ghGameKey.load()==322170 && !strcmp(g_ghProf.id,"builtin-geometrydash");
+    const uint32_t nav = mouseOnly ? (uint32_t(s.buttons) | ghguestmenu::LeftStick) :
+        (GhProfileDpad(GhGetGuestMenuMode()) ? s.buttons & ghguestmenu::Directions : 0);
+    g_guestNavigationMask.store(capture | nav);
     const bool mappedPointer = g_kmRemapOn && g_guestMenuRouter.Current()==ghguestmenu::Mode::Gameplay &&
         (g_ghProf.bind[GH_SRC_LS].kind==GH_TGT_MOUSE || g_ghProf.bind[GH_SRC_RS].kind==GH_TGT_MOUSE);
     const bool cursorOwned = GhGetGuestMenuMode()==ghguestmenu::Mode::Pointer || mappedPointer;
@@ -1127,10 +1134,13 @@ static void GhPublishInputMask(uint16_t combos)
         (g_classicTitleActive || gamePointer || g_ghProf.bind[GH_SRC_RS].kind == GH_TGT_MOUSE);
     g_inputSwallowMask.store(s.buttons | (unsigned(s.ls)<<16) | (unsigned(s.rs)<<17) |
                              (unsigned(s.lt)<<18) | (unsigned(s.rt)<<19) |
-                             (unsigned(filterMappedInput)<<20));
+                             (unsigned(filterMappedInput)<<20) | (unsigned(mouseOnly)<<21));
 }
 
 static bool GhInputFilterMerged() { return (g_inputSwallowMask.load() & (1u<<20))!=0; }
+static bool GhInputMouseOnly() {
+    return g_guestRunning && g_guestInputReady.load() && (g_inputSwallowMask.load() & (1u<<21));
+}
 
 static GhPadSwallow GhInputSwallow(bool includeMenu)
 {

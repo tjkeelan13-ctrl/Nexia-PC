@@ -117,7 +117,7 @@ public:
                         if (app==70) sample.details = g_liveSequence.Details();
                         if (app==4000) sample.details = GmodDetails(g_gmodMenuProgress.load(),
                                                                     GhGmodMultiplayerProgress());
-                        if (app==322170) sample.details = g_gameSignals.glMode.load();
+                        if (app==322170) sample.details = g_gameSignals.GlDetails();
                         {
                             std::unique_lock padLock(g_padMutex,std::try_to_lock);
                             if (padLock) sample.pad = g_padConnected ? Pad::Connected : Pad::Absent;

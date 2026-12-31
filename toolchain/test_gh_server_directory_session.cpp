@@ -17,6 +17,15 @@ static bool g_gh_manual_dispatch, cbEnabled = true;
 static bool gh_native_cb_enabled() { return cbEnabled; }
 static void gh_native_pump();
 static void* g_gh_matchmaking;
+static uint32_t currentApp;
+static uint32_t gh_target_appid() { return currentApp; }
+static uint64_t tick;
+static uint64_t GetTickCount64() { return tick; }
+static uint32_t threadId = 1;
+static uint32_t GetCurrentThreadId() { return threadId; }
+static unsigned depth;
+static void gh_cb_lock() { ++depth; }
+static void gh_cb_unlock() { assert(depth); --depth; }
 static unsigned lookups;
 static int matchmaking, networking, sockets;
 static void* directory;
@@ -41,7 +50,10 @@ template<typename... Args>
 static void gh_vcallv(void* object, int slot, Args... args) {
     if (object) reinterpret_cast<void(*)(void*, Args...)>((*static_cast<void***>(object))[slot])(object, args...);
 }
+extern "C" {
+static void gh_close_internet_lists();
 #include "../corpus/shims/gh_steam_server_browser.h"
+}
 
 namespace {
 // Model a delayed refresh spanning several frames, with an unreachable row
@@ -139,6 +151,172 @@ static void verifyFavoriteReads() {
     assert(app == 4000 && ip == 0 && port == 1 && query == 2 && flags == 3 && time == 4);
     g_gh_matchmaking = nullptr;
 }
+// This path never receives a row notification from Steam. A successful byte
+// in the Steam-owned test row is the ONLY evidence a server replied.
+namespace polling {
+constexpr int n = 2049;
+static uint8_t rows[n][13]{};
+static bool seen[n]{};
+static int size, detailCalls, delivered, ends, finalResult, failures, starts, releases;
+static bool active, retireOnReply;
+static void *adapter, *proxy;
+static int token;
+static void* openList(void* self, AppId_t app, void** filters, uint32_t count, void* cb) {
+    assert(self == directory && app == 4000 && filters == pairs && count == 1 && cb);
+    ++starts;
+    adapter = cb;
+    return &token;
+}
+static void* details(void* self, void* h, int i) {
+    assert(self == directory && h == &token && i >= 0 && i < size && i < n);
+    ++detailCalls;
+    return rows[i];
+}
+static void received(void*, void* h, int i) {
+    assert(threadId == 1 && h == &token && i >= 0 && i < n && !seen[i] && rows[i][12] == 1);
+    seen[i] = true;
+    ++delivered;
+    gh_pump_internet_lists(); // nested dispatch must not advance this request
+    if (retireOnReply) SteamAPI_ISteamMatchmakingServers_ReleaseRequest(proxy,h);
+}
+static void failed(void*, void* h, int i) {
+    assert(h == &token && i == 512);
+    ++failures;
+}
+static void finished(void*, void* h, int result) {
+    assert(h == &token);
+    finalResult = result;
+    ++ends;
+}
+static void frame(unsigned ms=20) {
+    tick += ms;
+    int reads=detailCalls, sent=delivered;
+    gh_pump_internet_lists();
+    assert(detailCalls-reads <= 64 && delivered-sent <= 16 && !depth);
+}
+static void verify(void** methods) {
+    void** table = methods;
+    directory = &table;
+    methods[0] = (void*)&openList;
+    methods[6] = (void*)+[](void* self,void* h) { assert(self == directory && h == &token); ++releases; };
+    methods[7] = (void*)&details;
+    methods[8] = (void*)+[](void* self,void* h) { assert(self == directory && h == &token); active=false; };
+    methods[9] = (void*)+[](void* self,void* h) { assert(self == directory && h == &token); active=true; };
+    methods[10] = (void*)+[](void* self,void* h) { assert(self == directory && h == &token); return active; };
+    methods[11] = (void*)+[](void* self,void* h) { assert(self == directory && h == &token); return size; };
+    methods[12] = (void*)+[](void* self,void* h,int i) { assert(self == directory && h == &token && i == 0); };
+    void* callbacks[]{(void*)&received,(void*)&failed,(void*)&finished};
+    void** original = callbacks;
+    currentApp=4000;
+    GhSteamDirectoryObserve(1);
+    gh_directory_connection(kGhConnecting);
+    proxy=SteamAPI_SteamMatchmakingServers_v002();
+    assert(proxy == gh_directory_proxy());
+    auto start=[&] {
+        auto h=SteamAPI_ISteamMatchmakingServers_RequestInternetServerList(proxy,4000,pairs,1,&original);
+        assert(h==&token && adapter!=&original);
+        return h;
+    };
+    auto h=start();
+    assert(GhSteamDirectoryProgress()==(1|8|32));
+    // A list may report idle and empty just after creation.
+    for (int i=0;i<10;++i) frame(100);
+    assert(!ends && !delivered && GhSteamDirectoryProgress()==(1|8|32|2048));
+    active=true;
+    size=7;
+    for (int i=0;i<n;++i) rows[i][12]=i != 512;
+    rows[2][12]=0;
+    threadId=2;
+    frame();
+    assert(!detailCalls && !delivered);
+    SteamAPI_ISteamMatchmakingServerListResponse_ServerResponded(adapter,h,1);
+    assert(!delivered); // no callback on Steam's worker
+    threadId=1;
+    SteamAPI_ISteamMatchmakingServerListResponse_ServerResponded(adapter,h,1);
+    assert(delivered==1);
+    frame();
+    assert(delivered==6 && !ends);
+    SteamAPI_ISteamMatchmakingServerListResponse_ServerResponded(adapter,h,0);
+    assert(delivered==6); // late real notification for a recovered row
+    rows[2][12]=1;
+    size=n;
+    SteamAPI_ISteamMatchmakingServerListResponse_ServerFailedToRespond(adapter,h,512);
+    for (int i=0;i<150;++i) frame();
+    assert(delivered==n-1 && failures==1 && !ends);
+    active=false;
+    frame();
+    assert(!ends);
+    active=true;
+    frame(400);
+    assert(!ends); // no transient idle completion
+    active=false;
+    for (int i=0;i<23;++i) frame();
+    assert(ends==1 && finalResult==0 && starts==1 && !seen[512]);
+    assert(GhSteamDirectoryProgress()==(1|8|32|128|256|1024|2048|4096));
+    gh_directory_connection(kGhConnectionHandle);
+    SteamAPI_ISteamMatchmakingServerListResponse_RefreshComplete(adapter,h,2);
+    assert(ends==1);
+    // A real per-server refresh can notify the same index again.
+    seen[0]=false;
+    SteamAPI_ISteamMatchmakingServers_RefreshServer(proxy,h,0);
+    SteamAPI_ISteamMatchmakingServerListResponse_ServerResponded(adapter,h,0);
+    assert(delivered==n);
+    SteamAPI_ISteamMatchmakingServers_RefreshQuery(proxy,h);
+    SteamAPI_ISteamMatchmakingServers_CancelQuery(proxy,h);
+    frame(300);
+    SteamAPI_ISteamMatchmakingServerListResponse_ServerResponded(adapter,h,0);
+    assert(delivered==n && ends==1);
+    SteamAPI_ISteamMatchmakingServers_RefreshQuery(proxy,h);
+    size=3;
+    seen[0]=seen[1]=seen[2]=false;
+    rows[2][12]=0;
+    SteamAPI_ISteamMatchmakingServerListResponse_RefreshComplete(adapter,h,0);
+    frame();
+    assert(delivered==n+2 && ends==2 && !seen[2]); // silent row recovered before native end
+    rows[2][12]=1;
+    SteamAPI_ISteamMatchmakingServerListResponse_ServerResponded(adapter,h,2);
+    assert(!seen[2]); // no late results after completion
+    SteamAPI_ISteamMatchmakingServers_ReleaseRequest(proxy,h);
+    assert(releases==1 && !g_gh_live_lists.load());
+    frame(1000);
+    assert(ends==2);
+    // Oversized lists defer to Steam with no unbounded walk.
+    h=start();
+    size=1000000;
+    int before=detailCalls;
+    frame(200);
+    assert(detailCalls==before);
+    SteamAPI_ISteamMatchmakingServerListResponse_RefreshComplete(adapter,h,1);
+    frame();
+    assert(ends==3 && finalResult==1 && detailCalls==before);
+    SteamAPI_ISteamMatchmakingServers_ReleaseRequest(proxy,h);
+    // The actual compatibility route remains active even without diagnostics.
+    GhSteamDirectoryObserve(0);
+    assert(proxy == SteamAPI_SteamMatchmakingServers_v002());
+    h=start();
+    size=3;
+    seen[0]=seen[1]=false;
+    retireOnReply=true;
+    frame(150);
+    assert(seen[0] && !seen[1] && releases==3 && ends==3);
+    frame(1000);
+    assert(!GhSteamDirectoryProgress() && !g_gh_live_lists.load());
+    retireOnReply=false;
+    h=start();
+    size=0;
+    active=false;
+    frame(600);
+    frame(8800);
+    assert(ends==3);
+    frame(800);
+    assert(ends==4 && finalResult==2);
+    gh_close_internet_lists();
+    assert(!g_gh_live_lists.load() && releases==4 && !depth);
+    currentApp=0;
+    directory=nullptr;
+}
+}
+
 int main() {
     assert(gh_is_server_directory("SteamMatchMakingServers002"));
     assert(!gh_is_server_directory(nullptr) && !gh_is_server_directory("SteamMatchMaking009"));
@@ -216,4 +394,5 @@ int main() {
     GhSteamDirectoryObserve(0);
     assert(!nativeRequest(early,4000,nullptr,0,&listener));
     assert(!GhSteamDirectoryProgress());
+    polling::verify(methods);
 }

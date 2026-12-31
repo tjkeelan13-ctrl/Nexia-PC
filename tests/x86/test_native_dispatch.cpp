@@ -163,6 +163,37 @@ static bool CheckPackagedCrt(const std::filesystem::path& directory, const std::
     assert(text(2,3,"%.2ls",{end-4})==2 && !strcmp(rendered,"RT"));
     std::puts("Packaged x86 CRT narrow key names, truncation and length queries passed.");
 
+    // Check the shipped x86 implementation in the guest interpreter. A
+    // successful return alone did not detect the old constant-result stub.
+    auto* crtRuntime = machine.dll_by_name("api-ms-win-crt-runtime-l1-1-0.dll");
+    assert(crtRuntime);
+    const auto control = machine.export_addr(*crtRuntime, "_controlfp_s", 0);
+    assert(control);
+    auto fp = [&](unsigned value, unsigned mask) {
+        const uint32_t args[] = { destination, value, mask };
+        put(frame,args,sizeof args);
+        assert(cpu.call_guest(control,frame));
+        assert(cpu.run(50000)==ghx86::Status::Halt && cpu.gpr[ghx86::REG_EAX]==0);
+        uint32_t result;
+        std::memcpy(&result,output,4);
+        return result;
+    };
+    const auto savedCw=cpu.fpu_cw;
+    const auto savedMx=cpu.mxcsr;
+    cpu.fpu_cw=0x27f;
+    cpu.mxcsr=0x1f80;
+    assert(fp(0,0)==0x9001f);
+    assert(fp(0x20300,0x30300)==0xa031f);
+    assert(cpu.fpu_cw==0xc7f && cpu.mxcsr==0x7f80);
+    assert(fp(0,0x80000)==0xa031f); // denormal mask stays untouched
+    assert(fp(0x10000,0x30300)==0x9001f);
+    assert(cpu.fpu_cw==0x27f && cpu.mxcsr==0x1f80);
+    cpu.mxcsr |= 0x2000;
+    assert(fp(0,0)&0x80000000u);
+    cpu.fpu_cw=savedCw;
+    cpu.mxcsr=savedMx;
+    std::puts("Packaged x86 CRT precision, rounding and control queries passed.");
+
     // Execute both actual CRT exits through emulated kernel32 call gates. An
     // ordinary exit(3) must never be reported as abort. No guest text is read.
     std::vector<ghx86::Pe32Import> imports;

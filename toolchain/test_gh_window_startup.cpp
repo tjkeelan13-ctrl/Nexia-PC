@@ -129,7 +129,38 @@ struct Context { bool focused, submenu; int item, page, activated, backs, tab; }
 static Context context;
 static std::vector<UINT> lifecycle;
 
+// The desktop renderer stores the last move, then handles a button callback
+// which carries a button and state but no coordinates. Emulate both that
+// sequence and a callback which polls the cursor independently.
+static bool trackPointer;
+static std::vector<UINT> pointerEvents;
+static POINT lastMove, pressedAt, releasedAt;
+static int mouseDowns, mouseUps;
+static void RecordPointer(UINT msg, WPARAM wp, LPARAM lp) {
+    if (!trackPointer || (msg!=WM_MOUSEMOVE && msg!=WM_LBUTTONDOWN && msg!=WM_LBUTTONUP)) return;
+    POINT p{};
+    assert(Bed_GetCursorPos(&p));
+    assert(p.x == SHORT(LOWORD(lp)) && p.y == SHORT(HIWORD(lp)));
+    assert((Bed_GetKeyState(VK_LBUTTON)<0)==bool(wp&MK_LBUTTON));
+    BYTE keys[256]{};
+    assert(Bed_GetKeyboardState(keys) && bool(keys[VK_LBUTTON]&0x80)==bool(wp&MK_LBUTTON));
+    pointerEvents.push_back(msg);
+    if (msg==WM_MOUSEMOVE) lastMove=p;
+    if (msg==WM_LBUTTONDOWN) {
+        assert(wp&MK_LBUTTON);
+        assert(lastMove.x==p.x && lastMove.y==p.y);
+        pressedAt=p;
+        ++mouseDowns;
+    }
+    if (msg==WM_LBUTTONUP) {
+        assert(!(wp&MK_LBUTTON));
+        releasedAt=p;
+        ++mouseUps;
+    }
+}
+
 static LRESULT CALLBACK FixtureProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    RecordPointer(msg,wp,lp);
     if (msg == WM_KEYDOWN) {
         switch (wp) {
         case VK_UP:    --context.item; break;
@@ -419,6 +450,86 @@ static void testMappedCameraTransport(HWND h) {
     std::puts("Mapped camera: filtered reads preserve strafe and raw look, WGI routes each stick once");
 }
 
+static void testGeometryMouse(HWND h, int width, int height) {
+    GhTitle fixture{322170,"builtin-geometrydash"};
+    g_title = &fixture;
+    g_winW=width;
+    g_winH=height;
+    GhInputOnGuestStart(fixture.steamAppId,L".",L"fixture.exe");
+    g_guestInputReady = true;
+    assert(GhInputGamePointer() && GhInputMouseOnly());
+    XINPUT_STATE state{};
+    XINPUT_CAPABILITIES caps{};
+    assert(Bed_XInputGetState(0,&state)==ERROR_DEVICE_NOT_CONNECTED);
+    assert(Bed_XInputGetCapabilities(0,0,&caps)==ERROR_DEVICE_NOT_CONNECTED);
+    assert(GhInputNavigationCapture() & XINPUT_GAMEPAD_A);
+    assert(GhInputNavigationCapture() & ghguestmenu::LeftStick);
+    uint64_t now=1000;
+    auto send = [&](WORD buttons, SHORT y=0) {
+        g_padState={};
+        g_padState.wButtons=buttons;
+        g_padState.sThumbLY=y;
+        GhInputApplyAt(now+=16);
+    };
+    auto pump = [&] {
+        MSG m{};
+        while (Bed_PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) {
+            if (m.message==WM_LBUTTONDOWN || m.message==WM_LBUTTONUP || m.message==WM_MOUSEMOVE)
+                assert(m.pt.x==SHORT(LOWORD(m.lParam)) && m.pt.y==SHORT(HIWORD(m.lParam)));
+            Bed_DispatchMessageW(&m);
+        }
+    };
+    trackPointer=true;
+    mouseDowns=mouseUps=0;
+    send(XINPUT_GAMEPAD_A); // carried through from the library
+    send(0);
+    send(0,-32767);
+    pump();
+    assert(!mouseDowns && !mouseUps);
+    POINT at{};
+    assert(Bed_GetCursorPos(&at) && at.y>height/2);
+    // Emulate a slow frame. Both click edges and later movement arrived
+    // before the first poll. The click must keep its original point.
+    pointerEvents.clear();
+    lastMove={-1,-1};
+    send(XINPUT_GAMEPAD_A);
+    send(0);
+    send(0,-32767);
+    assert(Bed_GetAsyncKeyState(VK_LBUTTON)==0);
+    pump();
+    assert((pointerEvents==std::vector<UINT>{WM_MOUSEMOVE,WM_LBUTTONDOWN,WM_LBUTTONUP,WM_MOUSEMOVE}));
+    assert(pressedAt.x==at.x && pressedAt.y==at.y && releasedAt.y==at.y);
+    assert(mouseDowns==1 && mouseUps==1);
+    POINT after{};
+    assert(Bed_GetCursorPos(&after) && after.y>at.y);
+    // A long press remains one down edge, including during a drag.
+    send(XINPUT_GAMEPAD_A);
+    for (int i=0;i<12;++i) send(XINPUT_GAMEPAD_A,32767);
+    pump();
+    assert(mouseDowns==2 && mouseUps==1 && Bed_GetAsyncKeyState(VK_LBUTTON)<0);
+    send(0);
+    pump();
+    assert(mouseDowns==2 && mouseUps==2 && releasedAt.y<pressedAt.y);
+    send(XINPUT_GAMEPAD_X);
+    checkKey(h,VK_SPACE,true,false);
+    send(0);
+    checkKey(h,VK_SPACE,false,false);
+    assert(mouseDowns==2 && mouseUps==2);
+    assert(GhInputSelectId("builtin-off",false));
+    assert(!GhInputMouseOnly());
+    send(XINPUT_GAMEPAD_A,12345);
+    assert(Bed_XInputGetCapabilities(0,0,&caps)==ERROR_SUCCESS);
+    assert(Bed_XInputGetState(0,&state)==ERROR_SUCCESS);
+    assert(state.Gamepad.wButtons==XINPUT_GAMEPAD_A && state.Gamepad.sThumbLY==12345);
+    send(0);
+    pump();
+    assert(mouseDowns==2 && mouseUps==2);
+    trackPointer=false;
+    g_guestInputReady=false;
+    g_title=nullptr;
+    std::printf("Geometry Dash %dx%d mouse click, delayed pump, drag and native controller handoff passed.\n",width,height);
+}
+
 int main() {
     static_assert(sizeof(void*) == 8);
     SetEnvironmentVariableA("GH_WINDOW_CREATION", nullptr);
@@ -437,6 +548,8 @@ int main() {
     testGuestMenu(h);
     testRawWidths(h);
     testMappedCameraTransport(h);
+    testGeometryMouse(h,480,270);
+    testGeometryMouse(h,1920,1080);
     assert(Bed_DestroyWindow(h));
     assert((lifecycle == std::vector<UINT>{WM_NCCREATE, WM_CREATE, WM_SETFOCUS, WM_DESTROY, WM_NCDESTROY}));
     assert(!Bed_GetWindowLongPtrW(h, 0));

@@ -7,23 +7,23 @@
 #include <string_view>
 
 namespace ghtune {
-enum class Preset { Game, Automatic, Performance, Balanced, Quality };
-inline constexpr const char* ids[]{"game","auto","performance","balanced","quality"};
+enum class Preset { Game, Automatic, Performance, Balanced, Quality, Compact };
+inline constexpr const char* ids[]{"game","auto","performance","balanced","quality","compact"};
 inline Preset Parse(std::string_view id) {
-    for (int i=0;i<5;++i) if (id==ids[i]) return static_cast<Preset>(i);
+    for (int i=0;i<6;++i) if (id==ids[i]) return static_cast<Preset>(i);
     return Preset::Game;
 }
 struct Mode { int w, h; };
 inline constexpr Mode modes[]{{1280,720},{1600,900},{1920,1080}};
 
-// Softpipe shades on the CPU. Size the actual drawable, not just the final copy.
-// Keep the console output at the native size and keep a full-size option.
+// A zero extent leaves the actual guest window, software drawable and
+// pointer at their native size. Only explicit smaller presets reduce detail.
 inline constexpr Mode MesaMode(Preset preset) {
     switch (preset) {
     case Preset::Performance: return {384,216};
     case Preset::Balanced: return {640,360};
     case Preset::Quality: return {960,540};
-    case Preset::Automatic: return {480,270};
+    case Preset::Compact: return {480,270};
     default: return {};
     }
 }
@@ -49,7 +49,7 @@ inline bool ExplicitSize(std::wstring_view args) {
     return false;
 }
 inline Mode Resolve(Preset preset, std::string_view engine, bool autoSupported, unsigned w,unsigned h) {
-    if ((engine!="goldsrc" && engine!="source") || preset==Preset::Game ||
+    if ((engine!="goldsrc" && engine!="source") || preset==Preset::Game || preset==Preset::Compact ||
         (preset==Preset::Automatic && !autoSupported)) return {};
     int max=preset==Preset::Performance ? 0 : preset==Preset::Balanced ? 1 : 2;
     // Stay within the supported display sizes even on a lower-resolution output.

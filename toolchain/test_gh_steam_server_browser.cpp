@@ -310,6 +310,9 @@ int wmain(int argc, wchar_t** argv)
     verifyForwarding(flat);
     check(progress()==(1|2|4|32|128|256|512),"only list activity and results below 100 rows");
     verifyDirectSockets(dll);
+    check(!(progress() & (2048|4096)),"Internet observations do not conflate sockets and list delivery");
+    observe(1);
+    verifyDirectSockets(dll);
     check((progress() & (2048|4096))==(2048|4096),"IP connection attempt and handle");
     observe(0);
     check(!progress(),"observation disabled");

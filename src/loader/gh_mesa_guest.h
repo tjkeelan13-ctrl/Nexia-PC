@@ -11,6 +11,8 @@ class Guest {
     using Notify = void (WINAPI*)(HDC);
     using Select = void (WINAPI*)(HMODULE, Notify);
     Select select = nullptr;
+    using Activity = unsigned (WINAPI*)();
+    Activity activity = nullptr;
     std::atomic<HDC> active{};
     bool retired = false;
     uintptr_t serial = 0;
@@ -28,6 +30,7 @@ class Guest {
     }
 public:
     MesaDrawable surface;
+    unsigned takeSpriteFlags() const { return activity ? activity() & 3u : 0u; }
     bool enabled() const { return active.load() != nullptr; }
     bool owns(HDC dc) const { return dc && active.load() == dc; }
     HDC acquire(HWND window) { return enabled() ? surface.acquire(window) : nullptr; }
@@ -40,6 +43,8 @@ public:
         select = reinterpret_cast<Select>(GetProcAddress(proxy, "NexiaSelectGlProvider"));
         if (!select || !load(mesa, directory + L"osmesa.dll") ||
             !load(wgl, directory + L"nexiagl.dll")) return false;
+        activity = reinterpret_cast<Activity>(GetProcAddress(mesa,"NexiaTakeSpriteFlags"));
+        takeSpriteFlags();
         const DrawableApi api{
             reinterpret_cast<decltype(&NexiaGlRegisterDrawable)>(GetProcAddress(wgl, "NexiaGlRegisterDrawable")),
             reinterpret_cast<decltype(&NexiaGlUnregisterDrawable)>(GetProcAddress(wgl, "NexiaGlUnregisterDrawable")),

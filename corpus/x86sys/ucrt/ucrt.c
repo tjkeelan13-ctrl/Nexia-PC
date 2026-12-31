@@ -674,10 +674,72 @@ int   _configure_narrow_argv(int mode)      { (void)mode; return 0; }
 int   _initialize_narrow_environment(void)  { return 0; }
 void  _set_app_type(int t)                  { (void)t; }
 int   _configthreadlocale(int m)            { (void)m; return 1; }   // _ENABLE_PER_THREAD_LOCALE off
-int   _controlfp_s(unsigned* cur, unsigned newv, unsigned mask)
+// This code executes on the guest thread. The native gate already saves its
+// control words across host calls. Translate CRT constants rather than copying
+// them to the registers: exception and precision bits have different encodings.
+static unsigned gh_fpword(unsigned short cw, unsigned mx)
 {
-    (void)newv; (void)mask;
-    if (cur) *cur = 0x0008001F;                 // the default control word
+    unsigned flags = 0;
+    const unsigned exceptions = (cw | (mx >> 7)) & 0x3fu;
+    if (exceptions & 0x01) flags |= 0x10;     // invalid
+    if (exceptions & 0x02) flags |= 0x80000;  // denormal operand
+    if (exceptions & 0x04) flags |= 0x08;     // divide by zero
+    if (exceptions & 0x08) flags |= 0x04;     // overflow
+    if (exceptions & 0x10) flags |= 0x02;     // underflow
+    if (exceptions & 0x20) flags |= 0x01;     // inexact
+    flags |= ((cw >> 2) | (mx >> 5)) & 0x300u;
+    if ((cw & 0x300u) == 0) flags |= 0x20000;        // 24-bit mantissa
+    if ((cw & 0x300u) == 0x200u) flags |= 0x10000;   // 53-bit mantissa
+    if (cw & 0x1000u) flags |= 0x40000;
+    if ((mx & 0x8040u) == 0x8040u) flags |= 0x1000000; // flush in and out
+    else if (mx & 0x40u) flags |= 0x2000000;           // flush in
+    else if (mx & 0x8000u) flags |= 0x3000000;         // flush out
+    if (((cw ^ (mx >> 7)) & 0x3fu) || ((cw ^ (mx >> 3)) & 0xc00u))
+        flags |= 0x80000000u; // _EM_AMBIGUOUS
+    return flags;
+}
+int _controlfp_s(unsigned* cur, unsigned newv, unsigned mask)
+{
+    unsigned short cw;
+    unsigned mx;
+    __asm__ volatile("fnstcw %0" : "=m"(cw));
+    __asm__ volatile("stmxcsr %0" : "=m"(mx));
+    unsigned old = gh_fpword(cw, mx);
+    // _controlfp_s leaves the denormal-operand exception mask alone.
+    mask &= ~0x80000u;
+    const unsigned value = (old & ~mask) | (newv & mask);
+    if ((newv & mask & ~0x307031fu) ||
+        ((mask & 0x30000u) && (value & 0x30000u) == 0x30000u)) {
+        if (cur) *cur = old;
+        errno = EINVAL;
+        return EINVAL;
+    }
+    if (mask & 0x1fu) {
+        for (unsigned bit = 1; bit <= 0x10u; bit <<= 1) {
+            if (!(mask & bit)) continue;
+            const unsigned hw = bit == 1 ? 32 : bit == 2 ? 16 : bit == 4 ? 8 : bit == 8 ? 4 : 1;
+            cw = (unsigned short)((cw & ~hw) | ((value & bit) ? hw : 0));
+            mx = (mx & ~(hw << 7)) | ((value & bit) ? hw << 7 : 0);
+        }
+    }
+    const unsigned rounding = mask & 0x300u;
+    cw = (unsigned short)((cw & ~(rounding << 2)) | ((value & rounding) << 2));
+    mx = (mx & ~(rounding << 5)) | ((value & rounding) << 5);
+    if (mask & 0x30000u) {
+        const unsigned pc = (value & 0x20000u) ? 0 : (value & 0x10000u) ? 2 : 3;
+        cw = (unsigned short)((cw & ~0x300u) | (pc << 8));
+    }
+    if (mask & 0x40000u)
+        cw = (unsigned short)((cw & ~0x1000u) | ((value & 0x40000u) >> 6));
+    if (mask & 0x3000000u) {
+        const unsigned mode = (value >> 24) & 3u;
+        mx = (mx & ~0x8040u) | (mode == 1 ? 0x8040u : mode == 2 ? 0x40u : mode == 3 ? 0x8000u : 0);
+    }
+    if (mask) {
+        __asm__ volatile("fldcw %0" : : "m"(cw) : "memory");
+        __asm__ volatile("ldmxcsr %0" : : "m"(mx) : "memory");
+    }
+    if (cur) *cur = gh_fpword(cw, mx);
     return 0;
 }
 // Everything after argv[0], quoted program name included.

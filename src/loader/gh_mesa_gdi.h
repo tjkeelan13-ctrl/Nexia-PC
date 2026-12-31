@@ -12,6 +12,10 @@ static int WINAPI GhGlPresent(void* token, const unsigned char* data, size_t byt
 {
     if (!g_glGuest.owns((HDC)token) || !g_guestSessionLive || !g_gfx.ready || g_gfx.guest12) return 0;
     nexiagl::Frame frame{data, bytes, width, height, stride, origin};
+#ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
+    if (g_gameSignals.enabled.load(std::memory_order_relaxed))
+        g_gameSignals.glInput.fetch_or(g_glGuest.takeSpriteFlags(),std::memory_order_relaxed);
+#endif
     return GfxPresent(1, &frame) == S_OK;
 }
 

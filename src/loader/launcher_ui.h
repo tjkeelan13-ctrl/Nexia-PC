@@ -154,6 +154,7 @@ struct LauncherGfx {
     com_ptr<ID3D11Texture2D>      ovlMenu[6]; // [selection] baked at LuiInit
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
     com_ptr<ID3D11Texture2D>      ovlSequenceChrome, ovlSequenceState[4];
+    com_ptr<ID3D11Texture2D>      ovlChapterRow, ovlChapterConfirm;
 #endif
     com_ptr<ID3D11Texture2D>      ovlGameControls;
     com_ptr<ID3D11Texture2D>      ovlGameControlRows[std::size(ghguide::ControlLabels)][2];
@@ -7070,7 +7071,7 @@ static bool LuiModsStreakGate(const std::wstring& guest)
 static const int   kOvlFriendVis = 5;
 enum { kOvlMenu = 0, kOvlFriends = 1, kOvlIncoming = 2,
        kOvlInputHub = 3, kOvlProfiles = 4, kOvlLayout = 5,
-       kOvlOptions = 6, kOvlBind = 7, kOvlDownloads = 8, kOvlGameControls = 9, kOvlSequence = 10, kOvlQuick = 11 };
+       kOvlOptions = 6, kOvlBind = 7, kOvlDownloads = 8, kOvlGameControls = 9, kOvlSequence = 10, kOvlQuick = 11, kOvlChapter = 12 };
 enum { kOvlStNone = 0, kOvlStHostFirst, kOvlStSent, kOvlStFail };
 static volatile int  g_ovlSel = 0;       // index into the baked, visible menu rows
 // Whether the BAKED menu panels carry the "Invite friends" row. Navigation reads
@@ -7092,10 +7093,21 @@ static std::atomic<ghsequence::SendState> g_ovlSequenceState{ghsequence::SendSta
 static uint64_t g_sequenceLaunchTime = 0;
 static ghsequence::Present g_sequencePresentation{};
 static ghsequence::Evidence g_sequenceEvidence{};
+static bool g_ovlChapterRequested = false; // UI thread, consumed at session end
+static std::atomic<bool> g_ovlChapterVisible{};
+
+static bool LuiOfferTramChapter() {
+    return g_lui.ovlChapterRow && g_lui.ovlChapterConfirm && g_guestSessionLive &&
+        ghtram::OfferChapter(g_launcherSelectedApp,g_tramChapterReady.load(),g_tramArrival.load(),
+                             g_liveSequence.Snapshot().map,g_luiTransfer.Active());
+}
 
 static void LuiStartSequenceObservation(uint32_t app, uint64_t start)
 {
+    g_ovlChapterRequested = false;
+    g_ovlChapterVisible = false;
     g_liveSequence.Begin(app == 70);
+    if (app == 70 && g_afterIntroOnce) g_liveSequence.Note(ghsequence::ChapterStart);
     if (g_luiDirectoryObserve)
         g_luiDirectoryObserve(app == 4000 && !g_customRun && LuiCrashCollectionAllowed(g_luiCrashConsent.load()));
     g_sequenceLaunchTime = start;
@@ -7745,14 +7757,34 @@ static void OverlayTick()
     }
 
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
-    if (g_ovlPage == kOvlSequence) {
-        if (pressed & XINPUT_GAMEPAD_B) g_ovlPage = kOvlMenu;
-        else if (pressed & XINPUT_GAMEPAD_A) LuiSendSequence();
+    if (g_ovlPage == kOvlSequence || g_ovlPage == kOvlChapter) {
+        // The two pages have distinct navigation contexts. A button held
+        // through entry or controller reconnection cannot confirm a restart.
+        const bool confirm = g_ovlPage == kOvlChapter;
+        const bool offered = LuiOfferTramChapter();
+        const bool previousOffer = g_ovlChapterVisible.exchange(offered);
+        const auto chapter = ghtram::ChapterButton(confirm, offered && previousOffer,
+            pressed & XINPUT_GAMEPAD_X, pressed & XINPUT_GAMEPAD_A, pressed & XINPUT_GAMEPAD_B);
+        if (chapter == ghtram::ChapterChoice::Restart) {
+            g_ovlChapterRequested = true;
+            g_guestUserQuit = true;
+            if (inputReady) GhInputResumeFromGuide();
+            g_overlayQuitNow = true;
+            g_overlayOpen = false;
+            g_overlayDrawn = false;
+            g_ovlPage = kOvlMenu;
+            return;
+        }
+        if (chapter == ghtram::ChapterChoice::Cancel) g_ovlPage = kOvlSequence;
+        else if (chapter == ghtram::ChapterChoice::Ask) g_ovlPage = kOvlChapter;
+        else if (pressed & XINPUT_GAMEPAD_B) g_ovlPage = kOvlMenu;
+        else if (!confirm && (pressed & XINPUT_GAMEPAD_A) && !(pressed & XINPUT_GAMEPAD_X)) LuiSendSequence();
         if (g_ovlSequenceRequest) g_ovlSequenceState = g_ovlSequenceRequest->state.load();
         OverlayDraw();
         return;
     }
     if (g_ovlPage == kOvlMenu && g_ovlMenuHasSequence && (pressed & XINPUT_GAMEPAD_Y)) {
+        g_ovlChapterVisible = LuiOfferTramChapter();
         g_ovlPage = kOvlSequence;
         OverlayDraw();
         return;
@@ -8896,6 +8928,12 @@ static void OverlayRebakeMenuIfStale()
             OverlayPaint p;
             GhUiGuideSequenceChrome();
         }
+        if (!g_lui.ovlChapterConfirm && OverlayBakeTo((UINT)kOvlW, (UINT)kOvlH, g_lui.ovlChapterConfirm)) {
+            OverlayPaint p;
+            GhUiGuideChapterChrome();
+        }
+        if (!g_lui.ovlChapterRow && OverlayBakeTo(kOvlRowW, kOvlRowPh, g_lui.ovlChapterRow))
+            OverlayPaintFriendRow(L"X   Start next chapter after tram", false);
         constexpr const wchar_t* states[] = {L"A   Send sequence report", L"Sending…", L"Report received",
                                              L"Delivery unconfirmed  ·  A to retry"};
         for (int i = 0; i < 4; ++i) {
@@ -8905,6 +8943,8 @@ static void OverlayRebakeMenuIfStale()
         g_lui.dc->SetTarget(g_lui.uiTarget.get());
     } else {
         g_lui.ovlSequenceChrome = nullptr;
+        g_lui.ovlChapterRow = nullptr;
+        g_lui.ovlChapterConfirm = nullptr;
         for (auto& row : g_lui.ovlSequenceState) row = nullptr;
     }
     for (const auto& row : g_lui.ovlSequenceState) showSequence = showSequence && bool(row);
@@ -9267,6 +9307,7 @@ static void OverlayBlit(ID3D11Resource* dst)
     } else if (g_ovlPage == kOvlGameControls) src = g_lui.ovlGameControls.get();
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
     else if (g_ovlPage == kOvlSequence) src = g_lui.ovlSequenceChrome.get();
+    else if (g_ovlPage == kOvlChapter) src = g_lui.ovlChapterConfirm.get();
 #endif
     else if (g_ovlPage == kOvlProfiles) src = g_lui.ovlProfilesChrome.get();
 #ifdef GH_PACKAGED_STEAM_LIBRARY
@@ -9298,7 +9339,9 @@ static void OverlayBlit(ID3D11Resource* dst)
 #ifdef GH_NEXIA_CRASH_COLLECTION_ENDPOINT
     if (g_ovlPage == kOvlSequence) {
         if (auto* status = g_lui.ovlSequenceState[unsigned(g_ovlSequenceState.load())].get())
-            g_gfx.d11ctx->CopySubresourceRegion(dst, 0, UINT(px+kOvlRowX), UINT(py+350), 0, status, 0, nullptr);
+            g_gfx.d11ctx->CopySubresourceRegion(dst, 0, UINT(px+kOvlRowX), UINT(py+333), 0, status, 0, nullptr);
+        if (g_ovlChapterVisible.load() && g_lui.ovlChapterRow)
+            g_gfx.d11ctx->CopySubresourceRegion(dst, 0, UINT(px+kOvlRowX), UINT(py+397), 0, g_lui.ovlChapterRow.get(), 0, nullptr);
         return;
     }
 #endif

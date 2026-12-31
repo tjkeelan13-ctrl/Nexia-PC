@@ -2,6 +2,12 @@
 
 ## Experimental integration builds
 
+- **Geometry Dash graphics** now use the full guest display resolution on Automatic. Large, compatible 2D sprites can share work across CPU cores. Compact keeps the former 480 × 270 option. [Graphics and controls](docs/launcher/library.md#geometry-dash)
+- **Geometry Dash input** sends a fresh cursor position with every click and preserves the original press point between frames. The recommended layout uses the left stick to move and **A** to click or drag. Select **Off** to try the game’s own controller support.
+- **Garry’s Mod** checks the existing Steam Internet list for successful replies when server notifications are missing. The public branch, in-game filters and Workshop selections stay in place.
+- **Half-Life** now honors 32-bit floating-point control requests. If the guard still stalls at the station, press **Menu + View → Y → X**, then **A** to start Anomalous Materials. This starts a fresh chapter and can replace autosaves. **B** cancels. [Tram help](KNOWN_ISSUES.md#hl-006--guard-or-door-stalls-at-tram-arrival)
+- **Automatic diagnostics** can distinguish parallel rendering, mouse event delivery, server list progress and an explicit chapter restart. Menu interaction, live listings, the guard and frame rate at full resolution need Series X testing.
+
 - **Geometry Dash** returns to direct image upload after the black screen on 0.1.2.111. Simple textured sprites, color blending and screen expansion take shorter paths. Left stick moves the cursor and **A** clicks. Frame rate and visibility still need a Series X retest.
 - **Garry’s Mod** keeps D-pad actions held when a menu shows its cursor. Steam updates preserve an existing player configuration. Play continues to open the public x64 title screen. [Controller and update notes](docs/launcher/library.md#garrys-mod-title-screen)
 - **Server browser** forwards more Steam directory calls, handles delayed replies on older clients and reads favorites. Check the Internet tab with Steam signed in. Live listings and joining remain unverified.

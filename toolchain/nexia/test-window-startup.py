@@ -43,11 +43,11 @@ sections = (
     ("static ATOM   WINAPI Bed_RegisterClassExW", "// The requested rect"),
     ('#include "gh_window_properties.h"', "static BOOL   WINAPI Bed_ShowWindow"),
     ("static LRESULT WINAPI Bed_DefWindowProcW", "static BOOL   WINAPI Bed_PeekMessageA"),
-    ("static LRESULT WINAPI Bed_DispatchMessageW", "// Unity also pumps via the ANSI"),
+    ("static thread_local const MSG* g_pointerDispatch", "// Unity also pumps via the ANSI"),
     ("static void KM_Push(UINT msg, WPARAM wp, LPARAM lp){", "// §57."),
     ("static void PushRawMouse(USHORT buttonFlags", "// The guest's cursor visibility"),
     ("static void ApplyMouseSample(unsigned buttons", "#ifdef GH_LAUNCHER\nstatic void OverlayPollChord"),
-    ("static SHORT WINAPI Bed_GetAsyncKeyState(int vk){", "static BOOL  WINAPI Bed_GetCursorPos"),
+    ("static SHORT WINAPI Bed_GetAsyncKeyState(int vk){", "// Proper beds for the two USER32"),
     ("static UINT WINAPI Bed_GetRawInputBuffer(void* pData", "// The rest of the raw-input family."),
     ("static UINT GhReadRawInput(HRAWINPUT handle", "// #199 bit 2. Once"),
     ("static LONG_PTR GhFakeWndLong", "static LRESULT  WINAPI Bed_DefWindowProcA"),
@@ -69,7 +69,7 @@ beds += "\nstruct Machine {};\nstatic auto readX86RawInput = " + x86[start:x86.i
 
 def emit(directory):
     (directory / "gh_test_window_beds.inc").write_text(beds, encoding="utf-8")
-    xinput = section("static DWORD WINAPI Bed_XInputGetState(DWORD idx", "static DWORD WINAPI Bed_XInputGetCapabilities")
+    xinput = section("static DWORD WINAPI Bed_XInputGetState(DWORD idx", "static DWORD WINAPI Bed_XInputSetState")
     (directory / "gh_test_window_xinput.inc").write_text(xinput, encoding="utf-8")
     wgi = section("static HRESULT STDMETHODCALLTYPE Hook_WgiPadRead(void* self",
                   "static HRESULT STDMETHODCALLTYPE Hook_WgiNavRead(void* self")

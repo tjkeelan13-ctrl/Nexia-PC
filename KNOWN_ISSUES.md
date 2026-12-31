@@ -24,6 +24,8 @@ beyond the title screen, so gameplay and frame rate remain untested.
 
 ### Garry’s Mod menu labels and idle controller
 
+**Empty Internet list on 0.1.2.112.** Steam accepted an Internet request, but no positive count or returned row was observed. The game thread can now check the same request for successful rows and deliver missing notifications in small groups. An empty upstream list can still yield zero results. Check first appearance, duplicates, refresh, cancellation and a join as separate outcomes.
+
 **Controller and multiplayer follow-up.** A D-pad bind could send key-up as soon as an action made the cursor visible. The automatic input mode now retains the bind until release. Test a held menu and a new binding after a public update. Older Steam client calls now forward directory requests, frame processing and favorite entries. Check the Internet list, refresh and a normal join separately. A list request alone says nothing about which servers are visible in the menu.
 
 The Series X photos show the background and unexpanded branch and version labels with the main buttons missing. Play now goes directly to the public x64 title screen. Verify against Steam once after updating. The local menu bridge supplies missing browser callbacks for the supported Chromium version. It defers to a working native handler. Check that menu buttons and text populate and that a map can start. Frame delivery alone cannot establish that the menu works.
@@ -193,6 +195,8 @@ The player reported uneven camera motion when strafing and turning in some games
 
 ## HL-002 — Crash on opening keyboard settings
 
+**Visible menu on 0.1.2.112.** The controller cursor moved but the notice could not be dismissed. The mouse layout now keeps the point and button state with each click, refreshes the position at button-down and leaves the controller available to Nexia while hiding its XInput device from the game. A dispatched click is not proof of acceptance. The game still needs a real controller test. Automatic now uses the full guest resolution. The cost depends on how many sprites meet the parallel renderer’s requirements.
+
 **Black screen on 0.1.2.111.** Successful presents can include an entirely dark frame. The controller cursor is drawn independently. The active display path now sends the expanded RGBA surface directly to the render target. Check the first menu, a click and sustained gameplay separately. A small sample of the source image can miss isolated bright pixels.
 
 **0.1.2.109 reached the notice on Series X.** Startup succeeded in this test. The user reported severe lag and a missing usable cursor. The new controller profile and smaller software drawable need console testing. Check that the cursor lines up at all four edges, that a deliberate click works, and that level input remains responsive. Pointer-only redraws do not count toward game FPS.
@@ -273,6 +277,10 @@ Private 0.1.2.18 and 0.1.2.21 reports recorded native x86 exit code 3 after a fr
 The player reported that in-game Quit could either crash Half-Life or leave it frozen until Nexia was reset. The 0.1.2.28 reports recorded a post-frame access violation and a separate exit code 3. The triggering actions and whether Nexia completed teardown are unknown. Verify a return to the original game selection from the in-game Quit button separately from a quit initiated from the Nexia guide.
 
 ### HL-006 — Guard or door stalls at tram arrival
+
+**0.1.2.112 follow-up.** The final station’s graph opened and frame pacing was active. No transition followed. A 32-bit runtime fix now applies game requests for precision and rounding, but the cause of the guard stall remains unconfirmed.
+
+On an unmodified managed installation at the final tram stop, open **Menu + View → Y**. When **Start next chapter after tram** is available, press **X**, release it and press **A** to restart at Anomalous Materials. **B** cancels. This is a new chapter start. Unsaved progress is lost and automatic saves can change. Manual saves remain available. Wait for any transfer to finish before using this action. Opening the help screen does not send a report.
 
 **Arrival retest.** The game reached the final station on 0.1.2.111 and opened a private graph for writing. Subsequent frame delivery does not establish that the guard reached the door. For recognized graphs, the launcher checks land routes for human-sized NPCs and prefers fully connected installed data when it improves the private copy. It also limits frame bursts on the last tram map. Use a save before the transition to test the whole script. The change does not force a door, move the guard or rewrite a save.
 

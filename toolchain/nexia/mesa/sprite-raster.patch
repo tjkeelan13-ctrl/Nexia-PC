@@ -1,0 +1,87 @@
+--- a/src/gallium/drivers/softpipe/sp_tile_cache.h
++++ b/src/gallium/drivers/softpipe/sp_tile_cache.h
+@@ -94,4 +94,5 @@
+    union pipe_color_union clear_color; /**< for color bufs */
+    uint64_t clear_val;        /**< for z+stencil */
++   bool nx_direct;
+    bool depth_stencil; /**< Is the surface a depth/stencil format? */
+
+--- a/src/gallium/drivers/softpipe/sp_tile_cache.c
++++ b/src/gallium/drivers/softpipe/sp_tile_cache.c
+@@ -189,4 +189,5 @@
+    }
+
++   tc->nx_direct = false;
+    tc->surface = ps;
+
+@@ -488,4 +489,5 @@
+ {
+    struct pipe_transfer *pt;
++   tc->nx_direct = false;
+    /* cache pos/entry: */
+    const int pos = CACHE_POS(addr.bits.x,
+@@ -577,4 +579,5 @@
+    uint pos;
+
++   tc->nx_direct = false;
+    tc->clear_color = *color;
+
+--- a/src/gallium/drivers/softpipe/sp_setup.c
++++ b/src/gallium/drivers/softpipe/sp_setup.c
+@@ -43,4 +43,7 @@
+ #include "util/u_math.h"
+ #include "util/u_memory.h"
++#include "util/u_queue.h"
++#include "sp_tile_cache.h"
++#include "sprite_rows.h"
+
+
+@@ -115,5 +118,13 @@
+    unsigned cull_face;		/* which faces cull */
+    unsigned nr_vertex_attrs;
++
++   struct util_queue nx_queue;
++   struct nx_sprite nx_sprite;
++   struct nx_row nx_rows[4096];
++   unsigned nx_count, nx_pixels;
++   bool nx_active, nx_tried, nx_parallel;
+ };
++
++#include "sprite_raster.h"
+
+
+@@ -700,4 +711,12 @@
+       if (left < right) {
+          int _y = sy + y;
++         if (setup->nx_active) {
++            /* Each half contributes disjoint, consecutive clipped rows. */
++            assert(_y >= 0 && _y < 4096 && left >= 0 && right <= 4096);
++            assert(setup->nx_count < 4096);
++            setup->nx_rows[setup->nx_count++] = (struct nx_row){left,right,_y};
++            setup->nx_pixels += right-left;
++            continue;
++         }
+          if (block(_y) != setup->span.y) {
+             flush_spans(setup);
+@@ -798,5 +817,5 @@
+    setup->quad[0].input.viewport_index = viewport_index;
+
+-   /*   init_constant_attribs( setup ); */
++   setup->nx_active = nx_prepare_sprite(setup);
+
+    if (setup->oneoverarea < 0.0) {
+@@ -813,5 +832,7 @@
+    }
+
+-   flush_spans( setup );
++   if (setup->nx_active) nx_finish_sprite(setup);
++   else flush_spans( setup );
++   setup->nx_active = false;
+
+    if (setup->softpipe->active_statistics_queries) {
+@@ -1420,4 +1441,5 @@
+ sp_setup_destroy_context(struct setup_context *setup)
+ {
++   if (setup && setup->nx_parallel) util_queue_destroy(&setup->nx_queue);
+    FREE( setup );
+ }

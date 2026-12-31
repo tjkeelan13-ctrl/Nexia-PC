@@ -30,12 +30,15 @@ def extract(archive, work):
         tar.extractall(work, filter="data")
     source = work / "source"
     (work / f"mesa-{VERSION}").rename(source)
-    for patch in ("softpipe-no-rtasm.patch", "softpipe-store.patch", "clang-cl.patch", "sprites.patch"):
+    for patch in ("softpipe-no-rtasm.patch", "softpipe-store.patch", "clang-cl.patch", "sprites.patch",
+                  "sprite-raster.patch"):
         subprocess.run(["git", "apply", "-"], cwd=source, check=True,
                        input=(BUILD / patch).read_text(encoding="utf-8").encode())
     gallium = source / "src/gallium"
     shutil.copyfile(BUILD / "sprite_exec.h", gallium / "auxiliary/tgsi/sprite_exec.h")
     shutil.copyfile(BUILD / "sprite_sample.h", gallium / "drivers/softpipe/sprite_sample.h")
+    for name in ("sprite_rows.h", "sprite_raster.h"):
+        shutil.copyfile(BUILD / name, gallium / "drivers/softpipe" / name)
     return source
 
 

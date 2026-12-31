@@ -104,7 +104,7 @@ static void checkUpload()
 }
 // Draw through the packaged GL implementation, including shader translation,
 // a filtered texture, modulation and premultiplied-alpha blending.
-static void checkSprite(HMODULE dll, PROC (WINAPI *get)(LPCSTR))
+static void checkSprite(HMODULE dll, PROC (WINAPI *get)(LPCSTR),int width=48,int height=32)
 {
 #define CORE(name, ...) auto name = (void(WINAPI*)(__VA_ARGS__))GetProcAddress(dll, #name); assert(name)
 #define EXT(result, name, ...) auto name = (result(WINAPI*)(__VA_ARGS__))get(#name); assert(name)
@@ -161,7 +161,7 @@ static void checkSprite(HMODULE dll, PROC (WINAPI *get)(LPCSTR))
     for (auto wrap : {0x2802,0x2803}) glTexParameteri(0xde1,wrap,0x812f);
     for (auto filter : {0x2800,0x2801}) glTexParameteri(0xde1,filter,0x2601);
     glTexImage2D(0xde1,0,0x1908,2,2,0,0x1908,0x1401,data);
-    glViewport(0,0,48,32);
+    glViewport(0,0,width,height);
     glClearColor(0,0,32.0f/255,0);
     glClear(0x4000);
     glEnable(0xbe2);
@@ -174,12 +174,11 @@ static void checkSprite(HMODULE dll, PROC (WINAPI *get)(LPCSTR))
     glTexCoord2f(0,1); glVertex2f(-1, 1);
     glEnd();
     unsigned char pixel[4]{};
-    for (int x : {0,24,47}) {
-        glReadPixels(x,16,1,1,0x1908,0x1401,pixel);
-        // Pixel centers clamp at both ends. The center sample lies 25/48
-        // of the way across the two texels. Blue includes the destination.
-        const int expected[][4] = {{64,64,48,128},{47,47,81,128},{32,32,112,128}};
-        const auto& ref = expected[x==0 ? 0 : (x==24 ? 1 : 2)];
+    for (int x : {0,width/2,width-1}) {
+        glReadPixels(x,height/2,1,1,0x1908,0x1401,pixel);
+        // The center lies half a pixel past the midpoint. Blue includes the destination.
+        const int expected[][4] = {{64,64,48,128},{48,48,80,128},{32,32,112,128}};
+        const auto& ref = expected[x==0 ? 0 : (x==width/2 ? 1 : 2)];
         for (int c=0;c<4;++c) assert(abs(int(pixel[c])-ref[c])<=1);
     }
     glDisable(0xbe2);
@@ -262,6 +261,20 @@ int main(int argc, char** argv)
         assert(!create(dc) && declined() && !guest.acquire(window));
         previous = dc;
     }
+    // Exercise both triangles across the parallel threshold. Read back
+    // directly, then tear down the worker queue before a new registration.
+    assert(guest.start(dir,dll,window,1920,1080,GhGlPresent,GhGlCurrent));
+    auto largeDc = guest.acquire(window);
+    auto largeFormat = guest.surface.format();
+    assert(largeDc && Bed_SetPixelFormat(largeDc,1,&largeFormat));
+    auto largeContext = create(largeDc);
+    assert(largeContext && bind(largeDc,largeContext));
+    checkSprite(dll,get,1920,1080);
+    const auto spriteFlags = guest.takeSpriteFlags();
+    fprintf(stderr,"Native 1920x1080 sprite activity %u, parallel readback test\n",spriteFlags);
+    assert(spriteFlags==3 && guest.takeSpriteFlags()==0);
+    assert(bind(nullptr,nullptr) && destroy(largeContext));
+    assert(guest.surface.release(window,largeDc) && guest.stop());
     assert(guest.start(dir, dll, window, 48, 32, GhGlPresent, GhGlCurrent));
     assert(guest.acquire(window) && !guest.stop());
     assert(!guest.enabled() && !guest.start(dir, dll, window, 48, 32, GhGlPresent, GhGlCurrent));

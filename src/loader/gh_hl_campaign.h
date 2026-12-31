@@ -24,6 +24,19 @@ inline std::optional<bool> ArrivalMap(std::wstring_view path) noexcept {
     return ghsequence::Equal(leaf,"c0a0e.bsp");
 }
 
+// This is an explicit fresh chapter launch, never a prediction that the
+// guard failed. Keep the player's choice tied to the current map and app.
+inline bool OfferChapter(unsigned app, bool stock, bool arrived, ghsequence::Map map,
+                         bool transferring) noexcept {
+    return app == 70 && stock && arrived && map == ghsequence::Map::C0a0e && !transferring;
+}
+enum class ChapterChoice { Stay, Ask, Cancel, Restart };
+inline ChapterChoice ChapterButton(bool confirming, bool offered, bool x, bool a, bool b) noexcept {
+    if (b || !offered) return confirming ? ChapterChoice::Cancel : ChapterChoice::Stay;
+    if (confirming) return a && !x ? ChapterChoice::Restart : ChapterChoice::Stay;
+    return x && !a ? ChapterChoice::Ask : ChapterChoice::Stay;
+}
+
 // A BSP without node entities needs its existing graph. Fail open to that
 // graph for any unfamiliar layout. Re-key generated data after a map update.
 inline std::optional<uint32_t> RebuildKey(std::span<const uint8_t> bsp) noexcept {
@@ -88,11 +101,11 @@ struct Routes {
     bool recognized{};
     std::array<std::array<uint32_t,3>,maxNodes> origins{};
     bool usable() const noexcept { return recognized && reachable; }
+    bool complete() const noexcept { return usable() && reachable == land*(land-1); }
     bool prefer(const Routes& other) const noexcept {
         // Require the same waypoints for an intact graph, and never trade
         // one disconnected component for another.
-        return recognized && other.usable() && other.reachable > reachable &&
-               other.reachable == other.land*(other.land-1) &&
+        return recognized && other.complete() && other.reachable > reachable &&
                (!land || (other.land == land && other.origins == origins));
     }
 };

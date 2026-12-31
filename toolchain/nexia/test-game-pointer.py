@@ -119,8 +119,10 @@ int main() {
     nowMs+=20; refresh(); assert(presents==1); // unchanged position
     ApplyMouseSample(1,0,0,0); ApplyMouseSample(1,0,0,0); assert(g_vkDown[VK_LBUTTON]);
     ApplyMouseSample(0,0,0,0); assert(!g_vkDown[VK_LBUTTON]);
-    assert(messages.size()==3 && messages[1].type==WM_LBUTTONDOWN && messages[1].buttons==MK_LBUTTON);
-    assert(messages[2].type==WM_LBUTTONUP && messages[2].position==MAKELPARAM(240,205));
+    assert(messages.size()==4 && messages[1].type==WM_MOUSEMOVE && !messages[1].buttons);
+    assert(messages[1].position==MAKELPARAM(240,205));
+    assert(messages[2].type==WM_LBUTTONDOWN && messages[2].buttons==MK_LBUTTON);
+    assert(messages[3].type==WM_LBUTTONUP && messages[3].position==MAKELPARAM(240,205));
     ApplyMouseSample(0,999,999,0);
     assert(messages.back().position==MAKELPARAM(479,269));
     status=-1; refresh();

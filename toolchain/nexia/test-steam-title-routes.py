@@ -239,8 +239,8 @@ int main(int argc, char** argv) {
     GhTitleUsePackagedGraphics(gd,oldGd); assert(oldGd.input==gd->input && oldGd.graphicsEngine==gd->graphicsEngine);
     oldGd.input="custom"; GhTitleUsePackagedGraphics(gd,oldGd); assert(oldGd.input=="custom");
     graphicsRecord.clear();
-    assert(ghtune::MesaMode(GhGraphicsChoice(322170)).w==480);
-    for (const auto& item : std::vector<std::pair<std::string,int>>{{"performance",384},{"balanced",640},{"quality",960},{"game",0}}) {
+    assert(ghtune::MesaMode(GhGraphicsChoice(322170)).w==0);
+    for (const auto& item : std::vector<std::pair<std::string,int>>{{"auto",0},{"compact",480},{"performance",384},{"balanced",640},{"quality",960},{"game",0}}) {
         graphicsRecord=item.first;
         const auto mode=ghtune::MesaMode(GhGraphicsChoice(322170));
         assert(mode.w==item.second && mode.w*9==mode.h*16);

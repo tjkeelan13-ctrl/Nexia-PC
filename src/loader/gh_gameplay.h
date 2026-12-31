@@ -30,15 +30,19 @@ struct Observation {
 // The render thread only updates atomics. Repeats from Nexia's keepalive,
 // failed swaps and occlusion checks do not count as progress.
 struct Signals {
-    std::atomic<unsigned> paused{}, glMode{};
+    std::atomic<unsigned> paused{}, glMode{}, glInput{};
     std::atomic<bool> enabled{};
     std::atomic<uint64_t> frames{}, last{}, longest{};
     std::atomic<Stage> stage{};
     void Begin() noexcept {
         frames = last = longest = 0;
-        glMode = 0;
+        glMode = glInput = 0;
         stage = Stage::Launch;
         enabled = true;
+    }
+    unsigned GlDetails() const noexcept {
+        return (glMode.load(std::memory_order_relaxed) & 0xcffcu) |
+               (glInput.load(std::memory_order_relaxed) & 0x3003u);
     }
     void Advance(Stage s) noexcept {
         auto old = stage.load(std::memory_order_relaxed);

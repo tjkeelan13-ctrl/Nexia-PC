@@ -17,11 +17,13 @@ In the recommended controller layout, a D-pad key stays down while you hold its 
 
 An installation already verified on 0.1.2.111 can use **Play** directly. Updates preserve an existing nonempty `garrysmod/cfg/config.cfg` up to 256 KiB. A previous reset may require rebinding once. Quit normally so the game has a chance to save the changes.
 
+To check multiplayer, sign in to Steam and open the game’s **Internet** list. Nexia checks the same Steam request for replies the game missed. Filters still apply, and a listing does not guarantee a server will accept a join.
+
 ## Geometry Dash
 
-Use the **left stick** to move the cursor over the button you want. Press and release **A** to click or keep it held to drag. **X** sends Space for jumping and **B** sends Escape. The pointer can redraw between frames even if the game takes longer to respond. If you previously saved a different layout, select the game's recommended profile.
+Use the **left stick** to move the cursor over the button you want. Press and release **A** to click or keep it held to drag. **X** sends Space for jumping and **B** sends Escape. The pointer can redraw between frames even if the game takes longer to respond. If you previously saved a different layout, select the game's recommended profile. The recommended layout keeps the same controller from sending an extra set of XInput events. Choose **Off** to let the game read that controller directly. Only press **A** on a notice if you want to accept it.
 
-Open **System → Console tools → Graphics profiles → Geometry Dash** to change the internal resolution for the next launch. The TV output stays full size. Automatic uses 480 × 270. Performance uses 384 × 216, Balanced uses 640 × 360 and Quality uses 960 × 540. Higher resolutions increase software rendering work and can slow gameplay. Game settings restores full size.
+Open **System → Console tools → Graphics profiles → Geometry Dash** to change the internal resolution for the next launch. The TV output stays full size. Automatic uses the native guest display resolution. Game settings preserves the original window size. Performance uses 384 × 216, Compact uses the previous 480 × 270 default, Balanced uses 640 × 360 and Quality uses 960 × 540. A lower internal resolution can improve frame rate at the cost of sharpness. Nexia does not change this choice during play.
 
 ## Game recovery
 

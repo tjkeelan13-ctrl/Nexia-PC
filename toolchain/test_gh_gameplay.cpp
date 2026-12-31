@@ -60,6 +60,11 @@ int main() {
     using namespace ghsequence;
     Signals s;
     s.Present(777); assert(!s.frames);
+    s.Begin(); s.glMode=1920|0xc000u; s.glInput=0x1000u;
+    assert(s.GlDetails()==(1920|0xd000u));
+    s.glInput.fetch_or(0x2000u); assert(s.GlDetails()==(1920|0xf000u));
+    s.glInput.fetch_or(3u); assert(s.GlDetails()==(1920|0xf003u));
+    s.Begin(); assert(!s.GlDetails());
     s.Begin(); s.Pause(1,true); s.Pause(4,true); s.Pause(1,false);
     assert(s.paused==4); s.Pause(4,false);
     Sampler hl(Title::HalfLife,build,1000);

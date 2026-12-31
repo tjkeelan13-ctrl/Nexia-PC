@@ -3,11 +3,11 @@
 
 static void LuiGraphicsSettings(const std::vector<LauncherItem>& games)
 {
-    static constexpr const wchar_t* labels[]{L"Game settings",L"Automatic",L"Performance",L"Balanced",L"Quality"};
+    static constexpr const wchar_t* labels[]{L"Game settings",L"Automatic",L"Performance",L"Balanced",L"Quality",L"Compact"};
     static constexpr const wchar_t* detail[]{L"Original launch options",L"Match guest display, up to 1080p",
                                             L"1280 × 720",L"1600 × 900",L"1920 × 1080"};
-    static constexpr const wchar_t* mesaDetail[]{L"Full size (slow)", L"480 × 270 · scaled to TV",
-                                                L"384 × 216", L"640 × 360", L"960 × 540"};
+    static constexpr const wchar_t* mesaDetail[]{L"Original window size", L"Native display resolution",
+                                                L"384 × 216", L"640 × 360", L"960 × 540", L"480 × 270 (previous default)"};
     LuiBindingContext context;
     std::vector<LuiBindingRow> rows;
     std::unordered_set<unsigned> seen;
@@ -32,7 +32,7 @@ static void LuiGraphicsSettings(const std::vector<LauncherItem>& games)
         const bool automatic=mesa || GhAutomaticGraphics(title);
         std::vector<LuiBindingRow> options;
         std::vector<int> ids;
-        for (int i=0;i<5;++i) {
+        for (int i=0;i<(mesa ? 6 : 5);++i) {
             if (i==1 && !automatic) continue;
             options.push_back({labels[i],mesa ? mesaDetail[i] : detail[i]});
             ids.push_back(i);

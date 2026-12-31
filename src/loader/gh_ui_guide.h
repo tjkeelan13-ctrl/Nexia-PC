@@ -114,7 +114,7 @@ inline void GhUiGuideButton(float top, float bottom, int fillRole, const wchar_t
 inline void GhUiGuideMenu(int selected, bool hasInvite, bool sequenceReport = false)
 {
     GhUiGuideChrome();
-    GhUiGuideSub(sequenceReport ? L"Y   Report a stalled Half-Life sequence" : L"Menu + View to close");
+    GhUiGuideSub(sequenceReport ? L"Y   Half-Life tram help and reports" : L"Menu + View to close");
     ghguide::Menu menu(hasInvite, ghguide::HasDownloads);
     for (int i = 0; i < menu.count; ++i) {
         const auto item = menu.rows[i];
@@ -143,7 +143,7 @@ inline void GhUiGuideMenu(int selected, bool hasInvite, bool sequenceReport = fa
 
 inline void GhUiGuideSequenceChrome()
 {
-    GhUiGuideChrome(L"Report stall");
+    GhUiGuideChrome(L"Tram help");
     GhUiGuideSub(L"Half-Life");
     GhUiTextDraw(L"Send privately while the game runs.",
         GH_TYPE_ITEM, D2D1::RectF(kOvlPad, 150.f, kOvlW-kOvlPad, 222.f), GH_ROLE_TEXT);
@@ -153,6 +153,22 @@ inline void GhUiGuideSequenceChrome()
         GH_TYPE_SMALL, D2D1::RectF(kOvlPad, 260.f, kOvlW-kOvlPad, 298.f), GH_ROLE_TEXT_DIM);
     const GhUiHint hint[] = {{ GH_GLYPH_B, L"Back" }};
     GhUiGuideHints(hint, 1);
+}
+
+inline void GhUiGuideChapterChrome()
+{
+    GhUiGuideChrome(L"Tram help");
+    GhUiGuideSub(L"Half-Life");
+    GhUiTextDraw(L"Start Anomalous Materials?", GH_TYPE_ITEM,
+        D2D1::RectF(kOvlPad, 150.f, kOvlW-kOvlPad, 218.f), GH_ROLE_TEXT);
+    GhUiTextDraw(L"Nexia will restart Half-Life at the next chapter.", GH_TYPE_SMALL,
+        D2D1::RectF(kOvlPad, 236.f, kOvlW-kOvlPad, 276.f), GH_ROLE_TEXT_DIM);
+    GhUiTextDraw(L"Unsaved progress will be lost. Autosaves may change.", GH_TYPE_SMALL,
+        D2D1::RectF(kOvlPad, 279.f, kOvlW-kOvlPad, 319.f), GH_ROLE_TEXT_DIM);
+    GhUiTextDraw(L"Your manual saves stay available in Load Game.", GH_TYPE_SMALL,
+        D2D1::RectF(kOvlPad, 322.f, kOvlW-kOvlPad, 362.f), GH_ROLE_TEXT_DIM);
+    const GhUiHint hints[] = {{GH_GLYPH_A,L"Start chapter"},{GH_GLYPH_B,L"Cancel"}};
+    GhUiGuideHints(hints, 2);
 }
 
 inline void GhUiGuideGameControlsChrome()

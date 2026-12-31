@@ -1363,7 +1363,10 @@ __declspec(dllexport) bool SteamAPI_InitAnonymousUser() { gh_engine_lazy_init();
 __declspec(dllexport) bool SteamAPI_IsSteamRunning() { return true; }
 __declspec(dllexport) bool SteamAPI_RestartApp() { return false; }
 
+static void gh_pump_internet_lists();
+static void gh_close_internet_lists();
 __declspec(dllexport) void SteamAPI_Shutdown() {
+    gh_close_internet_lists();
     // Invalidate every guest-side interface context: their cached counter no longer
     // matches, so the next accessor call re-runs its init thunk instead of handing
     // back a pointer from the previous session.
@@ -1464,6 +1467,7 @@ __declspec(dllexport) void SteamAPI_ManualDispatch_RunFrame(HSteamPipe pipe) {
     if (g_gh_engine_state != 2) return;
     gh_resolve_dispatch();
     if (g_fnRunFrame) { __try { g_fnRunFrame(pipe ? pipe : g_gh_engine_pipe); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+    if (g_gh_manual_dispatch && (!pipe || pipe == g_gh_engine_pipe)) gh_pump_internet_lists();
     // The engine has just run its frame (incl. CBaseUser::RunFrame) on THIS thread. If the heartbeat
     // has a games-list registration pending, perform it HERE — on the frame-pump thread — which is
     // the fix for the crash the heartbeat-thread call caused (§26.9 / hypothesis #1). One-shot.
@@ -1690,6 +1694,7 @@ static void gh_native_pump() {
             g_fnFreeLast(pipe);
         }
     }
+    gh_pump_internet_lists();
     busy = false;
 }
 
@@ -3305,18 +3310,18 @@ __declspec(dllexport) HSteamListenSocket SteamAPI_ISteamNetworkingSockets_Create
 __declspec(dllexport) HSteamNetConnection SteamAPI_ISteamNetworkingSockets_ConnectByIPAddress(
     void* self, const void* address, int optionCount, const void* options)
 {
-    gh_directory_note(kGhConnecting);
+    gh_directory_connection(kGhConnecting);
     const auto result = gh_vcall<HSteamNetConnection>(gh_ip_socket_target(self), 1, 0, address, optionCount, options);
-    if (result) gh_directory_note(kGhConnectionHandle);
+    if (result) gh_directory_connection(kGhConnectionHandle);
     return result;
 }
 __declspec(dllexport) HSteamListenSocket SteamAPI_ISteamNetworkingSockets_CreateListenSocketP2P(void*, int nLocalVirtualPort, int nOptions, const void* pOptions) {
     return gh_vcall<HSteamListenSocket>(NS, 2, 0, nLocalVirtualPort, nOptions, pOptions);
 }
 __declspec(dllexport) HSteamNetConnection SteamAPI_ISteamNetworkingSockets_ConnectP2P(void*, const void* pIdentityRemote, int nRemoteVirtualPort, int nOptions, const void* pOptions) {
-    gh_directory_note(kGhConnecting);
+    gh_directory_connection(kGhConnecting);
     const auto result = gh_vcall<HSteamNetConnection>(NS, 3, 0, pIdentityRemote, nRemoteVirtualPort, nOptions, pOptions);
-    if (result) gh_directory_note(kGhConnectionHandle);
+    if (result) gh_directory_connection(kGhConnectionHandle);
     return result;
 }
 __declspec(dllexport) EResult_t SteamAPI_ISteamNetworkingSockets_AcceptConnection(void*, HSteamNetConnection hConn) {

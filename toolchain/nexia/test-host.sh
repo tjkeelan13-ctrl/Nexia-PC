@@ -13,6 +13,8 @@ g++ -std=c++20 -O2 -Wall -Wextra -Werror -I src/loader toolchain/test_gh_rgba_ro
 "$work/rgba"
 gcc -std=c11 -O2 -Wall -Wextra -Werror -I toolchain/nexia/mesa toolchain/test_gh_sprite.c -o "$work/sprites" -lm
 "$work/sprites"
+gcc -std=c11 -O2 -Wall -Wextra -Werror -I toolchain/nexia/mesa toolchain/test_gh_sprite_rows.c -o "$work/rows" -lm
+"$work/rows"
 python3 toolchain/nexia/test-sdk-imports.py
 python3 toolchain/nexia/test-mesa-payload.py
 python3 toolchain/nexia/test-window-startup.py --emit "$work"

@@ -94,6 +94,7 @@ static void waitForAttempt(unsigned count)
 
 #include "gh_live_sequence.h"
 #include "gh_hl_campaign.h"
+#include "gh_universal_input.h"
 
 static void checkArrivalRoutes()
 {
@@ -122,10 +123,10 @@ static void checkArrivalRoutes()
     const uint8_t table[]={255,1,1,253,1,255,255};
     std::copy(std::begin(table),std::end(table),g.begin()+route);
     const auto good=CheckRoutes(g);
-    assert(good.land==3 && good.reachable==6 && good.usable() && !good.prefer(good));
+    assert(good.land==3 && good.reachable==6 && good.complete() && !good.prefer(good));
     put(edge+2*24+16,1); // too narrow for a human
     const auto partial=CheckRoutes(g);
-    assert(partial.reachable==4 && partial.prefer(good) && !good.prefer(partial));
+    assert(partial.reachable==4 && partial.usable() && !partial.complete() && partial.prefer(good) && !good.prefer(partial));
     put(edge+2*24+16,2);
     put(node,0x43800000u); // different waypoints, same count
     assert(!partial.prefer(CheckRoutes(g)));
@@ -146,6 +147,31 @@ static void checkArrivalRoutes()
     assert(ArrivalMap(L"maps/c1a0.bsp")==false);
     assert(!ArrivalMap(L"maps/graphs/c0a0e.nod"));
     assert(!ArrivalMap(L"save/c0a0e.bsp"));
+    assert(OfferChapter(70,true,true,ghsequence::Map::C0a0e,false));
+    assert(!OfferChapter(70,true,false,ghsequence::Map::C0a0e,false));
+    assert(!OfferChapter(70,true,true,ghsequence::Map::C1a0,false));
+    assert(!OfferChapter(70,false,true,ghsequence::Map::C0a0e,false));
+    assert(!OfferChapter(70,true,true,ghsequence::Map::C0a0e,true));
+    assert(!OfferChapter(4000,true,true,ghsequence::Map::C0a0e,false));
+    assert(ChapterButton(false,true,true,false,false)==ChapterChoice::Ask);
+    assert(ChapterButton(false,true,true,true,false)==ChapterChoice::Stay);
+    assert(ChapterButton(true,true,false,true,false)==ChapterChoice::Restart);
+    assert(ChapterButton(true,true,false,true,true)==ChapterChoice::Cancel);
+    assert(ChapterButton(true,false,false,true,false)==ChapterChoice::Cancel);
+    assert(ChapterButton(false,false,true,false,false)==ChapterChoice::Stay);
+    // OverlayTick resets the controller on entry to the confirmation page.
+    // An A held into the page or across a disconnect must never accept it.
+    ghinput::MenuController pad;
+    auto confirm = [&](uint16_t buttons, bool connected = true) {
+        const auto pulse = pad.PollButtons({buttons,0,0,connected},{},0);
+        return ChapterButton(true,true,pulse & ghinput::X,pulse & ghinput::A,pulse & ghinput::B);
+    };
+    assert(confirm(ghinput::A)==ChapterChoice::Stay);
+    assert(confirm(ghinput::A)==ChapterChoice::Stay);
+    assert(confirm(0,false)==ChapterChoice::Stay);
+    assert(confirm(ghinput::A)==ChapterChoice::Stay);
+    assert(confirm(0)==ChapterChoice::Stay);
+    assert(confirm(ghinput::A)==ChapterChoice::Restart);
     ArrivalClock clock;
     assert(clock.DelayUs(100000,true)==0);
     assert(clock.DelayUs(115000,true)==1667);
@@ -243,7 +269,7 @@ static void checkLiveSequence()
     assert(Presentation(10,11,2011) == Present::Recent && Presentation(10,11,2012) == Present::Older);
     tracking.Begin(true);
     assert(!tracking.Details());
-    tracking.Note(HealthUnconfirmed);
+    tracking.Note(ChapterStart);
     assert(tracking.Details() == 512);
     tracking.Begin(false);
     assert(!tracking.Details());

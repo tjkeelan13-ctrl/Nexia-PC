@@ -14,13 +14,14 @@ enum GhDirectoryStep : unsigned {
     kGhNoDirectory = 16, kGhListStarted = 32, kGhListRejected = 64,
     kGhRows = 128, kGhDetail = 256, kGhSingleServer = 512,
     kGhHundredRows = 1024, kGhConnecting = 2048, kGhConnectionHandle = 4096,
+    kGhListPump = 2048, kGhListComplete = 4096, // Internet-list mode only
     kGhObserving = 1u << 31
 };
 static std::atomic<unsigned> g_gh_directory_bits{};
-static std::atomic<void*> g_gh_observed_directory{};
+static std::atomic<void*> g_gh_session_directory{};
 __declspec(dllexport) void GhSteamDirectoryObserve(int enabled) {
     // Called before any guest thread starts. Never retain a directory between launches.
-    g_gh_observed_directory.store(nullptr);
+    gh_close_internet_lists();
     g_gh_directory_bits.store(enabled ? unsigned(kGhObserving) : 0u);
 }
 __declspec(dllexport) unsigned GhSteamDirectoryProgress() {
@@ -28,7 +29,15 @@ __declspec(dllexport) unsigned GhSteamDirectoryProgress() {
 }
 static void gh_directory_note(unsigned flags) {
     auto old = g_gh_directory_bits.load(std::memory_order_relaxed);
-    while ((old & kGhObserving) && (old & flags) != flags &&
+    while ((old & kGhObserving) && (old & flags) != flags) {
+        unsigned next = old | flags;
+        if (flags == kGhInternet) next &= ~(kGhConnecting|kGhConnectionHandle);
+        if (g_gh_directory_bits.compare_exchange_weak(old, next, std::memory_order_relaxed)) break;
+    }
+}
+static void gh_directory_connection(unsigned flags) {
+    auto old = g_gh_directory_bits.load(std::memory_order_relaxed);
+    while ((old & kGhObserving) && !(old & kGhInternet) && (old & flags) != flags &&
            !g_gh_directory_bits.compare_exchange_weak(old, old | flags, std::memory_order_relaxed)) {}
 }
 
@@ -44,13 +53,12 @@ static void* gh_multiplayer_interface(int slot, const char* version) {
 }
 static void* gh_live_server_directory() {
     if (g_gh_engine_state != 2 || !g_gh_real_steamid) return nullptr;
-    // Avoid one IPC lookup per row on the observed path. Keep retrying if the
-    // client wasn't ready when the game first opened the menu.
-    const bool observing = (g_gh_directory_bits.load(std::memory_order_relaxed) & kGhObserving) != 0;
-    if (observing)
-        if (void* cached = g_gh_observed_directory.load()) return cached;
+    // Keep all operations for a GMod request on one directory, also when
+    // sharing is off. The cache is cleared at shutdown and session boundaries.
+    if (void* cached = g_gh_session_directory.load()) return cached;
     void* p = gh_multiplayer_interface(GH_SC_GetISteamMatchmakingServers, kServerDirectoryVersion);
-    if (p && observing) g_gh_observed_directory.store(p);
+    if (p && (gh_target_appid() == 4000 || (g_gh_directory_bits.load(std::memory_order_relaxed) & kGhObserving)))
+        g_gh_session_directory.store(p);
     return p;
 }
 
@@ -67,9 +75,14 @@ static void* gh_list_result(void* request) {
     return request;
 }
 
+#include "gh_steam_server_poll.h"
+
 __declspec(dllexport) void* SteamAPI_ISteamMatchmakingServers_RequestInternetServerList(void* self, AppId_t app, void** filters, uint32_t count, void* listener) {
     gh_directory_note(kGhInternet);
-    return gh_list_result(gh_vcall<void*>(gh_directory_target(self), 0, nullptr, app, filters, count, listener));
+    void* target = gh_directory_target(self);
+    if (self == gh_directory_proxy() && target && listener && app == 4000 && gh_target_appid() == app)
+        return gh_list_result(gh_start_internet(target,app,filters,count,listener));
+    return gh_list_result(gh_vcall<void*>(target, 0, nullptr, app, filters, count, listener));
 }
 
 __declspec(dllexport) void* SteamAPI_ISteamMatchmakingServers_RequestLANServerList(void* self, AppId_t app, void* listener) {
@@ -98,7 +111,9 @@ __declspec(dllexport) void* SteamAPI_ISteamMatchmakingServers_RequestSpectatorSe
 }
 
 __declspec(dllexport) void SteamAPI_ISteamMatchmakingServers_ReleaseRequest(void* self, void* request) {
-    gh_vcallv(gh_directory_target(self), 6, request);
+    auto* target = gh_directory_target(self);
+    gh_manage_list(target, request, GhListAction::Release);
+    gh_vcallv(target, 6, request);
 }
 
 __declspec(dllexport) void* SteamAPI_ISteamMatchmakingServers_GetServerDetails(void* self, void* request, int index) {
@@ -110,11 +125,15 @@ __declspec(dllexport) void* SteamAPI_ISteamMatchmakingServers_GetServerDetails(v
 }
 
 __declspec(dllexport) void SteamAPI_ISteamMatchmakingServers_CancelQuery(void* self, void* request) {
-    gh_vcallv(gh_directory_target(self), 8, request);
+    auto* target = gh_directory_target(self);
+    gh_manage_list(target, request, GhListAction::Cancel);
+    gh_vcallv(target, 8, request);
 }
 
 __declspec(dllexport) void SteamAPI_ISteamMatchmakingServers_RefreshQuery(void* self, void* request) {
-    gh_vcallv(gh_directory_target(self), 9, request);
+    auto* target = gh_directory_target(self);
+    gh_manage_list(target, request, GhListAction::Restart);
+    gh_vcallv(target, 9, request);
 }
 
 __declspec(dllexport) bool SteamAPI_ISteamMatchmakingServers_IsRefreshing(void* self, void* request) {
@@ -128,7 +147,9 @@ __declspec(dllexport) int SteamAPI_ISteamMatchmakingServers_GetServerCount(void*
 }
 
 __declspec(dllexport) void SteamAPI_ISteamMatchmakingServers_RefreshServer(void* self, void* request, int index) {
-    gh_vcallv(gh_directory_target(self), 12, request, index);
+    auto* target = gh_directory_target(self);
+    gh_manage_list(target, request, GhListAction::RefreshOne, index);
+    gh_vcallv(target, 12, request, index);
 }
 
 __declspec(dllexport) int SteamAPI_ISteamMatchmakingServers_PingServer(void* self, uint32_t ip, uint16_t port, void* listener) {
@@ -176,7 +197,9 @@ static void* gh_directory_proxy() {
 }
 
 __declspec(dllexport) void* SteamAPI_SteamMatchmakingServers_v002() {
-    if (g_gh_directory_bits.load(std::memory_order_relaxed) & kGhObserving) return gh_directory_proxy();
+    // The compatibility fix must work independently of the sharing choice.
+    if (gh_target_appid() == 4000 || (g_gh_directory_bits.load(std::memory_order_relaxed) & kGhObserving))
+        return gh_directory_proxy();
     void* directory = gh_live_server_directory();
     return directory ? directory : gh_directory_proxy();
 }
